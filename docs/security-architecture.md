@@ -16,11 +16,7 @@ It complements the existing docs rather than replacing them:
 - `gateware-crypto-backend.md` — key custody and side-channel decisions.
 
 Implementation references are to the **production core on `main`**
-(`gateware/src/src_hdl/`: `fabric_bridge` and its blocks). An earlier
-conformance core (`gateware/src/core/` on `feature/gateware-core`) validated
-the certificate pipeline byte-for-byte against the Python golden model; it is
-superseded by the production line but remains the cross-checked reference for
-the hash/certificate math.
+(`gateware/src/src_hdl/`: `fabric_bridge` and its blocks).
 
 Terminology note: this document uses **epoch** for the certificate window
 (`N` buckets; one certificate per epoch — 1 s / 1000 × 1 ms buckets at the
@@ -439,11 +435,9 @@ Components, in datapath order (all `gateware/src/src_hdl/` on `main`):
 | Debug taps (`pkt_counter`, `sticky_bit`; UART telemetry on debug branches) | Bring-up observability | **Must be gated out of production** (§11) |
 
 Assurance: the production blocks carry their own testbenches
-(timeline-compressed via the timer parameters); the certificate math is
-additionally anchored by the earlier conformance core, which was verified
-byte-for-byte against the Python golden model under cocotb and
-independently audited (A-G5). The final gate for any image is the
-certificate-byte comparison against the golden model on silicon.
+(timeline-compressed via the timer parameters). The final gate for any
+image is the comparison of the certificate bytes it emits on silicon
+against an independent software computation.
 
 ## 9. Security requirements
 
@@ -471,7 +465,7 @@ the prover cannot predict which epoch must hold up.
 
 | # | Device requirement | Mechanism | Upholds |
 |---|---|---|---|
-| **D1** | Correct enforcement logic | `canon_proc` checks + gate; commitment pipeline; tested and audited (§8) | C1, C3, C5 (caps), §4's premises |
+| **D1** | Correct enforcement logic | `canon_proc` checks + gate; commitment pipeline; tested (§8) | C1, C3, C5 (caps), §4's premises |
 | **D2** | Information isolation | 802.3 sanitization, bucket-quantized egress, silent drops, sender-directed sync (§3) | C1's converse — nothing escapes commitment |
 | **D3** | Binding | record → bucket → epoch → HMAC, all recomputed from wire bytes; `prev_τ` chaining (§5) | C1, C3, C7 |
 | **D4** | Tamper-proof, non-rewindable state | Persisted monotonic counter in authenticated sNVM, skip-ahead boot; free-running timer with no set path while powered; tamper → zeroization (§7) | C2, C3, C5 (rate) |
@@ -522,9 +516,7 @@ rewound, and a key that cannot be read.**
    limit (larger `W` costs a larger skipped gap per restart, not soundness).
    *Note — doc drift:* `verification-protocol.md` still describes a
    battery-backed domain (assumption 1) and calls the recomputation
-   interlock "stateless"; both should be corrected per §7 and §6. The
-   `feature/gateware-core` branch docs (`bucket-declaration-spec.md`,
-   `gateware-debug.md`) describe the superseded conformance line.
+   interlock "stateless"; both should be corrected per §7 and §6.
 4. **Working-state tamper-proofness.** The powered running state is assumed
    untouchable (D4). The persisted counter covers *restarts*; active
    probing or glitching of live state relies on the tamper detectors, whose

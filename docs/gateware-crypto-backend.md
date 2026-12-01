@@ -6,9 +6,7 @@ crypto/ cores and certificate format; update it to the current state or
 retire it.
 ```
 
-Decision record for the interlock Core (the gateware version of the
-interlock in the earlier Python prototype). The Core needs two crypto
-primitives:
+Decision record for the interlock Core. The Core needs two crypto primitives:
 
 - **SHA-256, at line rate** — every accepted packet is folded into a running
   per-direction bucket hash, buckets fold into a per-second window hash
@@ -128,22 +126,22 @@ the core; the hardened core is necessary, not sufficient.
 - **Streaming hashes (per-packet / bucket / window):** secworks fabric cores —
   the only line-rate option, the simplest, and no secret to leak. Unchanged by
   the SCA requirement.
-- **HMAC tag — phased, because the conformance harness is backend-agnostic:**
-  - *Phase 1 (functional):* secworks SHA + a small HMAC FSM. Gets the Core and
-    `honest_pair` green and exercises the whole certificate dataflow. No SCA.
+- **HMAC tag — phased, because a certificate-byte check is backend-agnostic:**
+  - *Phase 1 (functional):* secworks SHA + a small HMAC FSM. Gets the Core
+    functional and exercises the whole certificate dataflow. No SCA.
   - *Phase 2 (SCA-hardened):* swap the HMAC to the **User Crypto / TeraFire**
     (DPA/SPA-resistant) with the key in **sNVM**. Brings back the Mi-V + CAL, but
     only for the HMAC path (the CPU isn't secret-bearing, so it needn't be
-    hardened). The cocotb test checks cert *bytes*, so the swap is **no-rework**
-    on conformance.
+    hardened). Any conformance test checks cert *bytes*, so the swap is
+    **no-rework** on conformance.
 - This resolves the earlier security-vs-TCB tension: a pure-fabric TCB cannot
   provide hardware SCA assurance at all, so the stated SCA requirement makes the
   User Crypto the right call for the HMAC — the soft-CPU cost is the price of
   validated hardware countermeasures.
 
-## Note on the conformance harness
+## Note on conformance testing
 
-The cocotb conformance harness checks the Core's emitted certificate
-**byte-for-byte** against the Python golden model — so it is agnostic to which
+A conformance test checks the Core's emitted certificate **byte-for-byte**
+against an independent software computation — so it is agnostic to which
 backend above is chosen. Whichever SHA/HMAC source the Core uses, the same test
 validates it.

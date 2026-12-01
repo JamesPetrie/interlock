@@ -183,6 +183,4 @@ every egress byte is either a committed packet byte released at a bucket
 boundary or part of a prover-predictable frame; that the certificate stream
 is a deterministic function of accepted wire bytes, the nonce, and the
 counter; and that the counter logic never repeats an epoch across any
-power-cycle sequence. The existing Python golden model, byte-exact
-conformance suite, and independent-audit checklist provide the specification
-and test infrastructure such an effort would build on.
+power-cycle sequence.
