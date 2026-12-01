@@ -6,8 +6,9 @@ crypto/ cores and certificate format; update it to the current state or
 retire it.
 ```
 
-Decision record for the interlock Core (the gateware version of
-`prototype/interlock.py`). The Core needs two crypto primitives:
+Decision record for the interlock Core (the gateware version of the
+interlock in the earlier Python prototype). The Core needs two crypto
+primitives:
 
 - **SHA-256, at line rate** — every accepted packet is folded into a running
   per-direction bucket hash, buckets fold into a per-second window hash
@@ -142,7 +143,7 @@ the core; the hardened core is necessary, not sufficient.
 
 ## Note on the conformance harness
 
-The cocotb harness in [`gateware/tb/`](../gateware/tb/) checks the Core's emitted
-certificate **byte-for-byte** against the Python golden model — so it is agnostic
-to which backend above is chosen. Whichever SHA/HMAC source the Core uses, the
-same test validates it.
+The cocotb conformance harness checks the Core's emitted certificate
+**byte-for-byte** against the Python golden model — so it is agnostic to which
+backend above is chosen. Whichever SHA/HMAC source the Core uses, the same test
+validates it.

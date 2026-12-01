@@ -441,9 +441,9 @@ Components, in datapath order (all `gateware/src/src_hdl/` on `main`):
 Assurance: the production blocks carry their own testbenches
 (timeline-compressed via the timer parameters); the certificate math is
 additionally anchored by the earlier conformance core, which was verified
-byte-for-byte against the Python golden model (`prototype/interlock.py`)
-under cocotb and independently audited (A-G5). The final gate for any image
-is the certificate-byte comparison against the golden model on silicon.
+byte-for-byte against the Python golden model under cocotb and
+independently audited (A-G5). The final gate for any image is the
+certificate-byte comparison against the golden model on silicon.
 
 ## 9. Security requirements
 
