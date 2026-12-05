@@ -19,7 +19,7 @@ compute node as packets in the interlock's format; the compute node runs the mod
 returns the response the same way. A software interlock on the link certifies
 the traffic until the FPGA is installed between the two nodes.
 
-![Requests enter at the Hetzner box, cross an SSH tunnel into the frontend node, and reach the compute node as packets; the FPGA later sits on that link.](fig-vcf-stack.svg)
+![Requests enter at the Hetzner box, cross an SSH tunnel into the frontend node, and reach the compute node as packets; the FPGA later sits on that link.](../../docs/fig-vcf-stack.svg)
 
 | Machine | Role | Standard software | Custom software |
 |---|---|---|---|
@@ -94,7 +94,7 @@ front of a fixed pipeline. It is the API gateway of a normal serving stack,
 with tokenization and encryption moved into it. Requests flow left to right,
 responses right to left through the same stages.
 
-![Frontend pipeline, both directions: FastAPI, the tokenizer and crypto handle plaintext; the dispatcher turns messages into packets and back; the log at the wire keeps the exact bytes.](fig-frontend-pipeline.svg)
+![Frontend pipeline, both directions: FastAPI, the tokenizer and crypto handle plaintext; the dispatcher turns messages into packets and back; the log at the wire keeps the exact bytes.](../../docs/fig-frontend-pipeline.svg)
 
 ### Stages
 
@@ -146,7 +146,7 @@ to right, responses right to left through the same stages. The token ids that
 come out of crypto are exactly what the tokenizer would have handed vLLM in a
 normal stack; the interlock path is inserted into that line.
 
-![Compute pipeline, both directions: the dispatcher turns packets into messages and back; crypto decrypts requests and encrypts responses; vLLM consumes and produces token ids.](fig-compute-pipeline.svg)
+![Compute pipeline, both directions: the dispatcher turns packets into messages and back; crypto decrypts requests and encrypts responses; vLLM consumes and produces token ids.](../../docs/fig-compute-pipeline.svg)
 
 ### Stages
 
