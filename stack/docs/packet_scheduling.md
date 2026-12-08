@@ -22,7 +22,7 @@ Packet formats are in [verification-protocol.md](../../docs/verification-protoco
 
 **The lock.** A sync for bucket `b` names the first slot `s` the interlock accepted in `b` and DELTA, how far into `b` that packet was checked. The sender knows when it sent `(b, s)` and can adjust the pacing if needed.
 
-**The start-up sweep.** The clock finds the path delay by trial and error. It sends from an assumed delay, which starts at zero. Each try that fails raises the assumed delay by one step (a fraction of a bucket), up to a fixed threshold. The first packet accepted in its bucket gives a lock a sample and ends the sweep.
+**The start-up sweep.** The clock finds the path delay by trial and error. It sends from an assumed delay, which starts at zero. Each try that fails raises the assumed delay by one step (a fraction of a bucket), up to a fixed threshold. The first packet accepted in its bucket gives a lock a sample and ends the sweep. Until then the pacer sends only the first packet of each bucket and reports the rest as dropped.
 
 <a id="drift"></a>**Drift.** The two clocks drift apart, so only recent samples count. A lock that got no new sample for a long time is dropped. The sender is then back to the sweep. Under traffic the lock renews every bucket.
 
@@ -46,9 +46,9 @@ A node runs two processes, the main process and the pacer process.
 
 The main process does many things, any of which can hold it for a millisecond. The pacer does one, on a core of its own.
 
-The two talk over a socketpair in framed messages, listed in `ilstack/pacer.py`. The main process hands over buckets to send. The pacer reports back the packets it dropped (`D`), the suspects (`S`: packets whose send returned after their bucket closed).
+The two talk over a socketpair in framed messages, listed in `ilstack/pacer.py`. The main process hands over buckets to send. The pacer reports back the packets it dropped (`D`), the suspects (`S`: packets whose send returned after their bucket closed). It also reads the link: it passes on the packets and certificates that arrive (`R`), and each sync together with the next bucket and its instant (`Y`).
 
-**Building.** Nothing is built before the first sync. From then on the dispatcher builds into the first bucket whose instant lies at least a fixed number of buckets after the moment it picks the bucket. That lead covers the build, the hand-over, and potential preemptions of the build process. It is counted from the next bucket, based on the syncs. Messages are placed first in, first out. A response's first packet goes into a bucket after the one of the request packet it references.
+**Building.** Nothing is built before the first sync. From then on the dispatcher builds into the first bucket whose instant lies at least a fixed number of buckets after the moment it picks the bucket. That lead covers the build, the hand-over, and potential preemptions of the build process. It is counted from the next bucket, based on the syncs. Messages are placed first in, first out. A bucket takes further messages until the pick moves past it; a packet handed over too late for its bucket is dropped by the pacer and reported. A response's first packet goes into a bucket after the one of the request packet it references.
 
 **Sending.** The pacer sleeps until `--spin-us` before a bucket's instant, busy-waits for the rest, and hands the bucket's packets to the link back to back. The pacer may also drop packets from a late bucket, see [Target and the guard](#target-and-the-guard). Where a packet lands is counted from the wire time.
 

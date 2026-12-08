@@ -48,7 +48,7 @@ interlock forwards what it accepts out of its other port.
 traffic and emits one certificate per certificate interval, and it sends the
 per-bucket sync feedback to both senders.
 
-**Verifier.** Two processes (`anchor` and `verify`), run from any machine that holds the HMAC key and reaches the frontend's API. `anchor` regularly issues and logs nonces for anchoring the certificates in real time and retroactively verifies selected anchored intervals. While `verify` issues challenges to randomly picked slots of a slected interval and verifies the presented openings and proof.
+**Verifier.** Two processes (`anchor` and `verify`), run from any machine that holds the HMAC key and reaches the frontend's API. `anchor` regularly issues and logs nonces for anchoring the certificates in real time and retroactively verifies selected anchored periods. While `verify` issues challenges to randomly picked slots of a selected anchored period and verifies the presented openings and proof.
 
 **Ingress and TLS.** TLS is terminated at the first machine we control, the
 Hetzner box, by a reverse proxy (Caddy) that holds the certificate and renews
@@ -78,7 +78,7 @@ responses right to left through the same stages.
 | **Tokenizer** | standard (HuggingFace) | Chat template and encode on the way in, decode on the way out, `usage` counts. |
 | **Crypto** | standard cipher | Encrypts each request under a fresh pair key, committed in the request's headers, and decrypts the response under the same key. Reassembles a response from its packets, since where a message ends is written inside the encrypted payload. Last stage that sees plaintext. |
 | **Dispatcher** | custom | Payloads in, packets out. Stamps each packet of a chain with its ID, the bucket the interlock will be in when the packet arrives (tracked from the sync feedback) and the next slot, links it by reference and sends it in its bucket; on receive, hands packets over in order and reports the ones the sync reveals as dropped. Capacity is slots per bucket times bucket rate. Later holds the context index. Crypto above it never sees a packet; the wire below it never sees a message. |
-| **Release** | custom (process) | The pacer process: puts each built bucket on the wire at the instant the dispatcher picked, frames in order. |
+| **Release** | custom (process) | The pacer process: puts each built bucket on the wire at the instant the dispatcher picked, frames in order. It also reads the link and passes on what arrives. |
 | **Log** | custom | The exact bytes by ID, both directions, every certificate and the key material, kept for the challenge window. Audits each certificate against the log on arrival. |
 
 ### Drops
@@ -128,8 +128,8 @@ normal stack; the interlock path is inserted into that line.
 | **vLLM** | standard | The engine: model loading, tensor parallelism across the GPUs, continuous batching across concurrent requests, KV cache and prefix caching. Takes token-id prompts, returns token ids that go back down the same chain. No HTTP server and no tokenizer on this node. The call into it and the reply out of it are a few lines of plumbing, as on the frontend. |
 | **Crypto** | standard cipher | Finds a request's pair key by the commitment in its header, reassembles and decrypts the request, and encrypts the response under the same key. |
 | **Dispatcher** | custom | Stamps response packets with outbound IDs, in a bucket later than the request they reference, and sends them in their bucket, tracking the interlock's clock from the sync feedback on this port. |
-| **Release** | custom (process) | The pacer process: puts each built bucket on the wire at the instant the dispatcher picked, frames in order. |
-| **Log** | custom | Exact bytes both directions. The protocol's prover log lives on the frontend; this copy, kept in memory, is for debugging. |
+| **Release** | custom (process) | The pacer process: puts each built bucket on the wire at the instant the dispatcher picked, frames in order. It also reads the link and passes on what arrives. |
+| **Log** | custom | What compute keeps, and for how long: [packet_scheduling.md](packet_scheduling.md#how-a-loss-is-noticed-and-reissued). |
 
 ### The engine on another machine
 
