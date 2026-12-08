@@ -27,3 +27,6 @@ jobs:
 
       - name: Compile ${{ matrix.design }}
         run: make compile DESIGN=${{ matrix.design }}
+
+      - name: Lint ${{ matrix.design }}
+        run: make lint DESIGN=${{ matrix.design }}

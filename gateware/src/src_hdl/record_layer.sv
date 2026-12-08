@@ -81,7 +81,7 @@ module record_layer
   logic [15:0]  pend_len;
 
   localparam int unsigned ZPAD2 = 512 - 256 - 8 - 64;             // 184 zero bits
-  wire [63:0]  bitlen2 = 64'((HDR_BYTES + 32) * 8);               // 96-byte message
+  wire [63:0]  bitlen2 = (64'(HDR_BYTES) + 64'd32) * 64'd8;       // 96-byte message
   wire [511:0] d_block = {pend_digest, 8'h80, {ZPAD2{1'b0}}, bitlen2};
   // a real packet chains onto its mid; the delimiter has none, so it runs on a
   // throwaway iv purely to space its close (the digest is discarded, rec_bytes=0)

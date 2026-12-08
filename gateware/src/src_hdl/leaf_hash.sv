@@ -134,8 +134,9 @@ module leaf_hash
   // ---- header accumulator + u_hdr (header block-1 core) ----
   logic [HDR_BITS-1:0] hdr_acc;
   wire  [HDR_BITS-1:0] hdr_be;
-  for (genvar gi = 0; gi < HDR_BYTES; gi++)
+  for (genvar gi = 0; gi < HDR_BYTES; gi++) begin : g_hdr_be
     assign hdr_be[HDR_BITS-1 - 8*gi -: 8] = hdr_acc[8*gi +: 8];
+  end
 
   logic            pending_hdr;     // hdr_hold holds a header waiting for u_hdr
   logic            pending_flush;   // flush waiting for u_hdr
@@ -167,6 +168,9 @@ module leaf_hash
   assign pv_mid    = hf_mid[hf_rptr];
   assign pv_len    = h_len[15:0];   // PLD_LEN: payload bytes (u_payload counts payload only)
   assign pv_digest = h_digest;
+
+  // The hash branch ignores tuser, and PLD_LEN is 16 bits.
+  wire _unused = &{1'b0, b_user, h_len[31:16]};
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin

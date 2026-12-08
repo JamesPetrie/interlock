@@ -114,7 +114,7 @@ module traffic_commit #(
     .clk (clk), .rst_n (rst_n),
     .in_valid (sb_ov), .in_ready (sb_or), .in_data (sb_od),
     .in_bytes (sb_ob), .in_last (sb_olast),
-    .done (bkt_ov), .digest (bkt_od)
+    .done (bkt_ov), .digest (bkt_od), .len (/* unused */)
   );
 
   logic [31:0] bkt_cnt;
@@ -135,7 +135,7 @@ module traffic_commit #(
   localparam int unsigned SO_BYTES = $bits(bkt_od)/8;
   localparam int unsigned SO_IB_W  = $clog2(SO_BYTES+1);
 
-  wire [SO_IB_W-1:0] so_ib = SO_BYTES;
+  wire [SO_IB_W-1:0] so_ib = SO_IB_W'(SO_BYTES);
 
   wire        so_ov, so_or, so_olast;
   wire [31:0] so_od;
@@ -159,7 +159,7 @@ module traffic_commit #(
     .clk (clk), .rst_n (rst_n),
     .in_valid (so_ov), .in_ready (so_or), .in_data (so_od),
     .in_bytes (so_ob), .in_last (so_olast),
-    .done (ovr_ov), .digest (ovr_od)
+    .done (ovr_ov), .digest (ovr_od), .len (/* unused */)
   );
 
   assign overall_valid = ovr_ov;
