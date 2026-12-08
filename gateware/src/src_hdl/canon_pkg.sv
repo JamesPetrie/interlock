@@ -53,7 +53,12 @@ package canon_pkg;
   typedef enum logic [CANON_DIR_W-1:0] {
     CANON_DIR_REQ = 16'h0000,
     CANON_DIR_RSP = 16'hFFFF
-    // TODO add DIR_RECOMP instead of reusing DIR_REQ
+    // TODO the recomp core runs canon_proc as DIR = CANON_DIR_REQ (for the
+    // KEY_COMMIT field its NONCE/EXP markers ride in) plus RECOMP = 1. Make
+    // that mode explicit, but think twice about a third value here:
+    // canon_dir_t is also the 16-bit DIR wire field, so DIR_RECOMP would be a
+    // value that is never valid on the wire. Alternative: a mode parameter on
+    // canon_proc (REQ / RSP / RECOMP) replacing the DIR + RECOMP pair.
   } canon_dir_t;
 
   // ---- position ----

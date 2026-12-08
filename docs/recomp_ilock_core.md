@@ -58,7 +58,13 @@ A released bucket is then **retained** until the challenge dispatches `Û`, so a
 ## Recomputation loop
 
 ```
-TODO handle drop flag from estimate eth_deframe
+TODO decide what a truncated estimate frame costs. The estimate eth_deframe's
+truncation flag (tuser at tlast) is unconnected, and the sentence below (and
+the matching comment in recomp_ilock_core.sv) is not quite right: norm_chk
+fails only when the probabilities sum past 1.0, so a truncated frame that still
+normalises is scored on the pairs that arrived, its last word read as the
+catch-all. Options: charge PROB_MIN (wire the flag into recomp_feed and force
+norm_fail), or discard the frame and let the estimate timeout retry it.
 ```
 `recomp_feed` takes the bucket's first packet as the challenged response — capturing its payload and forwarding only a sanitized, payload-less header — then forwards the context verbatim and feeds the captured tokens back one at a time against the enclosure's estimates, accumulating `Û`. The estimate return path is port 1's deframe feeding the estimate port directly; its truncation flag is unused — a malformed estimate frame is charged `PROB_MIN` regardless.
 

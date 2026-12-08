@@ -235,7 +235,11 @@ module batch_buffer
 
         D_PFX_RD: begin
           // fetch the prefix word
-          rd_data <= drain_sel[1] ? (drain_sel[0] ? mem1[rd_ptr] : mem0[rd_ptr]) : '0; // TODO separate these from the FSM always
+          // TODO move the three bank reads (here, D_PFX_LD and D_EMIT) out of
+          // this FSM block into an always_ff of their own (read enable +
+          // rd_ptr, no async reset), so rd_data can map onto the RAM's output
+          // register. Compare the synthesis RAM report before and after.
+          rd_data <= drain_sel[1] ? (drain_sel[0] ? mem1[rd_ptr] : mem0[rd_ptr]) : '0;
           rd_ptr  <= rd_ptr + ptr_t'(1);
           dstate  <= D_PFX_LD;
         end

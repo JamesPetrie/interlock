@@ -145,7 +145,8 @@ The cleartext header carries only what a trusted party must act on without decry
   - The prover initiates each transaction and notices drops via timeout
 
 ```
-TODO payloads carry a whole number of token units - should be relxed if we move to compression
+TODO relax the whole-number-of-token-units rule (canon_proc's PLD_LEN
+remainder check) if payloads move to compression.
 ```
 
 ### Control packets
@@ -213,7 +214,11 @@ Every second the interlock emits a certificate packet toward the frontend, commi
 **Header 64 bytes** — all zero; `TYPE = 0` (Certificate) identifies the packet. The value is chosen so that the format-unaware builder's all-zero header is well-formed.
 
 ```
-TODO (revisit): the certificate packet does not carry a proper PLD_LEN
+TODO (dev): give the certificate header a proper PLD_LEN = 160 (the
+certificate body) and keep the rest of the header all zero. Today the whole
+header is zero, so PLD_LEN reads 0. Changes with it: cert_build's header, the
+header text and diagram here, and the stack's certificate parser, which
+rejects any non-zero certificate header.
 ```
 
 ```
@@ -323,7 +328,15 @@ The verifier occasionally sends a plaintext nonce inbound; the interlock latches
 
 ### Recomputation challenge frames
 ```
-TODO review these
+TODO review these. Checked against recomp_feed.sv on 2026-12-08: the
+INDEX ‖ TOKEN reveal layout, the (VALUE, PROBABILITY) pairs, the catch-all and
+dangling-VALUE rules and the PROBABILITY format all match the RTL. Still open:
+1. Say where a 2-byte token VALUE sits in its 32-bit word: recomp_feed
+   compares it zero-extended (wire bytes 0-1 zero, the token in bytes 2-3).
+2. Say that a missing estimate is retried, so the node must accept a repeated
+   reveal and a replayed challenge (recomp_feed.md, Challenge retry mechanisms).
+3. The LENGTH and TIMING value encodings are still marked REVISIT in
+   recomp_feed.sv.
 ```
 
 During a challenge the recomputation interlock and the recomputation node exchange two frame types over the enclosure link. Both ride as plain Ethernet DATA with no canonical header; the scoring semantics live in [Prover-recomputation instantiation (Option 1)](#prover-recomputation-instantiation-option-1-mediated-by-a-recomputation-interlock).
