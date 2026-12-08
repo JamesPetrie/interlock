@@ -210,16 +210,12 @@ Interlock timer value (fabric-clock cycles since the bucket started) of the firs
 
 Every second the interlock emits a certificate packet toward the frontend, committing to the last 1000 buckets of both logs, computed incrementally as packets stream through. It is not itself committed. The packet is a 64-byte header followed by the 160-byte certificate.
 
-**Header 64 bytes** — all zero; `TYPE = 0` (Certificate) identifies the packet. The value is chosen so that the format-unaware builder's all-zero header is well-formed.
-
-```
-TODO (revisit): the certificate packet does not carry a proper PLD_LEN
-```
+**Header 64 bytes** — `PLD_LEN = 160`, the length of the certificate that follows; every other field is zero, so `TYPE = 0` (Certificate) identifies the packet and the header stays trivial to build and parse.
 
 ```
          32 bit     32 bit          64 bit
       +----------+----------+---------------------+
-      | RESERVED |  TYPE=0  |      RESERVED       |
+      | PLD_LEN  |  TYPE=0  |      RESERVED       |
       +----------+----------+---------------------+
       |                                           |
       +-                                         -+

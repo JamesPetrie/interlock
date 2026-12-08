@@ -174,7 +174,7 @@ Fields (`canon_pkg.sv`):
 The id's LSB flags inference vs. other traffic; ids 0 and 1 are reserved
 for control: an inbound **`id = 0`** packet carries a verifier **nonce**
 (latched, never forwarded), **`id = 1`** marks the device's own sync
-packets, and a zero header flags a certificate frame.
+packets, and a header that is zero apart from `pld_len` flags a certificate frame.
 
 **Validity rules** (enforced by `canon_proc` as the packet streams through;
 violators are suppressed before the buffer, or gated at `tlast` for
@@ -263,7 +263,7 @@ computed incrementally as packets stream through (`traffic_commit` +
 m   = certificate body — field layout in verification-protocol.md,
       "Certificate packet"
 τ   = HMAC_k(m)
-certificate frame = [ zero canonical header (id = 0) ] ‖ m ‖ τ
+certificate frame = [ canonical header (pld_len = 160, rest zero) ] ‖ m ‖ τ
 ```
 
 Three binding layers: the **packet commitment** binds the packet data

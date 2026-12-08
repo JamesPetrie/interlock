@@ -4,7 +4,7 @@ module cert_build
 #(
   parameter logic [31:0] VERSION      = 32'h0000_0006,
   parameter logic [31:0] INTERLOCK_ID = 32'h42,
-  parameter int unsigned HDR_BYTES    = 64,                 // reserved cert-header length
+  parameter int unsigned HDR_BYTES    = 64,                 // cert-header length
   parameter int unsigned NUM_BUCKETS  = 1000,               // buckets per certificate
   parameter bit          RECOMP       = 1'b0,               // 0: workload interlock, 1: recomp interlock
   parameter int unsigned RECOMP_W     = 1                   // recomp port width (default 1 when not used)
@@ -48,7 +48,12 @@ module cert_build
   } cert_msg_t;
 
   localparam int unsigned M_BYTES     = $bits(cert_msg_t) / 8;
-  localparam int unsigned FRAME_BYTES = HDR_BYTES + M_BYTES + 32;
+  localparam int unsigned BODY_BYTES  = M_BYTES + 32;          // m || tau
+  localparam int unsigned FRAME_BYTES = HDR_BYTES + BODY_BYTES;
+
+  // Certificate header: PLD_LEN = BODY_BYTES (160) in word 0, everything else
+  // zero, so TYPE reads 0 (certificate). Format authority: verification-protocol.md.
+  localparam logic [HDR_BYTES*8-1:0] HDR = {32'(BODY_BYTES), {(HDR_BYTES*8-32){1'b0}}};
 
   logic         overall_req_valid;
   logic [255:0] overall_req;
@@ -166,7 +171,7 @@ module cert_build
     .len (/* unused */)
   );
 
-  // ---- frame -> output: stream [ reserved hdr (zeros) || m || tau ] out ----
+  // ---- frame -> output: stream [ hdr || m || tau ] out ----
   localparam int unsigned SF_IB_W = $clog2(FRAME_BYTES+1);
 
   wire [SF_IB_W-1:0] sf_ib = FRAME_BYTES;
@@ -178,7 +183,7 @@ module cert_build
   serializer #(.MAX_BYTES(FRAME_BYTES)) u_ser_f (
     .clk (clk), .rst_n (rst_n),
     .in_valid (h_done), .in_ready (/* idle: one frame per ~cert period */),
-    .in_data ({{(HDR_BYTES*8){1'b0}}, m_reg, tau}), .in_bytes (sf_ib), .in_last (1'b1),
+    .in_data ({HDR, m_reg, tau}), .in_bytes (sf_ib), .in_last (1'b1),
     .out_valid (sf_ov), .out_data (sf_od), .out_ready (c_ready),
     .out_bytes (sf_ob), .out_last (sf_last)
   );
