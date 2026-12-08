@@ -28,7 +28,7 @@
 // MTX* are CoreTSE inputs.
 
 module fabric_bridge
-  import canon_pkg::*;          // CANON_DIR_*, CANON_*_HDR_BYTES (used on the canon_proc instances)
+  import canon_pkg::*;          // CANON_DIR_*, CANON_*_HDR_BYTES, CANON_NONCE_W
 #(
   parameter int unsigned BKT_MS     = 1,    // 1 ms buckets (production)
   // Derived from BKT_MS; parameters, not localparams, only so the TBs can
@@ -141,7 +141,7 @@ module fabric_bridge
   wire [31:0]  req_tdata_cp2pg;
   wire [3:0]   req_tkeep_cp2pg;
   wire [15:0]  req_tuser_cp2pg;
-  wire [127:0] cert_nonce; // TODO add width localparam
+  wire [CANON_NONCE_W-1:0] cert_nonce;
 
   canon_proc #(
     .DIR (CANON_DIR_REQ)

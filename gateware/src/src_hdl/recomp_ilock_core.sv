@@ -126,7 +126,7 @@ module recomp_ilock_core
   wire [31:0]  chl_tdata_cp2pg;
   wire [3:0]   chl_tkeep_cp2pg;
   wire [15:0]  chl_tuser_cp2pg;
-  wire [127:0] cert_nonce;
+  wire [CANON_NONCE_W-1:0] cert_nonce;
   wire [SHA256_DIGEST_W-1:0] exp_cert_digest;
 
   canon_proc #(
