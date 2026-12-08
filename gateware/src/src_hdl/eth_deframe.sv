@@ -58,7 +58,11 @@ module eth_deframe (
   localparam int unsigned WIDX_W          = $clog2((ETH_FRAME_BYTES_MAX + 3) / 4);  // wire-word index
   localparam int unsigned LEN_W           = 16;                                     // Ethernet LENGTH width
   localparam int unsigned HDR_FULL_WORDS  = ETH_HDR_BYTES / 4;
-  localparam int unsigned RESIDUE_BYTES   = 4 - (ETH_HDR_BYTES % 4); // TODO add handling for no residue case?
+  // DATA bytes sharing the header's last wire word. There is no zero-residue
+  // case to handle: an Ethernet header is 14 bytes (18 with an 802.1Q tag, 22
+  // with two), always 2 mod 4, so RESIDUE_BYTES is 2. A word-aligned header
+  // would make this 4 and the realignment below would be wrong.
+  localparam int unsigned RESIDUE_BYTES   = 4 - (ETH_HDR_BYTES % 4);
 
   typedef logic [WIDX_W-1:0] widx_t;
   typedef logic [LEN_W-1:0]  len_t;
