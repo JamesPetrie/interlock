@@ -58,7 +58,14 @@ The wire is only backpressured when the payload core is full. This backpressure 
 Past the payload core, elements (records and closes) move as **un-handshaked single-slot hand-offs** between the cores. This is safe because the element rate is throttled at the head of the pipe, not by the wire: every element costs at least one SHA block in the payload core and exactly one in the packet core (records also cost exactly one in the header core), and all cores share the same block period **B**.
 
 ```
-TODO this is pretty ugly that a swap can reserve the stage for two rounds. Update the block to require two empty close beats (only start PAD1 (if needed) on the first and do PAD2 or single PAD only on the second)
+TODO a two-block bucket close (fill > 55) holds bkt_core for two block periods
+on a single swap beat; it only fits the budget because of the trade-off below.
+Cleaner: close a bucket with two empty beats instead of one. The first starts
+PAD1 (only when the padding spills into a second block), the second does PAD2
+or the single inline PAD, so every bucket block has its own element slot.
+The swap producer (canon_proc's swap insertion) would emit the pair, and
+traffic_commit would forward only one of them so downstream still sees one
+delimiter per bucket.
 ```
 The bucket close is the only point where the budget tightens, and it is (fortunately) protected by an exact trade-off. A record folds a bucket block only when it carries the block fill past 64 bytes (fill ≥ 30 before it), which leaves fill ≤ 32 after — always room for inline padding. Conversely, the two-block close (fill > 55, padding spills into a second block) can only follow a record that folded nothing. **Either the last record folds once and the close pads once, or the last record folds nothing and the close pads twice — never both** — so a (record, close) pair never costs more than two blocks against the two element slots it spans.
 

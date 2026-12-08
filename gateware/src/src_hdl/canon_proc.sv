@@ -80,7 +80,11 @@ module canon_proc
   // ------------------------------------------------------------------
   // Geometry
   // ------------------------------------------------------------------
-  // TODO fix header width across the directions so recomp path can handle uniformly
+  // TODO the header widths already match: both are 64 bytes since the
+  // 2026-10-26 format update (CANON_REQ_HDR_BYTES == CANON_RSP_HDR_BYTES),
+  // which is what lets the recomp path parse every packet with the REQ
+  // layout. Left to do: guard that equality, or drop the per-direction
+  // choice of HDR_BITS below.
   localparam int unsigned HDR_BITS  = (DIR == CANON_DIR_RSP) ? CANON_RSP_HDR_BITS
                                                              : CANON_REQ_HDR_BITS;
   localparam int unsigned HDR_BYTES = HDR_BITS / 8;

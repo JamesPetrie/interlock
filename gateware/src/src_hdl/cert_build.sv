@@ -193,7 +193,13 @@ module cert_build
     if (!rst_n) begin
       bkt_start <= '0;
       cuser_pend <= 1'b0;
-      prev_tau_q <= '0; // TODO anchor certificate binding across power cycles (wait for first nonce?)
+      // TODO a reset restarts CHAIN (prev_tau) and BKT_START at 0, so after a
+      // power cycle the certificate chain starts over, unlinked to the old
+      // one. Decide how the verifier anchors the new chain, e.g. withhold
+      // certificates until the first nonce after reset has arrived. Related:
+      // the persistent-counter question in docs/security-architecture.md
+      // ("Restarts never rewind the timeline").
+      prev_tau_q <= '0;
     end else begin
       if (h_done) begin
         cuser_pend <= 1'b1;
