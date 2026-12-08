@@ -147,7 +147,7 @@ module sha256_msg
             // carried to the next block by M_STRADDLE
             for (int k = 0; k < 4; k++)
               if (k < int'(in_bytes) && (int'(boff) + k) < 64)
-                block_q[8*(63 - (boff + k)) +: 8] <= in_data[8*k +: 8];
+                block_q[8*(63 - (int'(boff) + k)) +: 8] <= in_data[8*k +: 8];
             msg_bytes <= msg_bytes + {29'b0, in_bytes};
 
             if (boff + {4'b0, in_bytes} < 7'd64) begin
@@ -163,7 +163,7 @@ module sha256_msg
             end else begin
               // straddle — submit the filled block, finish the word after
               pend      <= in_data;
-              pfit      <= (7'd64 - boff);
+              pfit      <= 3'(7'd64 - boff);   // 1..3: boff > 60 here
               pnb       <= in_bytes;
               plast     <= in_last;
               boff      <= '0;
@@ -199,7 +199,7 @@ module sha256_msg
           // write the overflow bytes (pend[pfit .. pnb-1]) at the new block start
           for (int k = 0; k < 4; k++)
             if (k >= int'(pfit) && k < int'(pnb))
-              block_q[8*(63 - (k - pfit)) +: 8] <= pend[8*k +: 8];
+              block_q[8*(63 - (k - int'(pfit))) +: 8] <= pend[8*k +: 8];
           boff  <= {4'b0, pnb - pfit};
           state <= state_t'(plast ? M_PAD1 : M_ABSORB);
         end

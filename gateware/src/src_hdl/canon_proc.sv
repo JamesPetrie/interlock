@@ -357,7 +357,7 @@ module canon_proc
           tkeep_m_r  <= shift_keep[3:0];
           tlast_m_r  <= shift_last[0];
           tuser_m_r  <= (state == S_HEADER) ? 16'(total) :
-                         shift_last[0]      ? pkt_drop   :
+                         shift_last[0]      ? 16'(pkt_drop) :
                                               '0;
           out_cnt    <= out_cnt_next;
         end
@@ -443,7 +443,7 @@ module canon_proc
   localparam int unsigned REQ_HDR_BYTES = CANON_REQ_HDR_BYTES;
   localparam int unsigned SY_IB_W       = $clog2(REQ_HDR_BYTES+1);
 
-  wire [SY_IB_W-1:0] sy_ib = REQ_HDR_BYTES;
+  wire [SY_IB_W-1:0] sy_ib = SY_IB_W'(REQ_HDR_BYTES);
 
   wire        sy_ov, sy_last;
   wire [31:0] sy_od;

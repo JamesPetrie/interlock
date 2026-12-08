@@ -230,7 +230,7 @@ module recomp_feed
   wire [15:0] chl_user = (bcnt == '0) ? 16'(CANON_RSP_HDR_BYTES) : 16'h0;
   // Ethernet uses BE byte order but AXI-Stream uses LE,
   // so tdata LSBYTE is token MSBYTE
-  wire [31:0] tdata_m_drv_ord = {idx, cur_tok}; // REVISIT support CANON_TOK_BYTES > 2?
+  wire [31:0] tdata_m_drv_ord = 32'({idx, cur_tok}); // REVISIT support CANON_TOK_BYTES > 2?
   wire [31:0] tdata_m_drv     = {tdata_m_drv_ord[ 7: 0],
                                  tdata_m_drv_ord[15: 8],
                                  tdata_m_drv_ord[23:16],
@@ -246,7 +246,8 @@ module recomp_feed
   wire out_fire = tvalid_m && tready_m;
 
   localparam int unsigned TIMEOUT_TICKS = 10;
-  logic [$clog2(TIMEOUT_TICKS+1)-1:0] timeout_cnt;
+  localparam int unsigned TMO_W         = $clog2(TIMEOUT_TICKS+1);
+  logic [TMO_W-1:0] timeout_cnt;
 
   wire timeout = (timeout_cnt == '0);
 
@@ -268,7 +269,7 @@ module recomp_feed
       bcnt       <= '0;
       hdr_bits   <= '0;
       byte_i     <= '0;
-      tok_i      <= TOK_MSBYTE;
+      tok_i      <= 2'(TOK_MSBYTE);
       tok_buf    <= '0;
       wr_tok     <= '0;
       idx        <= '0;
@@ -278,7 +279,7 @@ module recomp_feed
       p_latched  <= 1'b0;
       p_score    <= '0;
       u_acc      <= '0;
-      timeout_cnt <= TIMEOUT_TICKS;
+      timeout_cnt <= TMO_W'(TIMEOUT_TICKS);
       bkt_replay_r <= 1'b0;
     end else begin
       // single-cycle by default; the challenge-level retry branches below
@@ -318,7 +319,7 @@ module recomp_feed
             // Ethernet uses BE byte order but AXI-Stream uses LE,
             // so tdata LSBYTE is token MSBYTE
             byte_i <= byte_i + 2'd1;
-            tok_i  <= tok_last ? TOK_MSBYTE : tok_i - 1'b1;
+            tok_i  <= tok_last ? 2'(TOK_MSBYTE) : tok_i - 1'b1;
           end
           // packet complete — only once the beat is consumed (a payload
           // tlast beat is held for its 4 byte-cycles)
@@ -326,7 +327,7 @@ module recomp_feed
             // leave-state cleanup (tok_i back to the per-token start, so the
             // next challenge's capture is aligned)
             byte_i <= '0;
-            tok_i  <= TOK_MSBYTE;
+            tok_i  <= 2'(TOK_MSBYTE);
             wr_tok <= '0;
             state  <= CTX;
           end
@@ -349,7 +350,7 @@ module recomp_feed
             state      <= ARMED; // must skip ALIGN to be able to immpediately accept a re-try
             bkt_replay_r <= 1'b1;
           end
-          timeout_cnt <= TIMEOUT_TICKS;
+          timeout_cnt <= TMO_W'(TIMEOUT_TICKS);
         end else if (tick) begin
           timeout_cnt <= timeout_cnt - 1'b1;
         end
@@ -362,7 +363,7 @@ module recomp_feed
             state      <= ARMED; // must skip ALIGN to be able to immpediately accept a re-try
             bkt_replay_r <= 1'b1;
           end
-          timeout_cnt <= TIMEOUT_TICKS;
+          timeout_cnt <= TMO_W'(TIMEOUT_TICKS);
         end else if (tick) begin
           timeout_cnt <= timeout_cnt - 1'b1;
         end
@@ -381,7 +382,7 @@ module recomp_feed
               state <= EMIT;     // re-emit the reveal
             end
           end
-          timeout_cnt <= TIMEOUT_TICKS;
+          timeout_cnt <= TMO_W'(TIMEOUT_TICKS);
         end else if (tick) begin
           timeout_cnt <= timeout_cnt - 1'b1;
         end

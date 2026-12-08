@@ -6,7 +6,7 @@ help:
 	@echo "Targets:"
 	@echo "  test               — run all cocotb unit tests"
 	@echo "  test-fabric-bridge — run just the fabric_bridge cocotb tests"
-	@echo "  compile            — Verilator compile check (errors only) of one design"
+	@echo "  compile            — Verilator compile check (default warnings fatal) of one design"
 	@echo "  lint               — Verilator lint (-Wall, warnings fatal) of one design"
 	@echo "                       DESIGN=workload|recomputation (default: workload)"
 	@echo "  clean-test         — remove cocotb sim_build dirs"
@@ -31,7 +31,7 @@ test-fabric-bridge: .venv
 
 # Static checks over the interlock RTL, both run with Verilator on the design
 # selected with DESIGN=<design>:
-#   compile — elaborate the design; only errors fail (warnings are printed)
+#   compile — elaborate the design; any error or default-on warning fails
 #   lint    — as compile plus the style warnings (-Wall); any warning fails
 # Each design has a top module (TOP_<design>) and a Verilator command file
 # ($(RTL_DIR)/<design>.vc) listing its sources; the command files pull in
@@ -44,11 +44,16 @@ TOP_recomputation := recomp_ilock_core
 ifeq ($(TOP_$(DESIGN)),)
 $(error Unknown DESIGN '$(DESIGN)': no TOP_$(DESIGN) is defined)
 endif
-# TODO: lint is not clean yet, so compile makes warnings non-fatal (-Wno-fatal)
-# and CI runs only compile. Once lint is clean, drop -Wno-fatal and add lint
-# to CI as well.
-COMPILE_FLAGS     := --lint-only -Wno-fatal
-LINT_FLAGS        := --lint-only -Wall -Wno-PINCONNECTEMPTY
+# Waived for both checks:
+#   SYMRSVDWORD — canon_pkg's `reference` header field shares a name with a C++
+#                 word. It only matters when Verilator emits C++, which renames
+#                 it anyway, and the name follows the protocol spec.
+# Waived for lint only:
+#   PINCONNECTEMPTY — `.pin ()` is how an unused output is left open on purpose.
+# Both run in CI (.github/workflows/ci.yml).
+WAIVE_FLAGS       := -Wno-SYMRSVDWORD
+COMPILE_FLAGS     := --lint-only $(WAIVE_FLAGS)
+LINT_FLAGS        := --lint-only -Wall -Wno-PINCONNECTEMPTY $(WAIVE_FLAGS)
 
 compile:
 	$(VERILATOR) $(COMPILE_FLAGS) --top-module $(TOP_$(DESIGN)) -F $(RTL_DIR)/$(DESIGN).vc

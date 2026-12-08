@@ -23,7 +23,7 @@ module cert_build
 
   // Recomp port
   input wire          in_valid_recomp,
-  input wire [255:0]  in_recomp,
+  input wire [RECOMP_W-1:0] in_recomp,
 
   // certificate frame master (len @ beat #0)
   output wire        c_valid,
@@ -129,10 +129,12 @@ module cert_build
   generate
     if (!RECOMP) begin : g_workld
       assign overall_rsp_recomp = overall_rsp;
+      wire _unused = &{1'b0, overall_req_match, recomp};   // recomp-only inputs
     end else begin : g_recomp
       assign overall_rsp_recomp = { overall_req_match,            // MSB 1'b1 if the request digest matches the expected value
                                     {(256-1-RECOMP_W){1'b0}},     // 0-fill unused bits
                                     recomp                    };
+      wire _unused = &{1'b0, overall_rsp};                 // workload-only input
     end
   endgenerate
 
@@ -141,7 +143,7 @@ module cert_build
   // ---- m -> HMAC: stream the message into the HMAC core ----
   localparam int unsigned SM_IB_W = $clog2(M_BYTES+1);
 
-  wire [SM_IB_W-1:0] sm_ib = M_BYTES;
+  wire [SM_IB_W-1:0] sm_ib = SM_IB_W'(M_BYTES);
 
   wire         sm_ov, sm_or, sm_last;
   wire [31:0]  sm_od;
@@ -169,7 +171,7 @@ module cert_build
   // ---- frame -> output: stream [ reserved hdr (zeros) || m || tau ] out ----
   localparam int unsigned SF_IB_W = $clog2(FRAME_BYTES+1);
 
-  wire [SF_IB_W-1:0] sf_ib = FRAME_BYTES;
+  wire [SF_IB_W-1:0] sf_ib = SF_IB_W'(FRAME_BYTES);
 
   wire         sf_ov, sf_last;
   wire [31:0]  sf_od;

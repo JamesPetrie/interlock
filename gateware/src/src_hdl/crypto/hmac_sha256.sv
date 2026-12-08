@@ -78,7 +78,8 @@ module hmac_sha256
     .in_bytes (m_bytes),
     .in_last  (m_last),
     .done     (m_done),
-    .digest   (m_digest)
+    .digest   (m_digest),
+    .len      (/* unused: msg_len counts the caller's bytes only */)
   );
 
   // In the transparent phase (the message half of the inner pass) the caller
