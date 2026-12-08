@@ -214,11 +214,11 @@ Every second the interlock emits a certificate packet toward the frontend, commi
 **Header 64 bytes** — all zero; `TYPE = 0` (Certificate) identifies the packet. The value is chosen so that the format-unaware builder's all-zero header is well-formed.
 
 ```
-TODO (revisit): the certificate header is all zero, so its PLD_LEN field
-reads 0 although a 160-byte body follows. Either have cert_build set
-PLD_LEN = 160 (the header is then no longer all zero, and the TYPE = 0
-rationale above changes), or state here that PLD_LEN does not apply to
-certificates and the length follows from TYPE.
+TODO (dev): give the certificate header a proper PLD_LEN = 160 (the
+certificate body) and keep the rest of the header all zero. Today the whole
+header is zero, so PLD_LEN reads 0. Changes with it: cert_build's header, the
+header text and diagram here, and the stack's certificate parser, which
+rejects any non-zero certificate header.
 ```
 
 ```
