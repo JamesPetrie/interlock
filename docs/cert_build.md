@@ -20,14 +20,14 @@ Each `overall` input is a **pulse sink**: latched off its valid pulse, with no h
 ```
   m     = // see verification-protocol.md
   τ     = HMAC-SHA256_k( m )
-  frame = [ reserved canonical header (all 0) ] ‖ m ‖ τ
+  frame = [ canonical header (PLD_LEN = 160, rest 0) ] ‖ m ‖ τ
 ```
 
 The packed-struct order in the RTL **is** the wire order, all fields big-endian. `bucket_start` is a counter advanced by `NUM_BUCKETS` on every built certificate (the protocol's tiling / completeness rule), and `prev_tau` chains the previous certificate's τ into the next `m`.
 
-## Frame flagging — reserved zero header
+## Frame flagging — fixed header
 
-On the wire the record rides as an opaque canonical packet behind a **reserved all-zero prefix** of `HDR_BYTES`. An all-zero prefix reads as `TYPE = 0`, the certificate type, so the receiver reads `TYPE = 0` where the canonical header's `TYPE` field sits and parses the remainder as a certificate. The prefix is *reserved padding*, not a populated header — no other field of it is interpreted.
+On the wire the record rides as a canonical packet behind a fixed `HDR_BYTES` header: `PLD_LEN` = 160 (`m ‖ τ`) and every other field zero. The receiver reads `TYPE = 0`, the certificate type, where the canonical header's `TYPE` field sits and parses the remainder as a certificate.
 
 ## Late link-up — dropped certificates (accepted limitation)
 

@@ -40,7 +40,7 @@ package canon_pkg;
 
   // ---- TYPE (low nibble of the word, upper bits zero) ----
   typedef enum logic [CANON_TYPE_W-1:0] {
-    CANON_TYPE_CERT    = 32'h0, // certificate (all-zero header)
+    CANON_TYPE_CERT    = 32'h0, // certificate (header all zero but PLD_LEN)
     CANON_TYPE_NONCE   = 32'h1, // nonce (control, inbound)
     CANON_TYPE_SYNC    = 32'h2, // sync (control, feedback)
     CANON_TYPE_EXP     = 32'h3, // expected slice commitment (recomp ingress)
