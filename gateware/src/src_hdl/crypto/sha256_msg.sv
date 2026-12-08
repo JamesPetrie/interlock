@@ -38,7 +38,13 @@ module sha256_msg
 
   input  wire         in_valid,
   output wire         in_ready,
-  // TODO how is endianness handled?
+  // Byte order: the message is a plain byte stream. in_data holds bytes in
+  // AXI-Stream lane order (the earliest byte in [7:0]) and this block does the
+  // FIPS 180-4 big-endian word packing itself, so callers must not pre-swap.
+  // A numeric field is hashed as whatever bytes the caller streams; e.g.
+  // `serializer` streams a parallel field (a length, a digest) most
+  // significant byte first. The digest is in standard byte order: its
+  // first byte is digest[255:248], as hashlib's hexdigest() prints it.
   input  wire [31:0]  in_data,      // byte 0 in [7:0]
   input  wire [2:0]   in_bytes,     // valid bytes in this word, 1..4
   input  wire         in_last,      // final word of the message
