@@ -90,7 +90,7 @@ challenge ended.
 A verify command that could not make its check is none of these. It gives no
 verdict: it could not be started, was ended from outside, ran out of time,
 or says so itself by its exit status (`zkp.NO_VERDICT`). `ilstack verify`
-ends there with an error. Nothing is charged for that challenge, no summary
+ends there with the same status. Nothing is charged for that challenge, no summary
 is printed, and the challenge is made again once the command works.
 
 | Choice | Reason | Cost or assumption |
