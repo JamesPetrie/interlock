@@ -1,0 +1,687 @@
+"""The board's scripts (deploy/board/: prog.sbatch, program.sh, check.sh, listen.py) and the CPU-only rehearsal
+(deploy/rehearse.sh, deploy/load.py), each against stand-ins for Slurm, FlashPro Express, the UART, the tap and the
+frontend."""
+import errno
+import http.server
+import json
+import os
+import socket
+import subprocess
+import sys
+import textwrap
+import threading
+import types
+
+import pytest
+
+from ilstack import packet as P
+
+STACK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEPLOY = os.path.join(STACK, "deploy")
+BOARD = os.path.join(DEPLOY, "board")
+SITE = """\
+    # a site for the test
+    IL_BOARD_PARTITION=board-part
+    IL_BOARD_RESERVATION=board-res
+    IL_PROGRAMMER_NODE=prog-0
+    IL_PROGRAMMER_ID=PRG1
+    IL_CHAIN_DEVICE=DEV1
+    IL_UART=/dev/none
+    TAP_CLIENT_NODE=net-client
+    TAP_SERVER_NODE=net-server
+    TAP_DEV=tap0
+    """
+KEY = bytes.fromhex("%064x" % 99)                           # tap.sh's MAC_KEY
+CLIENT, SERVER = bytes.fromhex("020000000001"), bytes.fromhex("020000000002")
+
+# Stand-ins, each a Python script that notes its call in $STANDIN_LOG.
+NOTE = textwrap.dedent("""\
+    import json, os, sys
+    with open(os.environ["STANDIN_LOG"], "a") as f:
+        f.write(json.dumps([os.path.basename(sys.argv[0]), *sys.argv[1:]]) + "\\n")
+    """)
+SQUEUE = NOTE + textwrap.dedent("""\
+    a = sys.argv[1:]
+    def opt(o):
+        return a[a.index(o) + 1] if o in a else None
+    if opt("-w") is not None:                       # the jobs on these nodes
+        out = os.environ.get("STANDIN_ON_NODES", "")
+    elif opt("-n") is not None:                     # the pair's jobs
+        out = os.environ.get("STANDIN_PAIR", "")
+    else:                                           # -j: these jobs while the pair runs
+        out = "\\n".join(opt("-j").split(",")) if os.path.exists(os.environ.get("STANDIN_RUNNING", "/none")) else ""
+    print(out) if out else None
+    """)
+SBATCH = NOTE + textwrap.dedent("""\
+    with open(os.environ["STANDIN_LOG"], "a") as f:
+        f.write(json.dumps({k: os.environ.get(k) for k in ("IL_SUBMITTED", "PROG_IMAGE", "PROG_OTHER")}) + "\\n")
+    print("4242")
+    """)
+SACCT = NOTE + 'print("COMPLETED 00:21:03")\n'
+HOSTNAME = 'import os\nprint(os.environ.get("STANDIN_HOST", "prog-0"))\n'
+OK = NOTE                                                   # stty: nothing to set up
+TIMEOUT = NOTE + 'os.execvp(sys.argv[2], sys.argv[2:])\n'   # no time limit
+FPE = NOTE + textwrap.dedent("""\
+    import re
+    # FlashPro Express: the image's text says how its PROGRAM ends: pass, fail, fail-once (then pass), none (no verdict)
+    args = dict(a.split(":", 1) for a in sys.argv[1:])
+    tcl = open(args["SCRIPT"]).read()
+    with open(os.environ["STANDIN_LOG"], "a") as f:
+        f.write(json.dumps({"tcl": tcl}) + "\\n")
+    image = re.search(r"-job_file [{](.*?)[}]", tcl).group(1)
+    how = open(image).read().strip()
+    if how == "fail-once":
+        how = "pass" if os.path.exists(image + ".tried") else "fail"
+        open(image + ".tried", "w").close()
+    last = {"pass": "Executing action PROGRAM PASSED", "fail": "Executing action PROGRAM FAILED", "none": "Exiting"}[how]
+    with open(args["LOGFILE"], "w") as f:
+        f.write("Scan Chain...\\n" + last + "\\n")
+    print("qt.qpa.xcb: could not connect to display")
+    print("Scan Chain...")
+    print(last)
+    """)
+SRUN = NOTE + textwrap.dedent("""\
+    # srun: the tap nodes' listen.py answers are the test's; the programmer node's command runs here
+    a, i, opts = sys.argv[1:], 0, {}
+    while a[i].startswith("-"):
+        if a[i].startswith("--"):
+            i += 1
+        else:
+            opts[a[i]] = a[i + 1]
+            i += 2
+    node = opts["-w"]
+    with open(os.environ["STANDIN_LOG"], "a") as f:
+        f.write(json.dumps({"node": node, "env": {k: os.environ.get(k) for k in
+                ("TAP_DEV", "TAP_MAC_CLIENT", "TAP_MAC_SERVER", "MAC_KEY", "DEVICE")}}) + "\\n")
+    if node in ("net-client", "net-server"):
+        print(os.environ["STANDIN_" + node.upper().replace("-", "_")])
+        sys.exit(0 if " OK" in os.environ["STANDIN_" + node.upper().replace("-", "_")] else 1)
+    os.execvp(a[i], a[i:])
+    """)
+
+
+def standins(tmp_path, **scripts):
+    """A bin directory with the stand-ins named, ahead on PATH; the environment for the scripts under test."""
+    bin_ = tmp_path / "bin"
+    bin_.mkdir(exist_ok=True)
+    for name, body in scripts.items():
+        (bin_ / name).write_text(f"#!{sys.executable}\n" + body)
+        (bin_ / name).chmod(0o755)
+    (tmp_path / "site.sh").write_text(textwrap.dedent(SITE))
+    (tmp_path / "run").mkdir(exist_ok=True)
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("IL_", "TAP_", "ENGINE", "PROG_", "UART_", "CHECK_", "REHEARSE", "ANCHOR_", "STANDIN_"))
+           and k not in ("MAC_KEY", "DEVICE", "TL", "WAIT")}
+    env.update(PATH=f"{bin_}{os.pathsep}{os.environ['PATH']}", IL_SITE=str(tmp_path / "site.sh"), IL_STACK=STACK,
+               IL_RUN=str(tmp_path / "run"), IL_KEYS=str(tmp_path / "keys"), STANDIN_LOG=str(tmp_path / "calls"),
+               TMPDIR=str(tmp_path))
+    return env
+
+
+def calls(tmp_path, name=None):
+    """The stand-ins' calls: each a list [name, args...] or a dict of what one of them saw."""
+    try:
+        lines = [json.loads(line) for line in (tmp_path / "calls").read_text().splitlines()]
+    except FileNotFoundError:
+        return []
+    return [c for c in lines if name is None or isinstance(c, list) and c[0] == name]
+
+
+def bash(script, *args, env, cwd=None, timeout=60):
+    return subprocess.run(["bash", script, *args], env=env, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+
+
+# --- prog.sbatch, program.sh -------------------------------------------------------------------------------------
+
+def test_prog_sbatch_stops_without_submit_sh(tmp_path):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("IL_")}
+    for submitted in ("", "co.sbatch"):
+        done = subprocess.run(["bash", os.path.join(BOARD, "prog.sbatch")], env=dict(env, IL_SUBMITTED=submitted),
+                              cwd=tmp_path, capture_output=True, text=True, timeout=30)
+        assert (done.returncode, done.stdout) == (1, "")
+        assert done.stderr.startswith("prog.sbatch: ") and "deploy/submit.sh" in done.stderr
+        assert done.stderr.count("\n") == 1
+    assert os.listdir(tmp_path) == []
+
+
+def test_submit_sends_prog_to_the_programmer_node(tmp_path):
+    env = standins(tmp_path, sbatch=NOTE)
+    done = subprocess.run([os.path.join(DEPLOY, "submit.sh"), "board/prog.sbatch", "--parsable"], env=env,
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    run = tmp_path / "run"
+    assert calls(tmp_path, "sbatch") == [["sbatch", "--partition=board-part", "--reservation=board-res",
+                                          "--nodelist=prog-0", f"--output={run}/prog-%j.out", "--parsable",
+                                          os.path.join(BOARD, "prog.sbatch")]]
+
+
+def prog_env(tmp_path):
+    env = standins(tmp_path, hostname=HOSTNAME, stty=OK, timeout=TIMEOUT)
+    fpe = tmp_path / "fpe" / "bin64"
+    fpe.mkdir(parents=True)
+    (fpe / "FPExpress_bin").write_text(f"#!{sys.executable}\n" + FPE)
+    (fpe / "FPExpress_bin").chmod(0o755)
+    (tmp_path / "uart").write_text("[boot] interlock image\r\nport 0 up\r\npoll t=5 p0=up p1=up\r\n")
+    for name, how in (("pass", "pass"), ("fail", "fail"), ("once", "fail-once"), ("none", "none")):
+        (tmp_path / f"{name}.job").write_text(how + "\n")
+    env.update(IL_SUBMITTED="prog.sbatch", IL_FPE=str(tmp_path / "fpe"), IL_UART=str(tmp_path / "uart"),
+               UART_AFTER="0", SLURM_JOB_ID="7")
+    return env
+
+
+def test_prog_sbatch_programs_once_and_keeps_the_log_and_the_uart(tmp_path):
+    env = prog_env(tmp_path)
+    done = bash(os.path.join(BOARD, "prog.sbatch"), env=dict(env, PROG_IMAGE=str(tmp_path / "pass.job")))
+    assert done.returncode == 0, done.stdout + done.stderr
+    out = done.stdout.splitlines()
+    assert out[0] == "job 7 on prog-0; programmer PRG1, device DEV1, UART " + str(tmp_path / "uart")
+    assert out[1].startswith(f"step 1: PROGRAM {tmp_path / 'pass.job'} (sha256 ")
+    assert "qt.qpa" not in done.stdout and "Executing action PROGRAM PASSED" in out
+    assert any(line.startswith("step 1: programmer exit 0, verdict PASSED at ") for line in out)
+    assert out[-1] == f"result: PASSED, {tmp_path / 'pass.job'} programmed (step 1)"
+    tcl = [c["tcl"] for c in calls(tmp_path) if isinstance(c, dict) and "tcl" in c]
+    assert len(tcl) == 1 and "scan_chain_prg -name {PRG1}" in tcl[0]
+    assert "set_programming_action -name {DEV1} -action {PROGRAM}" in tcl[0]
+    run = tmp_path / "run"
+    assert (run / "prog-7-1.log").read_text().endswith("Executing action PROGRAM PASSED\n")
+    assert (run / "prog-7.uart").read_text().split("\n")[0].endswith(" [boot] interlock image")
+    assert "poll t=5 p0=up p1=up" in (run / "prog-7.uart").read_text()
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith("ilstack-prog.")] == []       # its work dir
+
+
+@pytest.mark.parametrize("other, image, steps, result", [
+    ("fail", "pass", ["FAILED", "PASSED"], "PASSED"),               # step 2 whatever step 1 did; no step 3
+    ("pass", "once", ["PASSED", "FAILED", "PASSED"], "PASSED"),     # step 3 when step 2 did not pass
+    ("pass", "fail", ["PASSED", "FAILED", "FAILED"], "FAILED"),
+    ("pass", "none", ["PASSED", "no verdict", "no verdict"], "FAILED"),
+])
+def test_prog_sbatch_restarts_through_another_image(tmp_path, other, image, steps, result):
+    env = prog_env(tmp_path)
+    img = str(tmp_path / f"{image}.job")
+    done = bash(os.path.join(BOARD, "prog.sbatch"),
+                env=dict(env, PROG_IMAGE=img, PROG_OTHER=str(tmp_path / f"{other}.job")))
+    out = done.stdout.splitlines()
+    programmed = [line.split(" PROGRAM ")[1].split(" (")[0] for line in out if " PROGRAM /" in line]
+    assert programmed == [str(tmp_path / f"{other}.job")] + [img] * (len(steps) - 1)
+    verdicts = [line.split(", verdict ")[1].split(" at ")[0] for line in out if ", verdict " in line]
+    assert verdicts == steps
+    n = len(steps)
+    if result == "PASSED":
+        assert (done.returncode, out[-1]) == (0, f"result: PASSED, {img} programmed (step {n})")
+    else:
+        assert (done.returncode, out[-1]) == (1, f"result: FAILED, {img} not programmed (step {n}: {steps[-1]})")
+    assert sorted(p.name for p in (tmp_path / "run").iterdir()) == [f"prog-7-{k}.log" for k in range(1, n + 1)] + [
+        "prog-7.uart"]
+
+
+def test_prog_sbatch_refuses_off_the_programmer_node_or_without_an_image(tmp_path):
+    env = prog_env(tmp_path)
+    for extra, why in (({"STANDIN_HOST": "net-client", "PROG_IMAGE": str(tmp_path / "pass.job")},
+                        "net-client is not the programmer node (IL_PROGRAMMER_NODE)"),
+                       ({}, "PROG_IMAGE (not set) is not a readable file"),
+                       ({"PROG_IMAGE": str(tmp_path / "pass.job"), "PROG_OTHER": str(tmp_path / "x.job")},
+                        f"PROG_OTHER ({tmp_path / 'x.job'}) is not a readable file"),
+                       ({"PROG_IMAGE": str(tmp_path / "pass.job"), "IL_CHAIN_DEVICE": ""},
+                        "IL_PROGRAMMER_ID, IL_CHAIN_DEVICE and IL_UART are the site file's; one is missing")):
+        done = bash(os.path.join(BOARD, "prog.sbatch"), env=dict(env, **extra))
+        assert (done.returncode, done.stdout, done.stderr) == (1, "", f"prog.sbatch: {why}; nothing programmed\n")
+    assert [c for c in calls(tmp_path) if isinstance(c, dict)] == []                        # no PROGRAM
+
+
+def program_env(tmp_path):
+    env = standins(tmp_path, squeue=SQUEUE, sbatch=SBATCH, sacct=SACCT)
+    for name in ("a.job", "b.job"):
+        (tmp_path / name).write_text("image\n")
+    return env
+
+
+def test_program_sh_submits_and_waits_for_the_job(tmp_path):
+    env = program_env(tmp_path)
+    out = tmp_path / "run" / "prog-4242.out"
+    out.write_text("step 1: ...\nresult: PASSED, b.job programmed (step 2)\n")
+    done = bash(os.path.join(BOARD, "program.sh"), "--restart", "a.job", str(tmp_path / "b.job"), env=env,
+                cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
+    lines = done.stdout.splitlines()
+    assert lines[0] == (f"program.sh: job 4242 on prog-0, restart through {tmp_path / 'a.job'}, image "
+                        f"{tmp_path / 'b.job'}; waiting for it to end ({out})")
+    assert lines[1].endswith(" job 4242 ended: COMPLETED 00:21:03")
+    assert lines[2:] == ["step 1: ...", "result: PASSED, b.job programmed (step 2)"]
+    assert calls(tmp_path, "squeue")[0] == ["squeue", "-h", "-w", "prog-0,net-client,net-server", "-o",
+                                             "%i %u %j %T %N"]
+    seen = [c for c in calls(tmp_path) if isinstance(c, dict)]
+    assert seen == [{"IL_SUBMITTED": "prog.sbatch", "PROG_IMAGE": str(tmp_path / "b.job"),
+                     "PROG_OTHER": str(tmp_path / "a.job")}]           # relative paths made absolute
+    sbatch = calls(tmp_path, "sbatch")[0]
+    assert sbatch[-2:] == ["--parsable", os.path.join(BOARD, "prog.sbatch")] and "--nodelist=prog-0" in sbatch
+    # an output without the PASSED result
+    out.write_text("result: FAILED, b.job not programmed (step 1: FAILED)\n")
+    done = bash(os.path.join(BOARD, "program.sh"), "b.job", env=env, cwd=tmp_path)
+    assert done.returncode == 1 and done.stderr == f"program.sh: no 'result: PASSED' line in {out}\n"
+
+
+def test_program_sh_refuses(tmp_path):
+    env = program_env(tmp_path)
+    usage = "usage: program.sh IMAGE | program.sh --restart OTHER IMAGE\n"
+    for args in ((), ("--restart", "a.job"), ("a.job", "b.job"), ("-x",)):
+        done = bash(os.path.join(BOARD, "program.sh"), *args, env=env, cwd=tmp_path)
+        assert (done.returncode, done.stdout, done.stderr) == (1, "", usage)
+    done = bash(os.path.join(BOARD, "program.sh"), "--restart", "c.job", "a.job", env=env, cwd=tmp_path)
+    assert (done.returncode, done.stderr) == (1, "program.sh: c.job is not a readable file; nothing submitted\n")
+    done = bash(os.path.join(BOARD, "program.sh"), "a.job",
+                env=dict(env, STANDIN_ON_NODES="99 someone il RUNNING net-client"), cwd=tmp_path)
+    assert (done.returncode, done.stdout) == (1, "")
+    assert done.stderr == ("program.sh: jobs are on the board's nodes (prog-0,net-client,net-server); nothing "
+                           "submitted, try once they have ended:\n99 someone il RUNNING net-client\n")
+    assert calls(tmp_path, "sbatch") == []
+
+
+# --- check.sh, listen.py ---------------------------------------------------------------------------------------
+
+def check_env(tmp_path):
+    env = standins(tmp_path, squeue=SQUEUE, srun=SRUN, stty=OK, timeout=TIMEOUT)
+    (tmp_path / "env" / "bin").mkdir(parents=True)
+    (tmp_path / "env" / "bin" / "activate").write_text("")
+    (tmp_path / "uart").write_text("".join(f"poll t={t} p0=up p1=up\r\n" for t in range(8)) + "\x00\x00\r\n")
+    env.update(IL_ENV=str(tmp_path / "env"), IL_UART=str(tmp_path / "uart"),
+               STANDIN_NET_CLIENT="host tap0, client side: 9 frames\nclient side OK: syncs dir=0x0000 at 1000/s",
+               STANDIN_NET_SERVER="host tap0, server side: 9 frames\nserver side OK: syncs dir=0xffff at 1000/s")
+    return env
+
+
+def test_check_sh_listens_on_both_sides_and_reads_the_uart(tmp_path):
+    env = check_env(tmp_path)
+    done = bash(os.path.join(BOARD, "check.sh"), env=env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    out = done.stdout.splitlines()
+    assert out[:3] == ["== client side, net-client (exit 0)", "host tap0, client side: 9 frames",
+                       "client side OK: syncs dir=0x0000 at 1000/s"]
+    assert out[6] == f"== UART, prog-0 {tmp_path / 'uart'}: the last lines of 8 s (exit 0)"
+    assert out[7:12] == [f"poll t={t} p0=up p1=up" for t in range(3, 8)]      # the last 5, no blank line
+    assert out[12:] == ["summary:", "  client side (net-client): client side OK: syncs dir=0x0000 at 1000/s",
+                        "  server side (net-server): server side OK: syncs dir=0xffff at 1000/s",
+                        "  UART (prog-0): poll t=7 p0=up p1=up"]
+    # listen.py's settings reach the tap nodes; each srun on its node, in the board's partition and reservation
+    seen = {c["node"]: c["env"] for c in calls(tmp_path) if isinstance(c, dict)}
+    assert seen["net-client"] == seen["net-server"] == {
+        "TAP_DEV": "tap0", "TAP_MAC_CLIENT": "02:00:00:00:00:01", "TAP_MAC_SERVER": "02:00:00:00:00:02",
+        "MAC_KEY": KEY.hex(), "DEVICE": "66"}
+    srun = [c for c in calls(tmp_path, "srun") if "net-client" in c][0]
+    assert srun[1:14] == ["--immediate=120", "-c", "1", "--mem=1G", "-t", "2", "-J", "ilstack-check",
+                          "--partition=board-part", "--reservation=board-res", "-w", "net-client",
+                          str(tmp_path / "env" / "bin" / "python")]
+    assert srun[14:] == [os.path.join(BOARD, "listen.py"), "client", "5"]
+    # a failed side fails the check
+    env["STANDIN_NET_SERVER"] = "host tap0, server side: 0 frames\nserver side FAILED: silent, no frame in 5 s"
+    done = bash(os.path.join(BOARD, "check.sh"), env=env)
+    assert done.returncode == 1
+    assert "  server side (net-server): server side FAILED: silent, no frame in 5 s (exit 1)" in done.stdout
+
+
+def test_check_sh_refuses_while_the_pair_or_a_programming_job_is_queued(tmp_path):
+    env = check_env(tmp_path)
+    done = bash(os.path.join(BOARD, "check.sh"), env=dict(env, STANDIN_PAIR="101 ilstack-fe RUNNING net-client"))
+    assert (done.returncode, done.stdout) == (1, "")
+    assert done.stderr.startswith("check.sh: the pair is queued, and its jobs hold the taps")
+    done = bash(os.path.join(BOARD, "check.sh"), env=dict(env, STANDIN_ON_NODES="102 someone ilstack-prog RUNNING"))
+    assert (done.returncode, done.stdout) == (1, "")
+    assert done.stderr.startswith("check.sh: a job is on the programmer node prog-0 (a PROGRAM reads the UART)")
+    done = bash(os.path.join(BOARD, "check.sh"), env=dict(env, CHECK_SECONDS="0"))
+    assert (done.returncode, done.stderr) == (1, "check.sh: CHECK_SECONDS=0: a whole number above zero, please\n")
+    assert calls(tmp_path, "srun") == []
+
+
+def load_listen() -> types.ModuleType:
+    """listen.py as a module (no bytecode left in deploy/)."""
+    path = os.path.join(BOARD, "listen.py")
+    mod = types.ModuleType("board_listen")
+    with open(path) as f:
+        exec(compile(f.read(), path, "exec"), mod.__dict__)
+    return mod
+
+
+def frame(dst: bytes, src: bytes, pkt: bytes) -> bytes:
+    return dst + src + len(pkt).to_bytes(2, "big") + pkt
+
+
+EMPTY = P.cert_digest([P.bkt_digest([])] * 1000)
+
+
+def cert(start: int, chain: bytes, key: bytes = KEY, device: int = 66, outward: bytes = EMPTY) -> P.Certificate:
+    return P.Certificate(P.VERSION, device, start, 1000, bytes(16), EMPTY, outward, chain).signed(key)
+
+
+def listened(side: str, frames: list[bytes], seconds: float = 0.3) -> tuple[list[str], bool]:
+    a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    for s in (a, b):
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 18)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 18)
+    b.setblocking(False)
+    try:
+        for f in frames:
+            a.send(f)
+        return load_listen().listen(b.fileno(), seconds, side, KEY, 66, CLIENT, SERVER)
+    finally:
+        a.close()
+        b.close()
+
+
+def syncs(dst: bytes, src: bytes, direction: int, buckets, hit=()) -> list[bytes]:
+    return [frame(dst, src, P.Sync(direction, b, 3 if b in hit else P.NO_SLOT).pack()) for b in buckets]
+
+
+def test_listen_client_side_checks_syncs_tags_and_links():
+    c1 = cert(1000, bytes(32))
+    c2 = cert(2000, c1.auth_tag, outward=bytes(32))
+    frames = (syncs(CLIENT, SERVER, P.INBOUND, range(10, 15), hit={12})
+              + [frame(CLIENT, SERVER, c1.packet()), frame(CLIENT, SERVER, c2.packet())]
+              + syncs(SERVER, CLIENT, P.OUTBOUND, [7])                         # another pair: counted only
+              + [frame(CLIENT, SERVER, b"\x00" * 20)])                          # no packet
+    lines, ok = listened("client", frames)
+    assert ok, lines
+    assert lines[0].endswith(", client side: 9 frames in 0.3 s")
+    assert "        5  02:00:00:00:00:02>02:00:00:00:00:01  sync dir=0x0000" in lines
+    assert "        1  02:00:00:00:00:01>02:00:00:00:00:02  sync dir=0xffff" in lines
+    assert "        2  02:00:00:00:00:02>02:00:00:00:00:01  certificate" in lines
+    assert "        1  02:00:00:00:00:02>02:00:00:00:00:01  no packet (LENGTH 0x0014, 34 bytes)" in lines
+    assert "  syncs dir=0x0000: 17/s, buckets 10..14, 5 of 5 seen, 1 with a first slot" in lines
+    assert lines[-3:] == [
+        "  certificate for buckets 1000..1999: tag holds, device 0x42, the first seen, inward empty, outward empty",
+        "  certificate for buckets 2000..2999: tag holds, device 0x42, linked to the one before, inward empty, "
+        "outward with packets",
+        "client side OK: syncs dir=0x0000 at 17/s, 2 certificates, every tag and link holds"]
+
+
+def test_listen_fails_a_certificate_that_does_not_hold():
+    c1 = cert(1000, bytes(32))
+    c2 = cert(2000, bytes(32), key=bytes(32), device=67)
+    c3 = cert(5000, b"x" * 32)                                  # not right after: its link not judged
+    lines, ok = listened("client", syncs(CLIENT, SERVER, P.INBOUND, [1]) + [
+        frame(CLIENT, SERVER, c.packet()) for c in (c1, c2, c3)])
+    assert not ok
+    assert lines[-3] == ("  certificate for buckets 2000..2999: tag DOES NOT HOLD, device 0x43 (NOT the image DEVICE), "
+                         "NOT linked to the one before, inward empty, outward empty")
+    assert lines[-2].endswith(", not right after the one before: link not checked, inward empty, outward empty")
+    assert lines[-1] == "client side FAILED: certificate for buckets 2000..: tag, DEVICE, link does not hold"
+
+
+def test_listen_names_swapped_cabling_silence_and_missing_certificates():
+    # the board's port 1 behind the site's client node: compute's syncs, from the client MAC to the server MAC
+    lines, ok = listened("client", syncs(SERVER, CLIENT, P.OUTBOUND, range(3)))
+    assert not ok and lines[-1] == (
+        "client side FAILED: the other side's syncs (dir=0xffff, 02:00:00:00:00:01>02:00:00:00:00:02) and not this "
+        "side's: the cabling is the other way round from the site file's (TAP_CLIENT_NODE, TAP_SERVER_NODE); "
+        "no certificate in 0.3 s")
+    lines, ok = listened("server", [], seconds=0.2)
+    assert not ok and lines == [lines[0], "server side FAILED: silent, no frame in 0.2 s"]
+    lines, ok = listened("client", syncs(CLIENT, SERVER, P.INBOUND, range(3)))
+    assert not ok and lines[-1] == "client side FAILED: no certificate in 0.3 s"
+    lines, ok = listened("server", syncs(SERVER, CLIENT, P.OUTBOUND, range(3)))
+    assert ok and lines[-1] == "server side OK: syncs dir=0xffff at 10/s"
+
+
+def test_listen_main_says_what_is_missing(monkeypatch, capsys):
+    mod = load_listen()
+    for k in ("TAP_DEV", "MAC_KEY", "DEVICE", "TAP_MAC_CLIENT", "TAP_MAC_SERVER"):
+        monkeypatch.delenv(k, raising=False)
+    assert mod.main(["both", "5"]) == 1
+    assert capsys.readouterr().err == "usage: listen.py client|server SECONDS\n"
+    assert mod.main(["client", "5"]) == 1
+    assert capsys.readouterr().err == "listen.py: TAP_DEV is not set; check.sh exports it from tap.sh\n"
+    for k, v in (("TAP_DEV", "tap0"), ("MAC_KEY", "ab" * 16), ("DEVICE", "66"), ("TAP_MAC_CLIENT", "02:00:00:00:00:01"),
+                 ("TAP_MAC_SERVER", "02:00:00:00:00:02")):
+        monkeypatch.setenv(k, v)
+    assert mod.main(["client", "5"]) == 1
+    assert capsys.readouterr().err == "listen.py: MAC_KEY is not 64 hex digits (tap.sh)\n"
+    monkeypatch.setenv("MAC_KEY", KEY.hex())
+
+    def busy(name):
+        raise OSError(errno.EBUSY, f"{name} is attached by another process (a tap takes one process per node)")
+    monkeypatch.setattr(mod, "open_tap", busy)
+    assert mod.main(["client", "5"]) == 1
+    assert capsys.readouterr().err == (
+        "listen.py: tap0 is attached by another process (a tap takes one process per node)\n")
+
+
+# --- load.py, rehearse.sh ----------------------------------------------------------------------------------------
+
+class Frontend(http.server.ThreadingHTTPServer):
+    """A stand-in for the frontend's API with the mock engine: the mock's answer, /health's counters. `wrong`: a
+    prompt prefix it answers with another text."""
+    daemon_threads = True
+
+    def __init__(self, port: int = 0, key: str = "apikey"):
+        super().__init__(("127.0.0.1", port), FrontendHandler)
+        self.key, self.wrong, self.requests = key, None, 0
+        self.health = {"status": "ok", "frontend": {"completions": 3, "lost": 0, "certificates_mismatched": 0},
+                       "clock": {"locked": True, "syncs": 1000}}
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.server_address[1]}/v1/chat/completions"
+
+    def close(self) -> None:
+        self.shutdown()
+        self.server_close()
+
+
+class FrontendHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code: int, obj: dict) -> None:
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.reply(200, self.server.health) if self.path == "/health" else self.reply(404, {})
+
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.headers.get("Authorization") != f"Bearer {self.server.key}":
+            return self.reply(401, {"error": "no key"})
+        self.server.requests += 1
+        content = req["messages"][0]["content"]
+        text = ("<user>" + content)[::-1]
+        if self.server.wrong and content.startswith(self.server.wrong):
+            text = text[1:]
+        self.reply(200, {"choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+                         "usage": {"completion_tokens": 1007}})
+
+
+@pytest.fixture
+def frontend():
+    fe = Frontend()
+    yield fe
+    fe.close()
+
+
+def load(tmp_path, *args, **extra):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("IL_", "TAP_"))}
+    return subprocess.run([sys.executable, os.path.join(DEPLOY, "load.py"), *args], env=dict(env, **extra),
+                          capture_output=True, text=True, timeout=60)
+
+
+def test_load_py_sends_checks_and_summarises(tmp_path, frontend):
+    (tmp_path / "api.key").write_text("apikey\n")
+    out = tmp_path / "load.jsonl"
+    common = ["--url", frontend.url, "--keys", str(tmp_path), "--out", str(out)]
+    done = load(tmp_path, *common, "seq", "A", "3", "0")
+    assert done.returncode == 0, done.stderr
+    recs = [json.loads(line) for line in out.read_text().splitlines()]
+    assert [(r["phase"], r["client"], r["i"], r["status"], r["text_ok"], r["finish_reason"], r["tokens"])
+            for r in recs] == [("A", 0, i, 200, True, "stop", 1007) for i in range(3)]
+    assert done.stderr.startswith('phase A: 3 requests, ok 3, status {"200": 3}, text mismatches 0, ')
+    done = load(tmp_path, *common, "conc", "C", "3", "0.5")
+    assert done.returncode == 0, done.stderr
+    recs = [json.loads(line) for line in out.read_text().splitlines()][3:]
+    assert {r["client"] for r in recs} == {0, 1, 2} and all(r["text_ok"] for r in recs)
+    assert f"phase C: {len(recs)} requests, ok {len(recs)}," in done.stderr and "; client CPU " in done.stderr
+    # a text the mock does not give, a request without the key: exit 1
+    frontend.wrong = "request B-0-1 "
+    done = load(tmp_path, *common, "seq", "B", "3", "0")
+    assert done.returncode == 1 and "ok 2, status {\"200\": 3}, text mismatches 1," in done.stderr
+    frontend.key = "other"
+    done = load(tmp_path, *common, "seq", "E", "1", "0")
+    assert done.returncode == 1 and 'ok 0, status {"401": 1}, text mismatches 0,' in done.stderr
+    # a missing key file, no URL
+    done = load(tmp_path, "--url", frontend.url, "--keys", str(tmp_path / "none"), "seq", "A", "1", "0")
+    assert (done.returncode, done.stderr) == (
+        1, f"load.py: the API key: No such file or directory: {tmp_path / 'none' / 'api.key'}\n")
+    done = load(tmp_path, "--keys", str(tmp_path), "seq", "A", "1", "0")
+    assert done.returncode == 1 and done.stderr.startswith("load.py: no --url and no TAP_CLIENT_NODE")
+
+
+def test_load_py_health(tmp_path, frontend):
+    out = tmp_path / "load.jsonl"
+    done = load(tmp_path, "--url", frontend.url, "--out", str(out), "health", "before")
+    assert done.returncode == 0, done.stderr
+    assert json.loads(out.read_text())["health"] == "before"
+    assert done.stderr.startswith("health before: completions 3, retries None, lost 0, ")
+    assert "certificates_mismatched 0, " in done.stderr and "; clock locked True, syncs 1000, " in done.stderr
+    frontend.health["frontend"]["certificates_mismatched"] = 1
+    done = load(tmp_path, "--url", frontend.url, "--out", str(out), "health", "after")
+    assert done.returncode == 1 and "certificates_mismatched 1, " in done.stderr
+    frontend.close()
+    done = load(tmp_path, "--url", frontend.url, "--timeout", "5", "health", "gone")
+    assert done.returncode == 1 and done.stderr.startswith(
+        f"health gone: no answer from 127.0.0.1:{frontend.server_address[1]}/health (")
+    frontend.close = lambda: None
+
+
+def test_rehearse_sh_wants_an_anchor_log(tmp_path):
+    env = standins(tmp_path)
+    done = bash(os.path.join(DEPLOY, "rehearse.sh"), env=env)
+    assert (done.returncode, done.stdout) == (1, "")
+    assert done.stderr.startswith("rehearse.sh: set ANCHOR_LOG to the anchor log of this board session")
+    assert os.listdir(tmp_path / "run") == []
+
+
+ILSTACK = NOTE + textwrap.dedent("""\
+    # ilstack: keygen, anchor and verify answer as the test says
+    cmd = sys.argv[1]
+    if cmd == "anchor":
+        print("anchor: bucket 5000 at ...")
+        sys.exit(int(os.environ.get("STANDIN_ANCHOR_EXIT", "0")))
+    if cmd == "verify":
+        print("period: ...")
+        print("range: buckets 5000..9000, 4 of them with a certificate of the stream")
+        print("2/2 verified")
+    if cmd == "keygen":
+        print("mac.key written")
+    """)
+START = """\
+# start.sh: the pair's jobs, in the queue until stop.sh
+printf '%s\\n' "start.sh ENGINE=$ENGINE MAX_NEW_TOKENS=$MAX_NEW_TOKENS PACKET_TOKENS=$PACKET_TOKENS" >> "$STANDIN_LOG.sh"
+echo "101 102" > "$IL_RUN/pair.jobs"
+: > "$STANDIN_RUNNING"
+echo "frontend job 101 on $TAP_CLIENT_NODE, compute job 102 on $TAP_SERVER_NODE; waiting for http://..."
+echo "frontend up after ~1 s; clock: {}"
+"""
+STOP = """\
+echo "stop.sh" >> "$STANDIN_LOG.sh"
+rm -f "$STANDIN_RUNNING" "$IL_RUN/pair.jobs"
+"""
+
+
+def rehearse(tmp_path, wrong=None, **extra):
+    """rehearse.sh's run part (as its detached half: REHEARSE_STEM set, the output into its log), with stand-ins for
+    start.sh, stop.sh, Slurm and ilstack and a stand-in frontend at 127.0.0.1:8000; the progress lines."""
+    try:
+        fe = Frontend(8000)
+    except OSError:
+        pytest.skip("127.0.0.1:8000 is taken")
+    fe.wrong = wrong
+    try:
+        env = standins(tmp_path, squeue=SQUEUE, ilstack=ILSTACK, python=f"import os, sys\nos.execv({sys.executable!r}, "
+                                                                         f"[{sys.executable!r}] + sys.argv[1:])\n")
+        stack = tmp_path / "stack"
+        (stack / "deploy").mkdir(parents=True)
+        for name in ("dirs.sh", "site.sh", "tap.sh", "load.py"):
+            (stack / "deploy" / name).symlink_to(os.path.join(DEPLOY, name))
+        (stack / "deploy" / "start.sh").write_text(START)
+        (stack / "deploy" / "stop.sh").write_text(STOP)
+        (tmp_path / "env" / "bin").mkdir(parents=True)
+        (tmp_path / "env" / "bin" / "activate").write_text("")
+        (tmp_path / "keys").mkdir()
+        (tmp_path / "keys" / "api.key").write_text("apikey\n")
+        stem = tmp_path / "run" / "rehearse-test"
+        env.update(IL_STACK=str(stack), IL_ENV=str(tmp_path / "env"), TAP_CLIENT_NODE="127.0.0.1",
+                   ANCHOR_LOG=str(tmp_path / "anchors.log"), REHEARSE_STEM=str(stem),
+                   STANDIN_RUNNING=str(tmp_path / "running"), SEQ_N="2", SEQ_PAUSE="0", BURST_N="3", CONC_LOW="2",
+                   CONC_HIGH="2", CONC_SECONDS="1", IDLE="0", VERIFY_N="2", **extra)
+        with open(f"{stem}.log", "w") as log:
+            done = subprocess.run(["bash", os.path.join(DEPLOY, "rehearse.sh")], env=env, stdout=log,
+                                  stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=120)
+        progress = [line.split(" ", 1)[1] for line in open(f"{stem}.progress").read().splitlines()]
+        assert KEY.hex() not in open(f"{stem}.log").read() + "\n".join(progress)        # the MAC key: never said
+        return done.returncode, progress, fe
+    finally:
+        fe.close()
+
+
+def test_rehearse_sh_runs_the_steps_and_stops_the_pair(tmp_path):
+    rc, progress, fe = rehearse(tmp_path)
+    assert rc == 0, progress
+    assert progress[0].startswith("start: rehearse.sh pid ")
+    assert progress[1:6] == ["mac key: mac.key written",
+                             "pair: frontend job 101 on 127.0.0.1, compute job 102 on net-server; waiting for http://...",
+                             "pair up: frontend up after ~1 s; clock: {}", "first anchor: anchor: bucket 5000 at ...",
+                             progress[5]]
+    assert progress[5].startswith("health before: completions 3, ")
+    phases = [line for line in progress if line.startswith("phase ")]
+    assert [p.split(":")[0] for p in phases] == ["phase A", "phase B", "phase C", "phase D"]
+    assert phases[0].startswith("phase A: 2 requests, ok 2,") and phases[1].startswith("phase B: 3 requests, ok 3,")
+    assert all("text mismatches 0" in p for p in phases) and "client CPU" in phases[3]
+    assert progress[-6:] == ["second anchor: anchor: bucket 5000 at ...", progress[-5], "verify: 2/2 verified",
+                             "verify: range: buckets 5000..9000, 4 of them with a certificate of the stream",
+                             "pair stopped: stop.sh exit 0",
+                             "done: every request answered with the mock's text, no certificate mismatched, "
+                             "verify exit 0"]
+    assert progress[-5].startswith("health after: ")
+    assert (tmp_path / "calls.sh").read_text() == "start.sh ENGINE=mock MAX_NEW_TOKENS=1077 PACKET_TOKENS=359\nstop.sh\n"
+    ilstack = [c[1] for c in calls(tmp_path, "ilstack")]
+    assert ilstack == ["keygen", "anchor", "anchor", "verify"]
+    verify = calls(tmp_path, "ilstack")[-1]
+    assert verify[verify.index("--anchor-log") + 1] == str(tmp_path / "anchors.log") and verify[-2:] == ["-n", "2"]
+    lines = [json.loads(line) for line in (tmp_path / "run" / "rehearse-test.jsonl").read_text().splitlines()]
+    assert [r["health"] for r in lines if "health" in r] == ["before", "after"]
+    assert sum(1 for r in lines if "phase" in r) == fe.requests
+
+
+def test_rehearse_sh_judges_a_mismatch_at_the_end(tmp_path):
+    rc, progress, fe = rehearse(tmp_path, wrong="request B-0-1 ")
+    assert rc == 1
+    assert [line.split(":")[0] for line in progress[-8:]] == [
+        "phase C", "phase D", "second anchor", "health after", "verify", "verify", "pair stopped", "FAILED"]
+    bad = [line for line in progress if line.startswith("phase B")][0]
+    assert bad.startswith("phase B: 3 requests, ok 2, ") and bad.endswith(" (exit 1)")
+    assert progress[-1] == f"FAILED: {bad}"
+
+
+def test_rehearse_sh_stops_the_pair_when_a_step_fails(tmp_path):
+    rc, progress, fe = rehearse(tmp_path, STANDIN_ANCHOR_EXIT="1")
+    assert rc == 1
+    assert progress[-2:] == ["pair stopped: stop.sh exit 0",
+                             "FAILED at first anchor: anchor exit 1: anchor: bucket 5000 at ..."]
+    assert fe.requests == 0 and (tmp_path / "calls.sh").read_text().endswith("stop.sh\n")
+
+
+def test_rehearse_sh_refuses_settings_that_do_not_fit(tmp_path):
+    env = standins(tmp_path)
+    (tmp_path / "env" / "bin").mkdir(parents=True)
+    (tmp_path / "env" / "bin" / "activate").write_text("")
+    stem = tmp_path / "run" / "rehearse-test"
+    env.update(IL_ENV=str(tmp_path / "env"), ANCHOR_LOG=str(tmp_path / "anchors.log"), REHEARSE_STEM=str(stem), TL="5")
+    with open(f"{stem}.log", "w") as log:
+        done = subprocess.run(["bash", os.path.join(DEPLOY, "rehearse.sh")], env=env, stdout=log,
+                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=60)
+    assert done.returncode == 1
+    last = (tmp_path / "run" / "rehearse-test.progress").read_text().splitlines()[-1].split(" ", 1)[1]
+    assert last.startswith("FAILED at settings: WAIT + 2 * ANCHOR_WAIT") and last.endswith("(5 min)")
+    assert calls(tmp_path) == []

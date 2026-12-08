@@ -1,17 +1,17 @@
 #!/bin/bash
 # The timing sender: the pacer on a pinned core, fed with full buckets, the main process on another. CPU only.
-# By default through the board from its client side, with the board's settings (tap.sh): submit with
-# -w <the client-side node>. It reports the certificates the board issues. STUB=host:port instead sends over
-# TCP to timing-stub.sbatch. SLOTS, BUCKETS, TARGET, LINK_MBPS (the wire time packets are spaced at), EXTRA
-# (further flags, last).
+# By default through the board from its client side, with the board's settings (tap.sh): `deploy/submit.sh
+# timing-send.sbatch` submits it to the client-side node. It reports the certificates the board issues.
+# STUB=host:port instead sends over TCP to timing-stub.sbatch. SLOTS, BUCKETS, TARGET, LINK_MBPS (the wire time
+# packets are spaced at), EXTRA (further flags, last).
 #SBATCH --job-name=ilstack-tsend
-#SBATCH --reservation=fpga
-#SBATCH -p fpga
-#SBATCH --exclude=fpga-prog
 #SBATCH -c 3
 #SBATCH --mem=4G
 #SBATCH --time=00:10:00
-#SBATCH -o /clusterhome/%u/ilstack/run/tsend-%j.out
+if [ "${IL_SUBMITTED:-}" != timing-send.sbatch ]; then
+  echo "timing-send.sbatch: submit it with deploy/submit.sh, which adds the site's partition, node and output file" >&2
+  exit 1
+fi
 IL_STACK="${IL_STACK:-$HOME/ilstack/stack}"
 . "$IL_STACK/deploy/dirs.sh" || exit 1
 . "$IL_STACK/deploy/tap.sh"
@@ -24,7 +24,9 @@ else
   exit 1
 fi
 cd "$IL_RUN" || exit 1
-sudo -n rtprio-grant >/dev/null || echo "rtprio-grant failed: running without real-time priority" >&2   # the admins' helper: lets this job use real-time priority up to 50
+if [ -n "${IL_RTPRIO:-}" ]; then        # the site's command for real-time priority
+  $IL_RTPRIO >/dev/null || echo "$IL_RTPRIO failed: running without real-time priority" >&2
+fi
 export ILSTACK_LOWJITTER=${ILSTACK_LOWJITTER:-1}
 # through cat: a write to the shared home (CephFS) can stall for 10-60 ms
 ilstack timing-send "${LINK[@]}" --slots "${SLOTS:-64}" \

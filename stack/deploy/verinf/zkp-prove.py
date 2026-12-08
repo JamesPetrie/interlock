@@ -5,8 +5,9 @@
 
 Turns one exported entry (ilstack/export.py) into the arguments of VerInf's
 challenge driver (analysis/interlock_challenge.py), submits one GPU job
-(zkp-prove.sbatch, next to this file) with `sbatch --wait`, and moves the
-proof it leaves to <proof-out>. Exit status 0 only with the proof there.
+(zkp-prove.sbatch, next to this file) with `sbatch --wait` through
+deploy/submit.sh (the site's GPU partition and node), and moves the proof
+it leaves to <proof-out>. Exit status 0 only with the proof there.
 Standard library only.
 
 Each call works in a private directory of its own under $ZKP_WORK (default
@@ -24,8 +25,8 @@ ZKP_TL, the job's time limit in minutes (sbatch --time, which overrides the
 job script's own line). The driver takes no gap_max, so the table follows
 each run's data.
 
---dry-run prints the driver's arguments and the sbatch command and submits
-nothing.
+--dry-run prints the driver's arguments and the submit.sh command and
+submits nothing.
 """
 import hashlib
 import json
@@ -39,6 +40,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 JOB = os.path.join(HERE, "zkp-prove.sbatch")
+SUBMIT = os.path.join(os.path.dirname(HERE), "submit.sh")
 DRIVER = "../analysis/interlock_challenge.py"       # run from the VerInf clone's prover/ directory
 NONCE = bytes(8).hex()          # the driver requires one and hands it to ilk_crypto.derive only, which does not use it
 
@@ -147,9 +149,9 @@ def main(argv):
     work = tempfile.mkdtemp(prefix="zkp-", dir=root)            # mode 0700
     name = os.path.basename(work)
     log = os.path.join(logs, name + ".out")
-    sbatch = ["sbatch", "--wait", "--parsable", "--job-name=" + name, "--output=" + log,
+    submit = [SUBMIT, JOB, "--wait", "--parsable", "--job-name=" + name, "--output=" + log,
               "--time=" + limit,
-              "--export=ALL,ZKP_DIR=%s,ILK_APP=%s" % (work, HERE), JOB]
+              "--export=ALL,ZKP_DIR=%s,ILK_APP=%s" % (work, HERE)]
     job = None
 
     def stop(signum, _frame):
@@ -165,13 +167,13 @@ def main(argv):
         if dry:
             print("driver (in the job, from the VerInf clone's prover/, ILK_ENTRY=%s):" % os.path.join(work, "entry.json"))
             print("  python " + DRIVER + " " + " ".join(map(shlex.quote, drv)) + " --proof-out <node-local>/proof.json")
-            print("sbatch: " + " ".join(map(shlex.quote, sbatch)))
+            print("submit: " + " ".join(map(shlex.quote, submit)))
             return 0
         subprocess.Popen(["sh", "-c", 'while kill -0 "$0" 2>/dev/null; do sleep 5; done; '
                           'scancel --name="$1" 2>/dev/null; rm -rf -- "$2"', str(os.getpid()), name, work],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
-        job = subprocess.Popen(sbatch, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+        job = subprocess.Popen(submit, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
         which = "before the packet" if entry.get("proof") == "before" else "with the packet"     # of a later packet's two
         print("zkp-prove: job %s (%s, %s), log %s" % (job.stdout.readline().strip() or "?", name, which, log),
               file=sys.stderr)
@@ -179,7 +181,7 @@ def main(argv):
         status = job.wait()
         proof = os.path.join(work, "proof.json")
         if status != 0 or not os.path.isfile(proof):
-            why = "the job failed (sbatch exit status %d)" % status if status else "the job left no proof"
+            why = "the job failed (submit.sh exit status %d)" % status if status else "the job left no proof"
             print("zkp-prove: no proof: %s; log %s:\n%s" % (why, log, _tail(log)), file=sys.stderr, end="")
             return 1
         _deliver(proof, proof_out)

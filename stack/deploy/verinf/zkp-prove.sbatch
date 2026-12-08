@@ -1,31 +1,39 @@
 #!/bin/bash
-# One proof of one exported entry with VerInf's challenge driver, on one H100.
-# Submitted by zkp-prove.py only, which sets ZKP_DIR (the call's directory:
-# entry.json and driver.args, NUL-separated) and ILK_APP (the directory of
-# ilk_crypto.py). The proof is written on node-local disk and copied to
-# $ZKP_DIR/proof.json when the driver accepts it. The setup is il-int.sbatch's.
+# One proof of one exported entry with VerInf's challenge driver, on one GPU.
+# Submitted by zkp-prove.py only, through deploy/submit.sh (the site's GPU
+# node), which sets ZKP_DIR (the call's directory: entry.json and
+# driver.args, NUL-separated) and ILK_APP (the directory of ilk_crypto.py).
+# The VerInf clone, its virtualenv and the model are the layout's
+# (deploy/site.sh: IL_VERINF, IL_VERINF_ENV, IL_MODEL), from the submitting
+# environment. The CUDA toolkit torch builds the driver's CUDA extensions with
+# is the site's IL_CUDA_HOME when set (exported as CUDA_HOME, its bin first on
+# PATH); unset or empty, the job sets none. The proof is written on node-local
+# disk and copied to $ZKP_DIR/proof.json when the driver accepts it.
 # The time limit below is zkp-prove.py's default; it passes ZKP_TL with --time.
-#SBATCH -w h100-sxm-8-0
 #SBATCH --gpus=1
 #SBATCH -c 16
 #SBATCH --mem=96G
 #SBATCH --time=25
+if [ "${IL_SUBMITTED:-}" != zkp-prove.sbatch ]; then
+  echo "zkp-prove.sbatch: submitted by zkp-prove.py only, through deploy/submit.sh (the site's GPU node)" >&2; exit 1
+fi
 set -eo pipefail
-: "${ZKP_DIR:?}" "${ILK_APP:?}"
+: "${ZKP_DIR:?}" "${ILK_APP:?}" "${IL_VERINF:?}" "${IL_VERINF_ENV:?}" "${IL_MODEL:?}"
 export ILK_ENTRY=$ZKP_DIR/entry.json
 LOCAL=$(mktemp -d /tmp/zkp-prove.XXXXXX)
 trap 'exit 143' TERM
 trap 'rm -f "$ILK_ENTRY"; rm -rf "$LOCAL"' EXIT
 
 unset PYTHONPATH                          # the frontend's (deploy/dirs.sh), which this job inherits
-. ~/VerInf/venv/bin/activate
-export CUDA_HOME=$VIRTUAL_ENV/lib/python3.12/site-packages/nvidia/cu13
-export PATH=$CUDA_HOME/bin:$HOME/.cargo/bin:$PATH
+. "$IL_VERINF_ENV/bin/activate"
+if [ -n "${IL_CUDA_HOME:-}" ]; then
+  export CUDA_HOME=$IL_CUDA_HOME PATH=$IL_CUDA_HOME/bin:$PATH
+fi
 export TORCH_EXTENSIONS_DIR=$HOME/.cache/torch_extensions_il
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
-SRC=$HOME/VerInf-il
+SRC=$IL_VERINF
 export LIGERO_VERIFY_PROOF=$SRC/verifier/target/release/verify_proof
-export VERINF_MODEL=$HOME/models/Llama-2-7b-hf
+export VERINF_MODEL=$IL_MODEL
 export LIGERO_ELL=8192 LIGERO_KDEG=16384 LIGERO_NLIG=65536
 export DEMO_SELF_POLICY=1
 

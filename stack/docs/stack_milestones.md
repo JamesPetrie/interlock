@@ -45,6 +45,18 @@ challenged its response packet, the frontend's prover command made the proof
 in a GPU job, and the verify command accepted it (`stack_measurements.md`,
 Proofs). The software interlock is gone; the tests run against a stand-in.
 
+Status 2026-12-08: a response of three packets went through the board, and
+`ilstack verify` challenged its second packet: two proofs, both accepted,
+and the packet charged the difference of their U (`stack_measurements.md`,
+Proofs). `verify` also drew its own challenges over an anchored period, in
+both directions (Timing, run `vf1208a`). A proof is checked in a CPU job of
+its own, in minutes; on the login node the check took hours. The scripts in
+`stack/deploy/` name no host: a location's settings are one file under
+`deploy/sites/`, and programming the board, checking it and a rehearsal
+without a GPU are scripts in the repo (`stack_locations.md`). The cluster
+shuts down on 2026-12-09 and moves. The first step at the new location is
+the set-up from the repo in an empty directory, then that rehearsal.
+
 ## Not built yet
 
 ### Timing
@@ -100,9 +112,11 @@ Proofs). The software interlock is gone; the tests run against a stand-in.
   hidden request tokens.
 - **Proof workers.** A pool that keeps the model loaded and picks up proof
   requests, in place of a job per proof.
-- **Where verification runs.** On the login node's two cores the verify
-  command took many times longer than `verify_proof` does on a job's sixteen.
-  Not decided.
+- **The verifier off the cluster.** `ilstack anchor` and `ilstack verify`
+  run on the login node, and a proof's check in a CPU job of the cluster.
+  On a machine of the verifier's own they need the frontend's API in reach
+  and the verify command built there; a proof of several hundred megabytes
+  then comes through the ingress. Not tried.
 - **A request that continues an earlier exchange.** The export refuses it,
   and a proof takes one key.
 

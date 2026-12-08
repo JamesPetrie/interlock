@@ -1,14 +1,17 @@
 #!/bin/bash
 # Talk to the stack on the cluster through the public ingress: fetch the API key, check the health (OK or ERROR;
 # it never starts jobs), then read messages from the terminal and print the replies. Runs on your Mac.
-#   bash stack/deploy/chat.sh            # interactive; empty line or Ctrl-D ends it
-#   echo "hello" | bash stack/deploy/chat.sh
-LOGIN=${LOGIN:-peter_drotos@vcf.lucidcomputing.ai}
-URL=${URL:-https://static.144.148.104.178.clients.your-server.de}
+#   LOGIN=<user@login-host> URL=<https://ingress-host> bash stack/deploy/chat.sh   # empty line or Ctrl-D ends it
+#   echo "hello" | LOGIN=... URL=... bash stack/deploy/chat.sh
+# LOGIN (required) is the ssh login that reads the API key, REMOTE_KEYS the key directory there (default
+# ilstack/keys, under the login's home); URL (required) the public ingress.
+say() { printf '%s\n' "$*" >&2; }
+[ -n "${LOGIN:-}" ] || { say "ERROR: set LOGIN to the ssh login (user@host) that reads the API key"; exit 1; }
+[ -n "${URL:-}" ] || { say "ERROR: set URL to the stack's public ingress (https://host)"; exit 1; }
+REMOTE_KEYS=${REMOTE_KEYS:-ilstack/keys}
 MODEL=${MODEL:-mock}
 MAX_TOKENS=${MAX_TOKENS:-}      # empty: the deployment's --max-new-tokens; more than that is refused (400)
 
-say() { printf '%s\n' "$*" >&2; }
 health() { curl -s -m 10 "$URL/health" 2>/dev/null | python3 -c '
 import json, sys
 try:
@@ -23,7 +26,7 @@ print("completions %d, retries %d, lost %d, refused %d, timeouts %d, certificate
 sys.exit(0 if h.get("status") == "ok" else 1)'; }
 
 say "fetching the API key from the cluster"
-KEY=$(ssh -n -o BatchMode=yes -o ConnectTimeout=20 "$LOGIN" 'cat ilstack/keys/api.key' 2>/dev/null)
+KEY=$(ssh -n -o BatchMode=yes -o ConnectTimeout=20 "$LOGIN" "cat '$REMOTE_KEYS/api.key'" 2>/dev/null)
 [ -n "$KEY" ] || { say "ERROR: could not read the API key over ssh"; exit 1; }
 
 H=$(health)

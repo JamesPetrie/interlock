@@ -6,7 +6,7 @@ requires-python = ">=3.11"
 dependencies = ["cryptography>=42"]
 
 [project.optional-dependencies]
-frontend = ["fastapi", "uvicorn", "tokenizers", "transformers", "jinja2"]   # jinja2: chat templates
+frontend = ["fastapi", "pydantic", "uvicorn", "tokenizers", "transformers", "jinja2"]   # jinja2: chat templates
 compute = ["vllm"]
 dev = ["pytest", "httpx"]
 

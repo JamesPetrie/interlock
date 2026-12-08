@@ -11,10 +11,12 @@
 #
 # Reconnects forever; run it in the background from the job so the tunnel
 # lives and dies with it (ending this script ends its ssh). The key
-# ~/.ssh/iltunnel is authorized on the box with restrict,port-forwarding and
-# the one forward it may make: permitlisten for -R, permitopen for -L.
+# $IL_TUNNEL_KEY (default ~/.ssh/iltunnel) is authorized on the box with
+# restrict,port-forwarding and the one forward it may make: permitlisten for
+# -R, permitopen for -L.
 set -u
 target=$1; rport=$2; local=$3
+key=${IL_TUNNEL_KEY:-$HOME/.ssh/iltunnel}
 case "${4:--R}" in
     -R) forward="-R 127.0.0.1:$rport:$local" ;;
     -L) forward="-L $local:127.0.0.1:$rport" ;;
@@ -23,7 +25,7 @@ esac
 pid=
 trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; exit 0' INT TERM
 while true; do
-    ssh -N -i "$HOME/.ssh/iltunnel" -o BatchMode=yes -o ExitOnForwardFailure=yes \
+    ssh -N -i "$key" -o BatchMode=yes -o ExitOnForwardFailure=yes \
         -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
         $forward "$target" &
     pid=$!

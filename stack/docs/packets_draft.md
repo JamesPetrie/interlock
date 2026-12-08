@@ -46,7 +46,7 @@ is in [stack_milestones.md](stack_milestones.md#not-built-yet).
 - **Certificate**: a control packet the interlock sends to the frontend every
   `--bkt-num` buckets: a digest over what it accepted in them in each
   direction, tagged with a key only the interlock and the verifier hold.
-- **Prover**: the operator's side (frontend, compute, engine), which keeps a
+- **Prover**: the operator's side (frontend and compute), which keeps a
   log and answers challenges. **Verifier**: checks certificates and
   challenges positions in them.
 
@@ -141,7 +141,7 @@ What of this shows through to a caller of the API (sampling, `max_tokens`,
 the end of a prompt, a failure on the compute side), and how the API answers
 in each case, is in the [README](../README.md#parameters).
 
-The rules as code are in `ilstack/messages.py`. Frontend, compute and engine
+The rules as code are in `ilstack/messages.py`. Frontend and compute
 have to agree on them; the settings that fix them are listed in the
 [README](../README.md#parameters).
 
@@ -160,16 +160,15 @@ are in `ilstack/crypto.py`.
 
 ### Key files
 
-`ilstack keygen` writes four files into a keys directory (`--keys`).
-`ilstack keygen --new-master` writes a new `master.key` and leaves the other
-three as they are.
+`ilstack keygen` writes the key files into a keys directory (`--keys`). No
+key file has to be carried from one location to another: the keys a start
+finds missing are written again.
 
 | File | Held by | Used for |
 |---|---|---|
-| `master.key` | frontend, compute | The master secret every pair key is derived from. It serves one session ([Pair keys](#pair-keys)). |
-| `mac.key` | interlock, verifier | The certificate's tag. No prover node holds it. |
+| `master.key` | frontend, compute | The master secret every pair key is derived from. It serves one session ([Pair keys](#pair-keys)); `keygen --new-master` writes the next one. |
+| `mac.key` | interlock, verifier | The certificate's tag. No prover node holds it. The key is part of the interlock's image, so the verifier's file is written from the image's value (`keygen --mac-key`). |
 | `api.key` | frontend, its clients, the verifier | Bearer token of the HTTP API, the verifier's endpoints included. |
-| `engine.key` | compute, engine | Each side of the engine link proves that it holds it. |
 
 ### Pair keys
 
@@ -266,7 +265,7 @@ it then does:
 | Side | Loss noticed | What it does |
 |---|---|---|
 | Frontend | a request packet lost, or no response within `--timeout` | Sends the whole request again as a new chain under a new pair key, up to `--retries` more times; then answers with a gateway timeout. |
-| Compute | a packet of a response's latest send lost | Sends the whole response again under new IDs, up to `RESENDS` times; what is left of the send that lost it is not built. After that it gives the response up, and the request runs into the frontend's timeout. |
+| Compute | a packet of a response's latest send lost | Sends the whole response again under new IDs, up to `RESENDS` times, and builds no more of the send that lost the packet. After that it gives the response up, and the request runs into the frontend's timeout. |
 | Either | a packet its own sender refused: without a lock all of a bucket but its first packet, or one too late for its bucket | Sends the message again as after a loss, without counting it against `--retries` or `RESENDS`, for up to `REFUSALS` refusals of the message; after that a refusal counts as a loss. |
 | Either | a packet lost or refused | Removes it from the log, since no certificate covers it. |
 

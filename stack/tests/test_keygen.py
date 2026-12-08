@@ -60,6 +60,82 @@ def test_keygen_new_master_writes_the_master_key_alone(tmp_path):
     assert os.listdir(keys) == ["master.key"] and len(master(keys)) == 32
 
 
+def test_keygen_only_writes_the_named_keys_that_are_missing(tmp_path, capsys):
+    """What start.sh runs: the named keys when missing, an existing one kept, mac.key never."""
+    keys = tmp_path / "keys"
+    named = ("--only", "api.key", "--only", "engine.key")
+    assert ilstack("keygen", *named, str(keys)) == 0
+    assert sorted(os.listdir(keys)) == ["api.key", "engine.key"]
+    before = {name: (keys / name).read_bytes() for name in ("api.key", "engine.key")}
+    assert ilstack("keygen", *named, "--only", "master.key", str(keys)) == 0
+    assert sorted(os.listdir(keys)) == ["api.key", "engine.key", "master.key"]
+    assert {name: (keys / name).read_bytes() for name in before} == before                # byte for byte
+    assert stat.S_IMODE((keys / "master.key").stat().st_mode) == 0o600
+    assert ilstack("keygen", "--only", "api.key", "--force", str(keys)) == 0             # --force renews the named one
+    assert (keys / "api.key").read_bytes() != before["api.key"]
+    assert (keys / "engine.key").read_bytes() == before["engine.key"] and not (keys / "mac.key").exists()
+    capsys.readouterr()
+    assert ilstack("keygen", "--only", "api.key", "--new-master", str(keys)) == 2           # not together
+    assert ilstack("keygen", "--only", "nothing.key", str(keys)) == 2
+    assert "not allowed with argument" in capsys.readouterr().err
+
+
+IMAGE_KEY = "%064x" % 99                    # the interlock image's MAC key (fabric_bridge.sv), as deploy/tap.sh gives it
+
+
+def test_keygen_mac_key_writes_the_given_key_alone(tmp_path, capsys):
+    """What exchange.sh runs before its first anchor: mac.key with the image's key, written once, then kept."""
+    keys = tmp_path / "keys"
+    mac = keys / "mac.key"
+    assert ilstack("keygen", "--mac-key", IMAGE_KEY, str(keys)) == 0
+    assert os.listdir(keys) == ["mac.key"] and mac.read_text() == "0" * 62 + "63\n"
+    assert stat.S_IMODE(mac.stat().st_mode) == 0o600
+    assert capsys.readouterr().out == f"wrote {mac}\n"
+    # the same key again, in either case: kept, byte for byte
+    for given in (IMAGE_KEY, IMAGE_KEY.upper()):
+        mac.chmod(0o640)
+        assert ilstack("keygen", "--mac-key", given, str(keys)) == 0
+        assert mac.read_text() == IMAGE_KEY + "\n" and stat.S_IMODE(mac.stat().st_mode) == 0o640
+        assert capsys.readouterr().out == f"{mac} exists, keeping it\n"
+    # another key there, or no key at all: the command stops, the file left as it is; --force writes the given one
+    for there in (os.urandom(32).hex() + "\n", "not a key\n"):
+        mac.write_text(there)
+        assert ilstack("keygen", "--mac-key", IMAGE_KEY, str(keys)) == (
+            f"keygen: {mac} is not the key given with --mac-key; left as it is (--force writes the given one)")
+        assert mac.read_text() == there
+        assert ilstack("keygen", "--mac-key", IMAGE_KEY, "--force", str(keys)) == 0
+        assert mac.read_text() == IMAGE_KEY + "\n" and os.listdir(keys) == ["mac.key"]
+    assert IMAGE_KEY not in capsys.readouterr().out                         # a key is never printed
+
+
+def test_keygen_mac_key_takes_64_hex_digits_and_no_other_option(tmp_path, capsys):
+    keys = tmp_path / "keys"
+    for bad in (IMAGE_KEY[1:], IMAGE_KEY + "0", "0x" + IMAGE_KEY[2:], IMAGE_KEY[:-1] + "g", "99", ""):
+        assert ilstack("keygen", "--mac-key", bad, str(keys)) == 2
+        assert "64 hex digits" in capsys.readouterr().err
+    for other in (("--only", "api.key"), ("--new-master",)):
+        assert ilstack("keygen", "--mac-key", IMAGE_KEY, *other, str(keys)) == 2
+        assert "not allowed with argument" in capsys.readouterr().err
+    assert not keys.exists()
+    # bare keygen still writes a random mac.key, with the other three
+    assert ilstack("keygen", str(keys)) == 0
+    assert len(bytes.fromhex((keys / "mac.key").read_text())) == 32 and len(os.listdir(keys)) == 4
+
+
+def test_the_image_key_is_the_designs(tmp_path):
+    """deploy/tap.sh's MAC_KEY by default: the key fabric_bridge.sv gives the certificate builder."""
+    stack = os.path.dirname(os.path.dirname(os.path.abspath(cli.__file__)))
+    env = {k: v for k, v in os.environ.items() if k != "MAC_KEY"}
+    env.update(TAP_CLIENT_NODE="c", TAP_SERVER_NODE="s", TAP_DEV="t")
+    done = subprocess.run(["bash", "-c", '. "$0/deploy/tap.sh" && printf %s "$MAC_KEY"', stack], env=env,
+                          capture_output=True, text=True, timeout=30)
+    assert (done.returncode, done.stdout, done.stderr) == (0, IMAGE_KEY, "")
+    rtl = os.path.join(os.path.dirname(stack), "gateware", "src", "src_hdl", "fabric_bridge.sv")
+    if os.path.exists(rtl):                                                 # the stack's tree alone has no RTL
+        with open(rtl) as f:
+            assert "u_cert (\n    .clk (clk), .rst_n (rst_n), .key (99)," in f.read()
+
+
 def test_the_frontend_claims_a_master_key_once(tmp_path):
     keys = keys_dir(tmp_path)
     mark = keys / "master.used"
@@ -149,6 +225,12 @@ def test_a_missing_key_file_stops_a_command_with_a_line_that_names_it(tmp_path):
     assert ilstack("anchor", "--keys", str(keys), "--anchor-log", str(tmp_path / "anchors"),
                    "--link-mbps", "1") == missing("api.key")
     assert ilstack("verify", "--keys", str(keys), "--anchor-log", str(tmp_path / "anchors")) == missing("api.key")
+    # mac.key: the image's key, which bare keygen does not write (a random one would be wrong at the board)
+    assert ilstack("keygen", "--only", "api.key", str(keys)) == 0
+    assert ilstack("anchor", "--keys", str(keys), "--anchor-log", str(tmp_path / "anchors"), "--link-mbps", "1") == (
+        f"{keys}/mac.key is missing: the MAC key of the interlock's image (device configuration), which `ilstack keygen "
+        f"--mac-key <the image's key> {keys}` writes; at the board the image's key is deploy/tap.sh's MAC_KEY")
+    (keys / "api.key").unlink()
     (keys / "master.key").unlink()
     assert ilstack("compute", "--keys", str(keys), "--interlock", "127.0.0.1:9") == missing("master.key")
     # as a process: that line alone on stderr, status 1, no traceback

@@ -29,7 +29,10 @@ ilstack/export.py      a challenged exchange as an entry for the ZK prover
 ilstack/zkp.py         the ZKP hook: the prover command behind the frontend, the verify command at the verifier
 ilstack/timing.py      the timing tools: stub receiver, sender, raw-frame counter
 ilstack/cli.py         ilstack keygen | compute | engine | frontend | anchor | verify | export | timing-*
-deploy/                Slurm scripts for the cluster, the ingress tunnel, chat.sh
+deploy/                the cluster scripts: the pair's jobs and their start, the rehearsal, one exchange with
+                       its proof, the ingress tunnel, chat.sh
+deploy/sites/          one settings file per location
+deploy/board/          programming and checking the board
 deploy/verinf/         the prover and verify commands for VerInf (`zkp-prove.py`, `zkp-verify.py`;
                        `zkp-verify-job.sh` is the verify command in a CPU job of its own)
 tests/                 `python -m pytest`; `interlock_standin.py` is the tests' stand-in for the FPGA interlock
@@ -108,7 +111,7 @@ The link a sender or a timing tool uses (`--interlock`, `--stub`, `--listen`,
 - `raw:<iface>`: the FPGA's 802.3 LENGTH frames on an interface (root), with
   two fixed MACs.
 - `tap:<tap>` with `--nic <iface> --peer-mac <MAC>`: the same frames through
-  a tap device (the cluster's `rawether0`), with dst = the peer node's NIC
+  a tap device, with dst = the peer node's NIC
   and src = this node's NIC (read from sysfs).
   `tap:<tap>,dst=<MAC>,src=<MAC>` gives the pair directly; at the board it
   is the board's own pair (`deploy/tap.sh`). A tap takes one process per
@@ -198,9 +201,13 @@ ilstack verify   ... --zkp-verify 'CMD' --model-hash HASH [--proof-dir DIR] [--z
   `--zkp-jobs` allows more; `values.json` holds `H1_in`,
   `H1_out`, `H2` and `model_hash`. A proof is accepted only when the command
   exits with status 0 and prints U: the last output line of the form
-  `U=<bits> tokens=<n>`, where `tokens=<n>` may be left out. Anything else
-  is a rejection, exit status 0 without that line included. Of two proofs
+  `U=<bits> tokens=<n>`, where `tokens=<n>` may be left out. Any other exit
+  status is a rejection, and so is status 0 without that line. Of two proofs
   both have to be accepted. Verdict and U are printed per challenge.
+  One status is neither: 75 says the command could not make its check. That
+  is no verdict, as is a command that cannot be started, is ended by a
+  signal or runs out of time (`--zkp-timeout`). `verify` then ends with an
+  error and charges nothing for that challenge.
 
 A later packet's U is the difference of its two proofs' U and rests on an
 assumption about the prover. **TODO, must be fixed** (`docs/zkp_draft.md`,
@@ -217,7 +224,7 @@ path, the way the device will see it:
 ```
 ilstack timing-stub --listen 0.0.0.0:17001 --bucket-ms 1 --core auto      # receiver: timestamp, judge, sync per bucket
 ilstack timing-send --stub HOST:17001 --bucket-ms 1 --slots 32 --buckets 5000 --core auto
-ilstack timing-recv --iface enp66s0np0 --seconds 30                        # counts what the device forwards (root)
+ilstack timing-recv --iface <iface> --seconds 30                           # counts what the device forwards (root)
 ```
 
 The sender is the real dispatcher fed with full-size dummy buckets; it
@@ -232,61 +239,105 @@ What the runs gave is in `docs/stack_measurements.md`; what the pacer needs
 from the machine to hold a bucket, in `docs/packet_scheduling.md` (The
 dispatcher and the pacer process).
 
-## Run on the VCF cluster
+## Run on a cluster
 
 Which machine has which role is in `docs/stack_specification.md`
-(Summary). `deploy/tap.sh` is the one place that names the two nodes at the
-board, their tap device and the settings of the image on the board; the job
-scripts, `start.sh`, `exchange.sh` and the `anchor` and `verify` lines below
-take them from there.
+(Summary); where each part a run needs has its home, in
+`docs/stack_locations.md`. The scripts in `deploy/` name no host. A
+location's node names, partitions and reservation are in its settings file,
+`deploy/sites/<site>.sh`, which `IL_SITE` picks. The settings of the image
+on the board are in `deploy/tap.sh`. Every job goes through
+`deploy/submit.sh`, which adds the site's options; a job file given to
+`sbatch` directly refuses to run.
 
 One-time, from the login node:
 
 ```
-mkdir -p ~/ilstack/run ~/ilstack/keys && cd ~/ilstack
+mkdir -p ~/ilstack && cd ~/ilstack
 # copy this directory to ~/ilstack/stack, then:
 python3 -m venv env && . env/bin/activate
-pip install -e 'stack[frontend,dev]' && pip install vllm
-ilstack keygen keys
+pip install -e 'stack[frontend,compute,dev]'
+export IL_SITE=<site>
 ```
 
-At the board, `mac.key` must hold the key of the image, not the random one
-`keygen` writes: the `key` that `gateware/src/src_hdl/fabric_bridge.sv`
-gives the certificate builder, in hex like the other key files, most
-significant byte first. With another key `anchor` fails at the first
-anchor's tag.
+The versions are not pinned: torch and vLLM have to match the location's
+GPUs. `deploy/sites/<site>.freeze.txt` is the set a location was tested
+with. Besides the stack, a run needs:
 
-The scripts run from where they are. When the source tree, the virtualenv,
-the run directory or the key directory are elsewhere, `IL_STACK`, `IL_ENV`,
-`IL_RUN` and `IL_KEYS` say where (`deploy/dirs.sh`).
+- for proofs, VerInf: a clone of the `vcf-integration` branch of our fork,
+  set up as its README says (`IL_VERINF`, and `IL_VERINF_ENV` for its
+  virtualenv);
+- with a model, its weights, downloaded as VerInf's README says
+  (`IL_MODEL`);
+- to program the board, the image and FlashPro Express on the programmer
+  node (`IL_FPE`).
 
-The pair at the board, from the login node, with the mock engine and
-tokenizer:
+The scripts run from where they are. `deploy/site.sh` lists the layout they
+expect and the variables that say where a part is when it is elsewhere
+(`IL_STACK`, `IL_ENV`, `IL_RUN`, `IL_KEYS` and those above).
+
+No key file is carried to a location. `start.sh` writes the keys that are
+missing. `mac.key` holds the key of the image on the board, `MAC_KEY` in
+`deploy/tap.sh`: `rehearse.sh` and `exchange.sh` write it as their first
+step, and by hand it is `ilstack keygen --mac-key <key> <keys directory>`.
+With another key `anchor` fails at the first anchor's tag.
+
+The board is programmed and checked from the login node:
+
+```
+bash ~/ilstack/stack/deploy/board/program.sh <image.job>
+bash ~/ilstack/stack/deploy/board/program.sh --restart <other.job> <image.job>
+bash ~/ilstack/stack/deploy/board/check.sh
+```
+
+`program.sh` runs one programming job on the programmer node and prints its
+verdict and the board's UART lines. The interlock's evaluation IP stops
+about 4 h after the board is programmed. Programming the same image again
+does not bring it back, so `--restart` programs another image first.
+`check.sh` sends nothing: it listens on both nodes at the board and reads
+the UART, and says for each side whether syncs and certificates arrive and
+whether the certificates' tags hold under `MAC_KEY`.
+
+The rehearsal is the first run at a new location and after a new image. It
+needs no GPU: `deploy/rehearse.sh` starts the pair with the mock engine,
+makes an anchor, puts load on the pair, makes a second anchor, challenges
+random positions in the period between the two and stops the pair. It
+detaches from the session that starts it and writes one line per milestone
+to a progress file; its header lists the settings. `ANCHOR_LOG` is the
+anchor log of the board session: a new file only right after the board is
+restarted.
+
+```
+ANCHOR_LOG=<file> bash ~/ilstack/stack/deploy/rehearse.sh
+```
+
+The pair at the board by hand, with the mock engine and tokenizer:
 
 ```
 bash ~/ilstack/stack/deploy/start.sh
 bash ~/ilstack/stack/deploy/stop.sh
 ```
 
-`start.sh` makes a new `master.key` (Run locally), submits `co.sbatch` to
-the node at the board's server side and `fe.sbatch` to the one at its client
-side, waits for the frontend's `/health` and prints the job IDs. It refuses
-to start while a job is on the board's programmer node, while the pair is
-queued already, or while a key of the one-time `keygen` is missing, and
-names the file. When a job of the pair ends during the wait, it prints the
-end of that job's output and ends the other one; without a `/health` in
-time both stay queued for `stop.sh`. Both are CPU jobs in the board's
-reservation. Each job
-checks that its node is on the right side of the board and stops otherwise.
-`TL` sets the time limit of both jobs; the header of each script lists what
-else it reads from the environment.
+`start.sh` writes the keys that are missing and a new `master.key` (Run
+locally), submits `co.sbatch` to the node at the board's server side and
+`fe.sbatch` to the one at its client side, waits for the frontend's
+`/health` and prints the job IDs. It refuses to start while a job is on the
+board's programmer node or while the pair is queued already. When a job of
+the pair ends during the wait, it prints the end of that job's output and
+ends the other one; without a `/health` in time both stay queued for
+`stop.sh`. Both are CPU jobs. Each job checks that its node is on the right
+side of the board and stops otherwise. `TL` sets the time limit of both
+jobs; the header of each script lists what else it reads from the
+environment.
 
-With a model, the engine runs on the GPU node
-([An engine on another machine](#an-engine-on-another-machine)) and the pair
-is told to use it, with the model name as `M`:
+With a model: the nodes at the board have no GPU, so in this test set-up the
+engine runs in a job of its own on the GPU node, and compute uses it over
+one TCP connection
+([An engine on another machine](#an-engine-on-another-machine)). With the
+model's name or directory as `M`:
 
 ```
-sbatch --export=ALL,ENGINE=vllm,MODEL=$M ~/ilstack/stack/deploy/eng.sbatch
+ENGINE=vllm MODEL=$M bash ~/ilstack/stack/deploy/submit.sh eng.sbatch
 ENGINE=remote MODEL=$M TOKENIZER=$M MODEL_NAME=$M bash ~/ilstack/stack/deploy/start.sh
 ```
 
@@ -297,11 +348,12 @@ command and a directory for the proofs to the `start.sh` line:
 PROVER_CMD=~/ilstack/stack/deploy/verinf/zkp-prove.py PROOF_DIR=<dir> bash ~/ilstack/stack/deploy/start.sh
 ```
 
-Real-time priority: a Slurm job starts without the right to it. Every
-sbatch script here first runs the admins' `sudo -n rtprio-grant`; the pacer
-then takes `SCHED_FIFO` by itself (its log says so), so no `chrt` is needed.
-Without the grant the pacer runs at normal priority, and the script notes
-the failed grant in the job's output. Why the pacer needs it is in
+Real-time priority: a Slurm job starts without the right to it. Where the
+site file names a command that grants it (`IL_RTPRIO`), every job with a
+pacer runs that first; the pacer then takes `SCHED_FIFO` by itself (its log
+says so), so no `chrt` is needed. Without the grant the pacer runs at normal
+priority, and the script notes a failed grant in the job's output. Why the
+pacer needs it is in
 `docs/packet_scheduling.md`; why a job starts without it, and what the
 priority buys on each kind of node, in `docs/stack_measurements.md`
 (Real-time priority on the cluster).
@@ -312,8 +364,8 @@ request, and both commands are given the interlock's settings the jobs run
 with:
 
 ```
-. ~/ilstack/stack/deploy/tap.sh
-V="--frontend http://$TAP_CLIENT_NODE:8000 --keys ~/ilstack/keys --anchor-log anchors.jsonl \
+IL_STACK=~/ilstack/stack; . $IL_STACK/deploy/dirs.sh; . $IL_STACK/deploy/tap.sh
+V="--frontend http://$TAP_CLIENT_NODE:8000 --keys $IL_KEYS --anchor-log anchors.jsonl \
   --bucket-ms $BUCKET_MS --bkt-num $BKT_NUM --num-slot $NUM_SLOT --device $DEVICE"
 ilstack anchor $V --link-mbps 1000     # before the first request, and again after the traffic to challenge
 ilstack verify $V -n 8
@@ -323,8 +375,9 @@ One exchange with its proof, unattended: `deploy/exchange.sh` starts the
 pair and the engine, makes an anchor, sends one request, makes a second
 anchor, challenges one packet of the response (`PACKET`, the first by
 default) with its proof, or with its two proofs for a later packet, and
-stops the pair. It detaches from the session that starts it and writes one line per
-milestone to a progress file; its header lists the settings.
+stops the pair. Each proof is checked in a CPU job of its own
+(`deploy/verinf/zkp-verify-job.sh`). It detaches and reports like the
+rehearsal; its header lists the settings.
 
 ```
 ANCHOR_LOG=<file> bash ~/ilstack/stack/deploy/exchange.sh
@@ -334,11 +387,11 @@ With `INGRESS=user@host` on the `start.sh` line, the frontend job also opens
 the reverse tunnel to the ingress box (`deploy/tunnel.sh`, reconnecting; its
 key is `~/.ssh/iltunnel`, made with `ssh-keygen -t ed25519 -N '' -f
 ~/.ssh/iltunnel` and authorized on the box as described below). The API
-is then public at `https://static.144.148.104.178.clients.your-server.de`,
+is then public at the box's address,
 and the challenge flow runs from anywhere that has `mac.key`. From a laptop,
 `deploy/chat.sh` fetches the API key over ssh, prints the frontend's health,
-and turns typed messages into requests through the ingress (`MODEL=$M` for a
-real model).
+and turns typed messages into requests through the ingress (`LOGIN` and
+`URL` say where; `MODEL=$M` for a real model).
 
 Job output and logs are in the run directory. Tell the cluster admins before
 reserving the GPU nodes, and keep the time limits inside your working
@@ -346,17 +399,19 @@ window.
 
 ## An engine on another machine
 
-`ilstack engine` serves the model alone, and `compute --engine remote`
-uses it over one TCP connection. Why, and what the two ends check of each
-other, is in `docs/stack_specification.md` (The engine on another machine).
+A test set-up, for a compute node without a GPU: `ilstack engine` serves the
+model alone, and `compute --engine remote` uses it over one TCP connection.
+Each end proves that it holds `engine.key`, and compute refuses an engine
+whose completion rules differ from its own. The token ids cross that link in
+the clear.
 
-On the cluster, `eng.sbatch` runs the engine on the GPU node. By default it
-listens on that node's address on the cluster network and prints it, and
-compute at the board connects to it directly (`ENGINE=remote`, with
-`ENGINE_AT` for another address than the default in `co.sbatch`):
+On a cluster, `eng.sbatch` runs the engine on the site's GPU node. It
+listens at `ENGINE_AT` (the site file's: that node's address on the cluster
+network), and compute at the board connects to it directly
+(`ENGINE=remote`):
 
 ```
-sbatch --export=ALL,ENGINE=vllm,MODEL=$M ~/ilstack/stack/deploy/eng.sbatch     # the mock engine: --gpus=0 and ENGINE=mock
+ENGINE=vllm MODEL=$M bash ~/ilstack/stack/deploy/submit.sh eng.sbatch     # the mock engine: ENGINE=mock, --gpus=0 at the end
 ```
 
 `MAX_NEW_TOKENS`, `PACKET_TOKENS` and `MODEL` of the engine job must match
@@ -369,21 +424,21 @@ puts its port on the ingress box's loopback; the compute node brings it to
 itself:
 
 ```
-sbatch --export=ALL,ENGINE=vllm,MODEL=$M,INGRESS=iltunnel@<ingress> ~/ilstack/stack/deploy/eng.sbatch
+ENGINE=vllm MODEL=$M INGRESS=iltunnel@<ingress> bash ~/ilstack/stack/deploy/submit.sh eng.sbatch
 # the compute node, with the same engine.key in its keys directory
 stack/deploy/tunnel.sh iltunnel@<ingress> 8100 127.0.0.1:8100 -L &
 ilstack compute --engine remote --engine-at 127.0.0.1:8100 --model $M --interlock ...   # --model mock: the mock engine
 ```
 
-## Ingress box (Hetzner)
+## Ingress box
 
 Set up once, as root. Caddy comes from its own apt repository
 (`dl.cloudsmith.io/public/caddy/stable`) and obtains the Let's Encrypt
-certificate for the box's Hetzner hostname by itself; `/etc/caddy/Caddyfile`
+certificate for the box's public host name by itself; `/etc/caddy/Caddyfile`
 is three lines:
 
 ```
-static.144.148.104.178.clients.your-server.de {
+<the box's host name> {
 	reverse_proxy 127.0.0.1:8000
 }
 ```
@@ -393,14 +448,14 @@ The tunnel logs in as `iltunnel` (`useradd -r -m -s /usr/sbin/nologin`), whose
 forward:
 
 ```
-restrict,port-forwarding,permitlisten="127.0.0.1:8000" ssh-ed25519 AAAA... iltunnel@vcf-frontend
+restrict,port-forwarding,permitlisten="127.0.0.1:8000" ssh-ed25519 AAAA... iltunnel@frontend
 ```
 
 For an engine on another machine (above), the cluster's key may also
 listen on the engine's port, and the compute node's key may open it:
 
 ```
-restrict,port-forwarding,permitlisten="127.0.0.1:8000",permitlisten="127.0.0.1:8100" ssh-ed25519 AAAA... iltunnel@vcf-frontend
+restrict,port-forwarding,permitlisten="127.0.0.1:8000",permitlisten="127.0.0.1:8100" ssh-ed25519 AAAA... iltunnel@frontend
 restrict,port-forwarding,permitopen="127.0.0.1:8100" ssh-ed25519 AAAA... iltunnel@compute
 ```
 

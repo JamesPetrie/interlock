@@ -454,8 +454,18 @@ def test_verify_command_verdict_and_u(tmp_path):
         assert not v.accepted and v.u_bits is None and str(v) == "proof REJECTED (the verify command reported no U)"
     v = check("import sys\nprint('U=7 tokens=4')\nsys.exit(3)")                # the exit status decides, whatever is printed
     assert not v.accepted and v.u_bits is None and str(v) == "proof REJECTED (exit status 3)"
-    v = check_proof([str(tmp_path / "no-such-command")], str(proof), values)
-    assert not v.accepted and "could not be run" in str(v)
+    # no verdict, neither accepted nor rejected: NO_VERDICT, a command that cannot be run, is ended by a signal or
+    # runs out of time
+    with pytest.raises(zkp.NoVerdict, match=r"^the verify command gave no verdict \(exit status 75; "):
+        check(f"import sys\nprint('U=7 tokens=4')\nsys.exit({zkp.NO_VERDICT})")
+    with pytest.raises(zkp.NoVerdict, match="^the verify command could not be run: "):
+        check_proof([str(tmp_path / "no-such-command")], str(proof), values)
+    with pytest.raises(zkp.NoVerdict, match="^the verify command was ended by signal 9$"):
+        check("import os, signal\nos.kill(os.getpid(), signal.SIGKILL)")
+    start = time.monotonic()
+    with pytest.raises(zkp.NoVerdict, match="^the verify command did not end in 0.5 s$"):
+        check_proof(stub(tmp_path, "slow.py", "import time\ntime.sleep(30)"), str(proof), values, timeout=0.5)
+    assert time.monotonic() - start < 10
 
 
 def test_the_u_of_two_proofs_is_their_difference():
@@ -474,8 +484,8 @@ def test_the_u_of_two_proofs_is_their_difference():
     d = difference(whole, Verdict(False, 3))
     assert not d.accepted and d.u_bits is None
     assert str(d) == "proof REJECTED (the proof of the response before the packet: exit status 3)"
-    d = difference(whole, Verdict(False, problem="the verify command did not end in 5 s"))
-    assert str(d) == "proof REJECTED (the proof of the response before the packet: the verify command did not end in 5 s)"
+    d = difference(whole, Verdict(False, 0, problem="the verify command reported no U"))
+    assert str(d) == "proof REJECTED (the proof of the response before the packet: the verify command reported no U)"
 
 
 # --- `ilstack verify` against a frontend over HTTP ---------------------------------
@@ -707,6 +717,114 @@ def test_ilstack_verify_checks_side_by_side(tmp_path, monkeypatch, capsys):
                 assert out[2][1] == "0/1 verified, 1 not proven; 0 of 1 packets proven"
             prover.close()
     run(main(), timeout=120)
+
+
+NO_VERDICT_CHECK = f"""
+    import json, os, sys, time
+    with open(os.path.join(os.path.dirname(__file__), "checked.jsonl"), "a") as f:
+        f.write(json.dumps(sys.argv[1]) + "\\n")
+    time.sleep(0.3)
+    print("zkp-verify: no verdict: verify_proof is not known", file=sys.stderr)
+    sys.exit({zkp.NO_VERDICT})
+"""
+
+
+def test_ilstack_verify_without_a_verdict(tmp_path, monkeypatch, capsys):
+    """A verify command that gives no verdict ends the run with an error at
+    that challenge's turn: the lines before it stay, it and those after it
+    get no line and no charge, and no check starts after it."""
+    import threading
+    check = " ".join(stub(tmp_path, "check.py", NO_VERDICT_CHECK))
+    why = "the verify command gave no verdict (exit status 75; its standard error says why)"
+    end = "; the run ends here (fix the verify command, then challenge again)"
+
+    async def main():
+        async with Stack(PARAMS) as s:
+            prover = Prover(s.params, s.fe_log, stub(tmp_path, "prove.py", PROVE), str(tmp_path / "proofs"))
+            app = create_app(s.fe, MockTokenizer(), "mock-model", {"k1"}, prover=prover)
+            async with serving(app) as url:
+                await anchored(url, tmp_path)
+                _, short, long_, later, empty = await traffic(s)
+                await anchored(url, tmp_path)
+                first = len(s.fe_log.bucket(P.OUTBOUND, long_[0])[long_[1]][P.HEADER_SIZE:]) // M.UNIT
+                # the second challenge has none: the first's line stays, the third is not checked
+                choose(monkeypatch, empty, short, long_)
+                capsys.readouterr()
+                ours = set(threading.enumerate())
+                said = await verify(url, tmp_path, "-n", "3", "--zkp-verify", check, "--model-hash", "model-1")
+                assert said == f"verify: challenge 2: bucket {short[0]} slot {short[1]}: NO VERDICT, nothing charged: {why}{end}"
+                out = [line for line in capsys.readouterr().out.splitlines() if line.startswith("challenge ")]
+                assert out == [f"challenge 1: bucket {empty[0]} slot {empty[1]}: empty: VERIFIED; {EMPTY}"]
+                for t in set(threading.enumerate()) - ours:                     # verify's threads, to their end
+                    if t.name in ("collect", "check"):
+                        await asyncio.to_thread(t.join, 30)
+                        assert not t.is_alive()
+                assert len((tmp_path / "checked.jsonl").read_text().splitlines()) == 1
+                # the proof of the response before the packet has none: the same, one after the other or side by side
+                before = " ".join(stub(tmp_path, "before.py", f"""
+                    import sys
+                    if open(sys.argv[1], "rb").read().split(b"\\n")[1] == b"{first}":
+                        sys.exit({zkp.NO_VERDICT})
+                    print("U=7 tokens=2")
+                """))
+                for jobs in ("1", "2"):
+                    choose(monkeypatch, later)
+                    capsys.readouterr()
+                    said = await verify(url, tmp_path, "-n", "1", "--zkp-verify", before, "--model-hash", "model-1",
+                                        "--zkp-jobs", jobs)
+                    assert said == (f"verify: challenge 1: bucket {later[0]} slot {later[1]}: NO VERDICT, nothing charged: "
+                                    f"the proof of the response before the packet: {why}{end}")
+                    assert not [line for line in capsys.readouterr().out.splitlines()
+                                if line.startswith("challenge ") or " verified" in line]
+            prover.close()
+    run(main(), timeout=120)
+
+
+def test_the_verinf_verify_command_without_a_verdict(tmp_path, monkeypatch, capsys):
+    """zkp-verify.py: what keeps it from checking the proof is no verdict
+    (zkp.NO_VERDICT, which zkp-verify-job.sh gives too); what verify_proof
+    says of the proof is the verdict."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("zkp_verify", os.path.join(VERINF, "zkp-verify.py"))
+    zv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(zv)
+    assert zv.NO_VERDICT == zkp.NO_VERDICT
+    with open(os.path.join(VERINF, "zkp-verify-job.sh")) as f:
+        assert f"\nNO_VERDICT={zkp.NO_VERDICT} " in f.read()
+    for k in ("LIGERO_VERIFY_PROOF", "IL_VERINF"):
+        monkeypatch.delenv(k, raising=False)
+    with pytest.raises(zv.NoVerdict, match="^verify_proof is not known: "):
+        zv.verify_proof("p", None, "d")
+    monkeypatch.setenv("LIGERO_VERIFY_PROOF", str(tmp_path / "no-such-command"))
+    with pytest.raises(zv.NoVerdict, match="^verify_proof could not be run: "):
+        zv.verify_proof("p", None, "d")
+    exe = tmp_path / "verify_proof"
+    monkeypatch.setenv("LIGERO_VERIFY_PROOF", str(exe))
+    for body, outcome in (("print('rust_verify: ACCEPT')", None),
+                          ("print('[XX ] the opening')\nraise SystemExit(1)", "^verify_proof does not accept the proof "
+                                                                               r"\(exit status 1; failed: the opening\)$"),
+                          ("import os, signal\nos.kill(os.getpid(), signal.SIGKILL)", "^verify_proof was ended by signal 9$")):
+        exe.write_text(f"#!{sys.executable}\n{body}\n")
+        exe.chmod(0o755)
+        if outcome is None:
+            assert zv.verify_proof("p", None, "d") is None
+        else:
+            with pytest.raises(zv.Reject if "accept" in outcome else zv.NoVerdict, match=outcome):
+                zv.verify_proof("p", None, "d")
+    # the command: its exit status and its one line
+    def main(*argv):
+        status = zv.main(list(argv))
+        return status, capsys.readouterr().err
+    assert main("a") == (75, "zkp-verify: no verdict: usage: zkp-verify.py <proof> <values.json>\n")
+    status, err = main(str(tmp_path / "none.proof"), str(tmp_path / "none.json"))
+    assert status == 75 and err.startswith("zkp-verify: no verdict: the files cannot be read (") and err.count("\n") == 1
+    (tmp_path / "v.json").write_text("[]")
+    assert main("p", str(tmp_path / "v.json")) == (1, "zkp-verify: REJECT: the values are not an object\n")
+
+    def broken(*_):
+        raise RuntimeError("a bug")
+    monkeypatch.setattr(zv, "check", broken)
+    assert main("p", "v") == (75, "zkp-verify: no verdict: an error of zkp-verify.py's own (RuntimeError: a bug)\n")
 
 
 def test_ilstack_verify_with_replies_that_do_not_hold(tmp_path, monkeypatch, capsys):
@@ -1058,7 +1176,7 @@ SBATCH = """\
     with open(os.path.join(export["ZKP_DIR"], "driver.args"), "rb") as f:
         args = [a.decode() for a in f.read().split(b"\\0")[:-1]]
     with open(os.path.join(export["ZKP_DIR"], "proof.json"), "w") as f:
-        json.dump({"argv": sys.argv[1:], "export": export, "args": args,
+        json.dump({"argv": sys.argv[1:], "export": export, "args": args, "submitted": os.environ.get("IL_SUBMITTED"),
                    "entry": json.load(open(os.path.join(export["ZKP_DIR"], "entry.json")))}, f)
     """
 
@@ -1066,7 +1184,8 @@ SBATCH = """\
 def test_the_verinf_key_module_and_prover_command(tmp_path, monkeypatch):
     """The key module answers the entry's key material, whatever the nonce. The
     prover command turns an entry into the driver's arguments and one
-    `sbatch --wait`, in a directory of its own per call, and hands the proof over."""
+    `sbatch --wait` with the site's GPU options (deploy/submit.sh), in a
+    directory of its own per call, and hands the proof over."""
     import importlib.util
     import shlex
     import subprocess
@@ -1115,16 +1234,20 @@ def test_the_verinf_key_module_and_prover_command(tmp_path, monkeypatch):
     fake.write_text(f"#!{sys.executable}\n" + textwrap.dedent(SBATCH))
     fake.chmod(0o755)
     work = tmp_path / "work"
-    env = dict(os.environ, ZKP_WORK=str(work), PATH=f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    site = tmp_path / "site.sh"
+    site.write_text("IL_GPU_PARTITION=gpu-part\nIL_GPU_NODE=gpu-0\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("IL_")}
+    env.update(ZKP_WORK=str(work), PATH=f"{fake.parent}{os.pathsep}{os.environ['PATH']}", IL_SITE=str(site))
     prove = [sys.executable, os.path.join(VERINF, "zkp-prove.py")]
+    job_file = os.path.join(VERINF, "zkp-prove.sbatch")
     done = subprocess.run(prove + ["--dry-run", str(path), str(tmp_path / "p")], env=env, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
-    driver, sbatch = done.stdout.splitlines()[1], done.stdout.splitlines()[2]
+    driver, submit = done.stdout.splitlines()[1], done.stdout.splitlines()[2]
     args = ["--request", ",".join(map(str, entry["tokens_in"])), "--response", ",".join(map(str, entry["tokens_out"])),
             "--t-queries", "10", "--ui-s-b", "64", "--nonce", "00" * 8,
             "--key-commit", entry["H2"], "--ct-in", entry["ct_in"], "--ct-out", entry["ct_out"]]
     assert shlex.split(driver)[2:] == args + ["--proof-out", "<node-local>/proof.json"]
-    assert shlex.split(sbatch)[1:3] == ["sbatch", "--wait"] and sbatch.endswith(os.path.join(VERINF, "zkp-prove.sbatch"))
+    assert shlex.split(submit)[:4] == ["submit:", os.path.join(os.path.dirname(VERINF), "submit.sh"), job_file, "--wait"]
     assert not os.path.exists(tmp_path / "p") and os.listdir(work) == ["logs"]
     # two calls at once: a directory each, the proofs handed over, nothing left behind
     calls = [subprocess.Popen(prove + [str(path), str(tmp_path / f"proof{i}")], env=env, stderr=subprocess.PIPE, text=True)
@@ -1132,11 +1255,17 @@ def test_the_verinf_key_module_and_prover_command(tmp_path, monkeypatch):
     assert [c.wait(30) for c in calls] == [0, 0]
     proofs = [json.loads((tmp_path / f"proof{i}").read_text()) for i in range(2)]
     assert all(p["args"] == args and p["entry"] == entry and p["export"]["ILK_APP"] == VERINF for p in proofs)
-    assert all("--wait" in p["argv"] and p["argv"][-1] == os.path.join(VERINF, "zkp-prove.sbatch") for p in proofs)
+    assert all(p["argv"][:3] == ["--partition=gpu-part", "--nodelist=gpu-0", "--wait"] and p["argv"][-1] == job_file
+               and p["submitted"] == "zkp-prove.sbatch" for p in proofs)                   # the site's options first
     assert proofs[0]["export"]["ZKP_DIR"] != proofs[1]["export"]["ZKP_DIR"]
     lines = [line for c in calls for line in c.stderr.read().splitlines() if line.startswith("zkp-prove: job 4242 (")]
     assert len(lines) == 2 and all(", with the packet), log " in line for line in lines)     # it names the entry's proof
     assert os.listdir(work) == ["logs"]
+    # without a site nothing is submitted, and the line says why
+    done = subprocess.run(prove + [str(path), str(tmp_path / "p")], env=dict(env, IL_SITE=""), capture_output=True,
+                          text=True)
+    assert done.returncode == 1 and "site.sh: IL_SITE is not set; " in done.stderr and not os.path.exists(tmp_path / "p")
+    assert "the job failed" in done.stderr and os.listdir(work) == ["logs"]
     # an entry whose parts disagree is no work for the GPU
     bad = dict(entry, H1_out="00" * 32)
     write_entry(str(path), bad)
@@ -1191,6 +1320,9 @@ JOB_CHECK = """\
     if os.environ.get("FAKE_REJECT"):
         print("zkp-verify: REJECT: the proof does not verify", file=sys.stderr)
         sys.exit(1)
+    if os.environ.get("FAKE_NO_VERDICT"):
+        print("zkp-verify: no verdict: verify_proof is not known", file=sys.stderr)
+        sys.exit(75)
     print("U=12.5 tokens=3")
     """
 
@@ -1201,18 +1333,20 @@ def test_the_check_in_a_slurm_job(tmp_path):
     import shutil
     import signal
     import subprocess
-    app, bin_, jobs, proofs, tmp = (tmp_path / d for d in ("app", "bin", "jobs", "proofs", "tmp"))
-    for d in (app, bin_, jobs, proofs, tmp):
+    app, bin_, jobs, proofs, tmp, sites = (tmp_path / d for d in ("app", "bin", "jobs", "proofs", "tmp", "sites"))
+    for d in (app, bin_, jobs, proofs, tmp, sites):
         d.mkdir()
     shutil.copy(os.path.join(VERINF, "zkp-verify-job.sh"), app)
+    shutil.copy(os.path.join(os.path.dirname(VERINF), "site.sh"), tmp_path)      # the site, as deploy/ has it
+    (sites / "test-site.sh").write_text("# the partition of the check jobs\nIL_CPU_PARTITION=cpu-part\n")
     for where, body in ((app / "zkp-verify.py", JOB_CHECK), (bin_ / "srun", SRUN), (bin_ / "scancel", SCANCEL)):
         where.write_text(f"#!{sys.executable}\n" + textwrap.dedent(body))
         where.chmod(0o755)
     (proofs / "c.proof").write_bytes(b"x")
     (proofs / "c.proof.values.json").write_text("{}\n")
     real = os.path.realpath
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("SLURM_", "ZKP_VERIFY_"))}
-    env.update(FAKE_JOBS=str(jobs), TMPDIR=str(tmp), PATH=f"{bin_}{os.pathsep}{os.environ['PATH']}")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("SLURM_", "ZKP_VERIFY_", "IL_"))}
+    env.update(FAKE_JOBS=str(jobs), TMPDIR=str(tmp), PATH=f"{bin_}{os.pathsep}{os.environ['PATH']}", IL_SITE="test-site")
     wrapper = [str(app / "zkp-verify-job.sh")]
 
     def check(*args, cwd=None, **extra):
@@ -1235,14 +1369,15 @@ def test_the_check_in_a_slurm_job(tmp_path):
             return True
         return False
 
-    # the verdict: zkp-verify.py's line, alone; the defaults; a job of its own, inside an allocation too
+    # the verdict: zkp-verify.py's line, alone; the defaults, the site's partition; a job of its own, inside an
+    # allocation too
     done = check("c.proof", "c.proof.values.json", cwd=proofs, SLURM_JOB_ID="7", SLURM_NTASKS="4", SLURM_CONF="/c")
     assert (done.returncode, done.stdout, done.stderr) == (0, "U=12.5 tokens=3\n", "")
     srun = last_srun()
     opts = srun["opts"]
     assert {k: opts.get(k) for k in ("--cpus-per-task", "--mem", "--time", "--partition", "--nodelist", "--nodes",
                                       "--ntasks", "--quiet")} == {
-        "--cpus-per-task": "16", "--mem": "16G", "--time": "15", "--partition": "main",
+        "--cpus-per-task": "16", "--mem": "16G", "--time": "15", "--partition": "cpu-part",
         "--nodelist": None, "--nodes": "1", "--ntasks": "1", "--quiet": ""}
     assert opts["--job-name"].startswith("zkp-check-") and srun["slurm"] == ["SLURM_CONF"]
     assert real(srun["cmd"][0]) == real(app / "zkp-verify.py")
@@ -1259,20 +1394,29 @@ def test_the_check_in_a_slurm_job(tmp_path):
     assert (opts["--cpus-per-task"], opts["--mem"], opts["--time"], opts["--nodelist"]) == ("4", "8G", "30", "cpu-7")
     assert "--partition" not in opts and srun["slurm"] == ["SLURM_ACCOUNT"]
     assert opts["--job-name"].startswith("zkp-check-x-") and opts["--chdir"] == str(proofs)
-    # no job for a usage error or a setting that is not a whole number
+    # no job and no verdict for a usage error, a setting that is not a whole number, or without a site (the line
+    # lists the sites)
     runs = len((jobs / "srun.jsonl").read_text().splitlines())
     for args, extra, why in ((["c.proof"], {}, "usage: "), (["a", "b", "c"], {}, "usage: "),
                              (["a", "b"], {"ZKP_VERIFY_CORES": "0"}, "ZKP_VERIFY_CORES=0 "),
-                             (["a", "b"], {"ZKP_VERIFY_TL": "1.5"}, "ZKP_VERIFY_TL=1.5 ")):
+                             (["a", "b"], {"ZKP_VERIFY_TL": "1.5"}, "ZKP_VERIFY_TL=1.5 "),
+                             (["a", "b"], {"IL_SITE": ""}, "site.sh: IL_SITE is not set; "),
+                             (["a", "b"], {"IL_SITE": "elsewhere"}, "site.sh: IL_SITE=elsewhere names no site file; ")):
         done = check(*args, **extra)
-        assert done.returncode == 2 and done.stdout == "" and why in done.stderr
+        assert done.returncode == zkp.NO_VERDICT and done.stdout == "" and why in done.stderr
+        assert done.stderr.splitlines() == [done.stderr.strip()]
+        assert done.stderr.startswith("site.sh: " if "IL_SITE" in why else "zkp-verify-job: no verdict: ")
+        assert "IL_SITE" not in why or "(test-site)" in done.stderr
     assert len((jobs / "srun.jsonl").read_text().splitlines()) == runs
-    # a reject: zkp-verify.py's exit status and its one line, without srun's own
+    # a reject, and zkp-verify.py's own no verdict: its exit status and its one line, without srun's own
     done = check(str(proofs / "c.proof"), str(proofs / "c.proof.values.json"), FAKE_REJECT="1")
     assert (done.returncode, done.stdout, done.stderr) == (1, "", "zkp-verify: REJECT: the proof does not verify\n")
-    # a job without a verdict: srun's lines and one that says so, never exit status 0
+    done = check(str(proofs / "c.proof"), str(proofs / "c.proof.values.json"), FAKE_NO_VERDICT="1")
+    assert (done.returncode, done.stdout, done.stderr) == (
+        zkp.NO_VERDICT, "", "zkp-verify: no verdict: verify_proof is not known\n")
+    # a job without a verdict: srun's lines and one that says so, and no verdict
     done = check(str(proofs / "c.proof"), str(proofs / "c.proof.values.json"), FAKE_NO_JOB="1")
-    assert done.returncode == 1 and done.stdout == ""
+    assert done.returncode == zkp.NO_VERDICT and done.stdout == ""
     first, last = done.stderr.splitlines()
     assert first.startswith("srun: error: Unable to allocate")
     assert last.startswith("zkp-verify-job: no verdict: job zkp-check-") and last.endswith("(srun exit status 1)")
@@ -1284,7 +1428,7 @@ def test_the_check_in_a_slurm_job(tmp_path):
     job = int((jobs / name).read_text())
     p.send_signal(signal.SIGTERM)
     out, err = p.communicate(timeout=10)
-    assert (p.returncode, out) == (143, "")
+    assert (p.returncode, out) == (zkp.NO_VERDICT, "")
     assert err.splitlines()[-1] == f"zkp-verify-job: no verdict: stopped by TERM, job {name} cancelled"
     assert f"--name={name}" in (jobs / "scancel.log").read_text().splitlines()
     soon(lambda: gone(job))

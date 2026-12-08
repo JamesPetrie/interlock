@@ -1,37 +1,31 @@
 #!/bin/bash
-# Starts the pair at the board, from the login node. First it checks that $IL_KEYS holds the keys the jobs read
-# besides the master key (api.key for the frontend; engine.key too for compute with ENGINE=remote), which the
-# one-time `ilstack keygen` writes. Then it writes a new master key (keygen --new-master), submits compute on
-# the board's server side and the frontend on its client side (the nodes from tap.sh), keeps the job ids in
-# $IL_RUN/pair.jobs for stop.sh and waits for the frontend's /health. Should either job leave the queue during
-# the wait, it prints the last lines of that job's output, ends the other job and exits 1; with no /health
-# after WAIT seconds both jobs stay queued. Refuses while a job is on the board's programmer node, or while
-# the pair is queued already.
+# Starts the pair at the board, from the login node. First the keys in $IL_KEYS: api.key and engine.key are written
+# when missing and kept when there (keygen --only), and a new master key is written (keygen --new-master). Then it
+# submits compute on the board's server side and the frontend on its client side (submit.sh: the site's nodes),
+# keeps the job ids in $IL_RUN/pair.jobs for stop.sh and waits for the frontend's /health. Should either job leave
+# the queue during the wait, it prints the last lines of that job's output, ends the other job and exits 1; with
+# no /health after WAIT seconds both jobs stay queued. Refuses, writing nothing, while a job is on the board's
+# programmer node (the site's IL_PROGRAMMER_NODE), or while the pair is queued already.
 # The jobs take this environment (fe.sbatch and co.sbatch say what they read). TL sets both jobs' time limit
 # (sbatch -t), WAIT the seconds to wait for /health.
 IL_STACK="${IL_STACK:-$HOME/ilstack/stack}"
 . "$IL_STACK/deploy/dirs.sh" || exit 1
 . "$IL_STACK/deploy/tap.sh"
-NEED=(api.key)
-if [ "${ENGINE:-mock}" = remote ]; then NEED+=(engine.key); fi
-for k in "${NEED[@]}"; do
-  if [ ! -f "$IL_KEYS/$k" ]; then
-    echo "start.sh: $IL_KEYS/$k is missing; write the keys once with: ilstack keygen $IL_KEYS" >&2; exit 1
-  fi
-done
-if squeue -h -w fpga-prog | grep -q .; then
-  echo "start.sh: a job is on fpga-prog, the board's programmer; not starting" >&2; squeue -w fpga-prog >&2; exit 1
+if [ -n "${IL_PROGRAMMER_NODE:-}" ] && squeue -h -w "$IL_PROGRAMMER_NODE" | grep -q .; then
+  echo "start.sh: a job is on $IL_PROGRAMMER_NODE, the board's programmer; not starting" >&2
+  squeue -w "$IL_PROGRAMMER_NODE" >&2; exit 1
 fi
 if squeue -h -u "$USER" -n ilstack-fe,ilstack-co | grep -q .; then
   echo "start.sh: the pair is queued already (stop.sh ends it)" >&2; squeue -u "$USER" -n ilstack-fe,ilstack-co >&2; exit 1
 fi
 mkdir -p "$IL_RUN" "$IL_KEYS"
-OUT=$(cd "$IL_RUN" && ilstack keygen --new-master "$IL_KEYS") || { echo "start.sh: keygen failed" >&2; exit 1; }
+OUT=$(cd "$IL_RUN" && ilstack keygen --only api.key --only engine.key "$IL_KEYS" &&
+      ilstack keygen --new-master "$IL_KEYS") || { echo "start.sh: keygen failed" >&2; exit 1; }
 printf '%s\n' "$OUT" | grep -v ' exists, keeping it$'
-SB=(sbatch --parsable --export=ALL)
+SB=(--parsable --export=ALL)
 if [ -n "${TL:-}" ]; then SB+=(-t "$TL"); fi
-CO=$("${SB[@]}" -w "$TAP_SERVER_NODE" -o "$IL_RUN/co-%j.out" "$IL_STACK/deploy/co.sbatch") || exit 1
-FE=$("${SB[@]}" -w "$TAP_CLIENT_NODE" -o "$IL_RUN/fe-%j.out" "$IL_STACK/deploy/fe.sbatch") || { scancel "${CO%%;*}"; exit 1; }
+CO=$("$IL_STACK/deploy/submit.sh" co.sbatch "${SB[@]}") || exit 1
+FE=$("$IL_STACK/deploy/submit.sh" fe.sbatch "${SB[@]}") || { scancel "${CO%%;*}"; exit 1; }
 CO=${CO%%;*}; FE=${FE%%;*}
 echo "$FE $CO" > "$IL_RUN/pair.jobs"
 URL="http://$TAP_CLIENT_NODE:8000/health"

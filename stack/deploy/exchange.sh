@@ -1,11 +1,12 @@
 #!/bin/bash
-# One exchange with its proof, unattended, from the login node: starts the pair with the engine on the GPU node
-# (start.sh, ENGINE=remote), makes an anchor (ilstack anchor), waits for compute's start line,
-# submits the engine (eng.sbatch) with a short time limit of its own, sends one request, cancels the engine as soon
-# as the answer is back, makes a second anchor, challenges a packet of the response (PACKET) in the period between
-# the two anchors (verify --position, with the proof: the frontend's prover command submits the proof job; a later
-# packet than the first has two, with the packet and before it, one after the other or side by side
-# (PROVER_WORKERS), and so are their checks (ZKP_JOBS), on the login node or in CPU jobs (ZKP_CHECK)) and stops the
+# One exchange with its proof, unattended, from the login node: writes the image's MAC key (tap.sh's MAC_KEY) to
+# $IL_KEYS/mac.key when missing (ilstack keygen --mac-key; another key there ends the run), starts the pair with
+# the engine on the GPU node (start.sh, ENGINE=remote), makes an anchor (ilstack anchor), waits for compute's start
+# line, submits the engine (eng.sbatch) with a short time limit of its own, sends one request, cancels the engine as
+# soon as the answer is back, makes a second anchor, challenges a packet of the response (PACKET) in the period
+# between the two anchors (verify --position, with the proof: the frontend's prover command submits the proof job; a
+# later packet than the first has two, with the packet and before it, one after the other or side by side
+# (PROVER_WORKERS), and so are their checks (ZKP_JOBS), in CPU jobs or on the login node (ZKP_CHECK)) and stops the
 # pair (stop.sh).
 # It detaches itself from the session that starts it (setsid, no terminal) and prints where it writes:
 #   $IL_RUN/exchange-<UTC time>.progress   one line per milestone with the UTC time it was seen; the last line
@@ -27,7 +28,7 @@
 #   ANCHOR_LOG    required: the anchor log of this board session (one per session, a new one only right after the
 #                 board is restarted); never chosen here
 #   PROMPT        the request's prompt, a literal \n is a newline (default Hi\nAnswer:)
-#   MODEL         the engine's model (default ~/models/Llama-2-7b-hf); TOKENIZER and MODEL_NAME default to it
+#   MODEL         the engine's model (default IL_MODEL, site.sh's); TOKENIZER and MODEL_NAME default to it
 #   TL, WAIT      start.sh's: the pair's time limit in minutes (default 120), seconds to wait for /health (300)
 #   ANCHOR_WAIT   seconds each of the two anchors may take (default 300)
 #   COMPUTE_WAIT  seconds after the first anchor for compute's start line, if not there yet (default 120)
@@ -37,19 +38,21 @@
 #   PACKET        the packet of the response challenged, counted from one (default 1); taken from the frontend's
 #                 exchange line, and the run fails if the response has fewer
 #   ZKP_TL        each proof job's time limit in minutes (default 25), passed on to zkp-prove.py
-#   ZKP_TIMEOUT   verify's --zkp-timeout: seconds to wait for the proofs, and for each check (default 10800)
+#   ZKP_TIMEOUT   verify's --zkp-timeout: seconds to wait for the proofs, and for each check (default 3600; with
+#                 ZKP_CHECK=login 10800)
 #   VERIFY_WAIT   seconds the verify with the proof may take, proof jobs and checks included (default 5400)
 #   PROVER_CMD, PROOF_DIR   fe.sbatch's (default deploy/verinf/zkp-prove.py and $IL_RUN/proofs)
 #   PROVER_WORKERS  fe.sbatch's: how many proof jobs the frontend has at once (default 1; 2: both proofs at once)
-#   ZKP_CHECK     where a proof is checked: login (default), zkp-verify.py on this node; job, zkp-verify-job.sh, a
-#                 CPU job per check (its other settings, ZKP_VERIFY_*, are its own)
+#   ZKP_CHECK     where a proof is checked: job (default), zkp-verify-job.sh, a CPU job per check (its other
+#                 settings, ZKP_VERIFY_*, are its own); login, zkp-verify.py on this node, where the login node's CPU
+#                 quota makes a check slow
 #   ZKP_VERIFY_TL with ZKP_CHECK=job, each check job's time limit in minutes (default 15)
 #   ZKP_JOBS      verify's --zkp-jobs: how many checks run at once (default 1; 2: both proofs checked at once)
 # The engine's wait and the request must fit in ENG_TL, the waits after the pair's start in TL, and the proof jobs'
 # time limits one after the other in ZKP_TIMEOUT and VERIFY_WAIT, side by side or not; with ZKP_CHECK=job also a
 # check job's time limit in ZKP_TIMEOUT and those of all checks after the proofs in VERIFY_WAIT (a job's time in
-# the queue is counted nowhere); it refuses otherwise. It also refuses while an engine job of yours is queued
-# (compute would reach that one).
+# the queue is counted nowhere, nor a check on the login node); it refuses otherwise. It also refuses while an
+# engine job of yours is queued (compute would reach that one).
 IL_STACK="${IL_STACK:-$HOME/ilstack/stack}"
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 
@@ -321,7 +324,7 @@ case "$ANCHOR_LOG" in /*) ;; *) ANCHOR_LOG="$PWD/$ANCHOR_LOG" ;; esac
 [ -d "$(dirname "$ANCHOR_LOG")" ] || fail "ANCHOR_LOG=$ANCHOR_LOG: its directory is not there"
 DEFAULT_PROMPT='Hi\nAnswer:'
 PROMPT="${PROMPT:-$DEFAULT_PROMPT}"
-MODEL="${MODEL:-$HOME/models/Llama-2-7b-hf}"
+MODEL="${MODEL:-$IL_MODEL}"
 case "$MODEL" in *,*) fail "MODEL=$MODEL: a comma would split sbatch's --export" ;; esac
 export ENGINE=remote MODEL TOKENIZER="${TOKENIZER:-$MODEL}" MODEL_NAME="${MODEL_NAME:-$MODEL}"
 export TL="${TL:-120}" WAIT="${WAIT:-300}" ZKP_TL="${ZKP_TL:-25}"
@@ -330,12 +333,12 @@ export PROVER_WORKERS="${PROVER_WORKERS:-1}"
 ZKP_JOBS="${ZKP_JOBS:-1}"
 ANCHOR_WAIT="${ANCHOR_WAIT:-300}" COMPUTE_WAIT="${COMPUTE_WAIT:-120}"
 ENG_TL="${ENG_TL:-10}" ENG_WAIT="${ENG_WAIT:-360}" REQ_TIMEOUT="${REQ_TIMEOUT:-200}" VERIFY_WAIT="${VERIFY_WAIT:-5400}"
-PACKET="${PACKET:-1}" ZKP_TIMEOUT="${ZKP_TIMEOUT:-10800}" ZKP_CHECK="${ZKP_CHECK:-login}" CHECK_TL=0
+PACKET="${PACKET:-1}" ZKP_CHECK="${ZKP_CHECK:-job}" CHECK_TL=0
 case "$ZKP_CHECK" in
-  login) CHECK_CMD="$IL_STACK/deploy/verinf/zkp-verify.py" ;;
+  login) CHECK_CMD="$IL_STACK/deploy/verinf/zkp-verify.py" ZKP_TIMEOUT="${ZKP_TIMEOUT:-10800}" ;;
   job) CHECK_CMD="$IL_STACK/deploy/verinf/zkp-verify-job.sh" CHECK_PAT='zkp-verify-job\.sh'
        export ZKP_VERIFY_TL="${ZKP_VERIFY_TL:-15}" ZKP_VERIFY_NAME="zkp-check-${STEM##*exchange-}"
-       CPREFIX=$ZKP_VERIFY_NAME CHECK_TL=$ZKP_VERIFY_TL ;;
+       CPREFIX=$ZKP_VERIFY_NAME CHECK_TL=$ZKP_VERIFY_TL ZKP_TIMEOUT="${ZKP_TIMEOUT:-3600}" ;;
   *) fail "ZKP_CHECK=$ZKP_CHECK: login or job, please" ;;
 esac
 for v in TL WAIT ANCHOR_WAIT COMPUTE_WAIT ENG_TL ENG_WAIT REQ_TIMEOUT ZKP_TL VERIFY_WAIT PACKET ZKP_TIMEOUT \
@@ -381,7 +384,15 @@ say "settings: MODEL $MODEL, PROMPT $PROMPT, TL $TL min, WAIT $WAIT s, ANCHOR_WA
     "MAX_NEW_TOKENS ${MAX_NEW_TOKENS:-} PACKET_TOKENS ${PACKET_TOKENS:-}; ZKP_WORK ${ZKP_WORK:-}"
 say "your jobs now:"; squeue -u "$USER" -o "%i %j %T %M %N"
 
-# --- 1. the pair, the first anchor, compute's start line -----------------------------------------------------------
+# --- 1. verify's MAC key, the pair, the first anchor, compute's start line -----------------------------------------
+STEP="mac key"                  # before any job: the anchors and verify read it
+say "ilstack keygen --mac-key \$MAC_KEY $IL_KEYS"
+step 60 ilstack keygen --mac-key "$MAC_KEY" "$IL_KEYS"
+[ "$STATUS" != 124 ] || fail "keygen did not end in 60 s"
+LAST=$(step_last)
+[ "$STATUS" = 0 ] || fail "keygen exit $STATUS: $LAST"
+note "mac key: $LAST"
+
 STEP="pair start"
 say "start.sh"
 TICK=watch_pair
@@ -418,12 +429,11 @@ done
 
 # --- 2. the engine -------------------------------------------------------------------------------------------------
 STEP="engine submission"
-say "sbatch eng.sbatch"
-ENG=$(sbatch --parsable -t "$ENG_TL" -o "$IL_RUN/eng-%j.out" --export="ALL,ENGINE=vllm,MODEL=$MODEL" \
-      "$IL_STACK/deploy/eng.sbatch"); RC=$?
+say "submit.sh eng.sbatch"
+ENG=$("$IL_STACK/deploy/submit.sh" eng.sbatch --parsable -t "$ENG_TL" --export="ALL,ENGINE=vllm,MODEL=$MODEL"); RC=$?
 ENG=${ENG%%;*}
-case "$ENG" in ''|*[!0-9]*) Q=$ENG; ENG=; fail "sbatch exit status $RC, no job id: $Q" ;; esac
-[ "$RC" = 0 ] || fail "sbatch exit status $RC (job $ENG)"
+case "$ENG" in ''|*[!0-9]*) Q=$ENG; ENG=; fail "submit.sh exit status $RC, no job id: $Q" ;; esac
+[ "$RC" = 0 ] || fail "submit.sh exit status $RC (job $ENG)"
 EOUT="$IL_RUN/eng-$ENG.out"
 note "engine: job $ENG submitted, time limit $ENG_TL min, output $EOUT"
 STEP="engine up"

@@ -1,7 +1,9 @@
 """The processes: `ilstack compute | frontend | engine | anchor | verify | export | keygen`.
 
 Keys live in a directory: `master.key` (shared by frontend and compute),
-`mac.key` (interlock and verifier), `api.key` (clients and the verifier),
+`mac.key` (interlock and verifier: the key of the interlock's image, which
+`keygen --mac-key` writes; bare `keygen` writes a random one, for a local
+stand-in of the interlock), `api.key` (clients and the verifier),
 `engine.key` (compute and an engine on another machine).
 A `master.key` serves one session: the frontend claims it at start
 (`claim_master`, the mark `master.used`), and `keygen --new-master` writes
@@ -114,7 +116,7 @@ def _add_verifier(p: argparse.ArgumentParser, anchor_log: str) -> None:
 
 def _add_params(p: argparse.ArgumentParser) -> None:
     _add_interlock(p)
-    p.add_argument("--keys", default="keys", help="directory with master.key, mac.key, api.key")
+    p.add_argument("--keys", default="keys", help="directory with master.key, api.key, engine.key")
 
 
 def _add_engine(p: argparse.ArgumentParser, engines: list[str]) -> None:
@@ -139,6 +141,10 @@ def _key(directory: str, name: str) -> bytes:
         with open(path) as f:
             return bytes.fromhex(f.read().strip())
     except FileNotFoundError:
+        if name == "mac.key":
+            raise SystemExit(f"{path} is missing: the MAC key of the interlock's image (device configuration), which "
+                             f"`ilstack keygen --mac-key <the image's key> {directory}` writes; at the board the image's "
+                             f"key is deploy/tap.sh's MAC_KEY") from None
         raise SystemExit(f"{path} is missing: write the keys once with `ilstack keygen {directory}`") from None
 
 
@@ -198,15 +204,31 @@ def _complete_taps(a, *fields: str) -> None:
 
 # --- keygen ------------------------------------------------------------------
 
+KEY_FILES = (("master.key", 32), ("mac.key", 32), ("api.key", 16), ("engine.key", 32))     # name, bytes
+
+
+def _mac_hex(s: str) -> bytes:
+    """--mac-key: 64 hex digits, the 32 bytes most significant first."""
+    if len(s) != 64 or any(c not in "0123456789abcdefABCDEF" for c in s):
+        raise argparse.ArgumentTypeError("64 hex digits, please (32 bytes, the most significant first)")
+    return bytes.fromhex(s)
+
+
 def keygen(a) -> None:
-    """The four keys, the missing ones or (--force) all of them; with
-    --new-master a new master.key alone, and the used mark cleared."""
+    """The four keys, or those --only names: the missing ones or (--force)
+    all of them; with --new-master a new master.key alone, and the used mark
+    cleared; with --mac-key, mac.key alone holding that key (`_mac_key`)."""
     os.makedirs(a.keys, exist_ok=True)
-    for name, n in (("master.key", 32), ("mac.key", 32), ("api.key", 16), ("engine.key", 32)):
+    if a.mac_key is not None:
+        _mac_key(a.keys, a.mac_key, a.force)
+        return
+    for name, n in KEY_FILES:
         path = os.path.join(a.keys, name)
         renew = a.force or (a.new_master and name == "master.key")
         if a.new_master and not renew:
             continue                                # --new-master: the other keys as they are
+        if a.only and name not in a.only:
+            continue
         if os.path.exists(path) and not renew:
             print(f"{path} exists, keeping it")
             continue
@@ -219,6 +241,28 @@ def keygen(a) -> None:
             if name == USED or name.startswith(USED + "."):
                 os.unlink(os.path.join(a.keys, name))
                 print(f"removed {os.path.join(a.keys, name)}")
+
+
+def _mac_key(directory: str, key: bytes, force: bool) -> None:
+    """`directory`/mac.key holding `key`, the interlock image's MAC key:
+    written when missing (or with `force`), kept when it holds that key; a
+    file with another key stops the command and is left as it is."""
+    path = os.path.join(directory, "mac.key")
+    if os.path.exists(path) and not force:
+        try:
+            with open(path) as f:
+                held = bytes.fromhex(f.read().strip())
+        except ValueError:
+            held = None
+        if held != key:
+            raise SystemExit(f"keygen: {path} is not the key given with --mac-key; left as it is (--force writes the "
+                             f"given one)")
+        print(f"{path} exists, keeping it")
+        return
+    with open(path, "w") as f:
+        f.write(key.hex() + "\n")
+    os.chmod(path, 0o600)
+    print(f"wrote {path}")
 
 
 def claim_master(directory: str, master: bytes) -> None:
@@ -881,13 +925,17 @@ def verify(a) -> int:
     alone. With --zkp-verify, every challenge is sent before any reply is
     waited for; the replies are collected in order and their proofs checked
     by up to --zkp-jobs runs of the verify command at once, and the lines
-    come in the challenges' order.
+    come in the challenges' order. A verify command that gives no verdict
+    (`zkp.NoVerdict`) ends the run with an error at that challenge's turn:
+    no line and no charge for it, none for those after it, and no check
+    started after that one.
 
     A test aid: with --position the challenges are the positions named, in
     the order given, in place of drawn ones. Each must be one a draw could
     give, a bucket of the period; the first that is not is refused, with the
     period's buckets, before any challenge is sent."""
     from .verifier import Chain, Charge, NotOpened, Opening, StreamCertificates, Verifier
+    from .zkp import NoVerdict
     zkp = shlex.split(a.zkp_verify) if a.zkp_verify else None
     if zkp is not None and not a.model_hash:
         raise SystemExit("--zkp-verify needs --model-hash")
@@ -946,6 +994,7 @@ def verify(a) -> int:
     collected: dict[int, object] = {}                           # -> (its reply or None, its proofs), or what collecting raised
     todo: queue.Queue[int | None] = queue.Queue()               # challenges collected, in order, for the checks
     jobs = threading.BoundedSemaphore(a.zkp_jobs)               # a run of the verify command holds one
+    no_verdict: list[int] = []                                  # challenges whose check gave none: the run ends at the first
 
     def send(i, busy_ok=True) -> bool:
         """Challenge i sent to the frontend, its pending reply or what sending
@@ -1035,9 +1084,14 @@ def verify(a) -> int:
         """Challenges as they are collected, each to its end, its outcome in
         `done`; its downloaded proofs go then, unless kept."""
         while (i := todo.get()) is not None:
+            if no_verdict and i > min(no_verdict):              # the run ends at an earlier challenge's turn
+                done[i].cancel()
+                continue
             try:
                 done[i].set_result(challenged(i, *positions[i]))
             except BaseException as e:
+                if isinstance(e, NoVerdict):
+                    no_verdict.append(i)
                 done[i].set_exception(e)
             finally:
                 if scratch is not None:
@@ -1050,7 +1104,8 @@ def verify(a) -> int:
         packet lists of the reply are checked first; they say how many
         proofs there have to be and what each is checked against. With
         --zkp-jobs above one, two proofs are checked side by side, and what
-        is reported is what checking them one after the other would give."""
+        is reported is what checking them one after the other would give.
+        A verify command that gives no verdict raises NoVerdict."""
         from .zkp import Verdict, check_proof, difference
         if reply.get("error") or reply.get("proof_bytes") is None:
             return None, reply.get("error") or "no proof in the reply", None
@@ -1071,7 +1126,12 @@ def verify(a) -> int:
             if os.path.getsize(path) != reply[size]:
                 return False, f"proof download cut short ({os.path.getsize(path)} of {reply[size]} bytes)", None
             with jobs:
-                return check_proof(zkp, path, dict(values, model_hash=a.model_hash), a.zkp_timeout)
+                try:
+                    return check_proof(zkp, path, dict(values, model_hash=a.model_hash), a.zkp_timeout)
+                except NoVerdict as e:
+                    if which:
+                        raise NoVerdict(f"the proof of the response before the packet: {e}") from None
+                    raise
         steps = [functools.partial(one, values, which, size) for values, (which, size) in zip(lists["values"], proofs)]
         if a.zkp_jobs > 1 and len(steps) > 1:                   # side by side, both to their end before either counts
             running = [_in_thread(step) for step in steps]
@@ -1161,6 +1221,9 @@ def verify(a) -> int:
         d, bucket, slot = positions[i]
         try:
             line, how, asked, cause, charge = challenged(i, d, bucket, slot) if zkp is None else done[i].result()
+        except NoVerdict as e:
+            raise SystemExit(f"verify: challenge {i + 1}: bucket {bucket} slot {slot}: NO VERDICT, nothing charged: {e}; "
+                             f"the run ends here (fix the verify command, then challenge again)") from None
         except (OSError, KeyError, TypeError, ValueError) as e:    # OSError: HTTP errors, a frontend gone, timeouts
             cause = _failure(e)                                 # once: it reads an HTTP error's body
             line, how, asked, charge = f"FAILED ({cause})", "failed", 0, None
@@ -1226,12 +1289,22 @@ def main(argv=None) -> None:
     p = argparse.ArgumentParser(prog="ilstack")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    k = sub.add_parser("keygen", help="write master.key, mac.key, api.key and engine.key")
+    k = sub.add_parser("keygen", help="write master.key, mac.key, api.key and engine.key; random keys, mac.key the "
+                       "interlock image's with --mac-key")
     k.add_argument("keys", nargs="?", default="keys")
-    k.add_argument("--force", action="store_true")
-    k.add_argument("--new-master", action="store_true", help="a new master.key for a new session, and the mark of "
-                   "the one that has served a session (master.used) cleared; mac.key, api.key and engine.key are left "
-                   "as they are. Compute takes the new key too")
+    k.add_argument("--force", action="store_true", help="rewrite the keys that are there")
+    which = k.add_mutually_exclusive_group()
+    which.add_argument("--mac-key", type=_mac_hex, metavar="HEX", help="mac.key alone, holding this key: the interlock "
+                       "image's MAC key, 64 hex digits, the most significant first (at the board deploy/tap.sh's "
+                       "MAC_KEY). Written when missing, kept when it holds this key; one with another key stops the "
+                       "command, left as it is (--force rewrites it). Without it mac.key is random, a key for a local "
+                       "stand-in of the interlock")
+    which.add_argument("--new-master", action="store_true", help="a new master.key for a new session, and the mark of "
+                       "the one that has served a session (master.used) cleared; mac.key, api.key and engine.key are "
+                       "left as they are. Compute takes the new key too")
+    which.add_argument("--only", action="append", choices=[name for name, _ in KEY_FILES], metavar="NAME",
+                       help="this key alone, written when missing (renewed with --force); repeatable. The others "
+                       "are left as they are")
 
     c = sub.add_parser("compute", help="the compute node")
     _add_params(c)
@@ -1332,8 +1405,9 @@ def main(argv=None) -> None:
                    "charged against: log2 1/q bits for a filled slot, log2 1/(1-q) for an empty one, the larger of the two "
                    "for a challenge that does not pass (default 1/64)")
     v.add_argument("--zkp-verify", default=None, help="the ZK verifier: each challenge is submitted for a proof, checked by "
-                   "`<cmd> <proof> <values.json>`; exit status 0 with a U=<bits> line in its output accepts. A later packet of a "
-                   "response has two proofs and U is their difference (zkp.py)")
+                   "`<cmd> <proof> <values.json>`; exit status 0 with a U=<bits> line in its output accepts, 75 is no "
+                   "verdict and ends the run with an error, any other rejects. A later packet of a response has two proofs "
+                   "and U is their difference (zkp.py)")
     v.add_argument("--model-hash", default=None, help="with --zkp-verify: the model hash handed to the verify command")
     v.add_argument("--proof-dir", default=None, help="with --zkp-verify: keep the downloaded proofs here (default: deleted once checked)")
     v.add_argument("--zkp-timeout", type=float, default=3600.0, help="with --zkp-verify: seconds to wait for each reply, "
