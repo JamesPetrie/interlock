@@ -3,7 +3,7 @@ import hashlib
 from ilstack import packet as P
 from harness import ManualTicker, run, settle
 
-from ilstack.interlock import SoftwareInterlock
+from interlock_standin import SoftwareInterlock
 from ilstack.wire import MemoryWire
 
 KC = bytes(range(32))
@@ -95,10 +95,14 @@ def test_syncs_and_certificates():
         tk.advance(); await settle()                               # bucket 1 closes
         assert P.parse(await fe.recv()) == P.Sync(P.INBOUND, 1)
         assert P.parse(await co.recv()) == P.Sync(P.OUTBOUND, 1, 0, 123)
-        tk.advance(); await settle()                               # bucket 2 closes: certificate for 0..2
+        tk.advance(); await settle()                               # bucket 2 closes
         assert P.parse(await fe.recv()) == P.Sync(P.INBOUND, 2)
         assert P.parse(await co.recv()) == P.Sync(P.OUTBOUND, 2)
+        assert fe._in.empty()
+        tk.advance(); await settle()                               # bucket 3 closes, the certificate for 0..2 first
         cert = P.parse(await fe.recv())
+        assert P.parse(await fe.recv()) == P.Sync(P.INBOUND, 3)
+        assert P.parse(await co.recv()) == P.Sync(P.OUTBOUND, 3)
         assert isinstance(cert, P.Certificate) and cert.verify(MAC)
         assert (cert.version, cert.device, cert.bkt_start, cert.bkt_num) == (6, 7, 0, 3)
         assert cert.nonce == b"n" * 16 and cert.chain == bytes(32)
@@ -106,15 +110,65 @@ def test_syncs_and_certificates():
         assert cert.inward == P.cert_digest([P.bkt_digest([a.record]), empty, empty])
         assert cert.outward == P.cert_digest([empty, P.bkt_digest([b.record]), empty])
         assert co._in.empty()                                      # certificates go toward the frontend only
-        for _ in range(3):
+        for _ in range(2):
             tk.advance(); await settle()
             await fe.recv(); await co.recv()
+        tk.advance(); await settle()                               # bucket 6 closes, the certificate for 3..5 first
         cert2 = P.parse(await fe.recv())
         assert cert2.bkt_start == 3 and cert2.chain == cert.auth_tag and cert2.verify(MAC)
         assert cert2.inward == cert2.outward == P.cert_digest([empty] * 3)
-        assert il.certificates_built == 2 and il.closed == 5
+        assert il.certificates_built == 2 and il.closed == 6
         await il.stop()
     run(main())
+
+
+NONCES = {3: b"b" * 16, 4: b"c" * 16, 6: b"d" * 16, 7: b"e" * 16}     # the bucket each comes in
+
+
+def sampled(lagging: bool) -> list[tuple[int, bytes]]:
+    """(BKT_START, NONCE) of the certificates for buckets 0..8 (BKT_NUM 3)
+    with `NONCES` coming in; with `lagging`, no bucket closes until all of
+    them are in."""
+    certs = []
+
+    async def main():
+        fe, il_fe = MemoryWire.pair()
+        co, il_co = MemoryWire.pair()
+        tk = ManualTicker()
+        il = SoftwareInterlock(P.Params(num_slot=4, bkt_num=3), il_fe, il_co, MAC, tk)
+        await il.start()
+        await settle()
+        for bucket in range(10):
+            if lagging:
+                tk._bucket = bucket                                # the ticks not woken: nothing closes
+            if bucket in NONCES:
+                assert il.check(P.INBOUND, P.Nonce(P.Id(P.INBOUND, bucket, 0), NONCES[bucket]).pack()) is None
+            if not lagging:
+                tk.advance(); await settle()
+        if lagging:
+            assert il.closed == -1
+            tk.advance(); await settle()                           # bucket 10: 0..9 close at once
+        assert il.closed == 9
+        while not fe._in.empty():
+            x = P.parse(await fe.recv())
+            certs.extend([(x.bkt_start, x.nonce)] if isinstance(x, P.Certificate) else [])
+        await il.stop()
+    run(main())
+    return certs
+
+
+def test_a_nonce_in_the_first_bucket_after_an_interval_goes_into_its_certificate():
+    """An interval is closed once the bucket after its end is over: a nonce
+    that came in that bucket goes into its certificate (b in bucket 3 into
+    0..2, d in bucket 6 into 3..5), one that came a bucket later into the
+    next (c in bucket 4, e in bucket 7)."""
+    assert sampled(lagging=False) == [(0, b"b" * 16), (3, b"d" * 16), (6, b"e" * 16)]
+
+
+def test_the_cut_holds_however_late_the_buckets_are_closed():
+    """The same nonces with every bucket closed only after all of them came
+    in: each still goes by the bucket it came in."""
+    assert sampled(lagging=True) == [(0, b"b" * 16), (3, b"d" * 16), (6, b"e" * 16)]
 
 
 def test_ticks_never_skip_a_bucket():

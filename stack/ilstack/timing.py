@@ -25,6 +25,9 @@ from .links import PacketFramer
 from .runtime import pin
 
 _HEAD = struct.Struct("!IIHIH")
+GAP = 100e-6            # a pause in the stub's own loop worth logging; a packet read later than this after the
+                        # previous read began may have waited for the stub
+SLEPT = 20e-6           # a select that took longer than this slept (one that finds a frame waiting returns sooner)
 
 
 def _pct(xs: list, p: float):
@@ -50,9 +53,10 @@ def _summary(name: str, hist: Counter) -> str:
 class Stub:
     """The receiving side's view of one direction, bucket by bucket."""
 
-    def __init__(self, params: P.Params, direction: int, t0: float):
+    def __init__(self, params: P.Params, direction: int, t0: float, expect: int = 0):
         self.params, self.direction, self.t0 = params, direction, t0
         self.L = params.bucket_ms / 1000.0
+        self.expect = expect                                    # packets the sender puts in each bucket (0: unknown)
         self.closed = -1
         self.open: dict[int, dict] = {}
         self.accepted = 0
@@ -60,15 +64,21 @@ class Stub:
         self.early = 0
         self.other = 0
         self.lateness: dict[int, int] = defaultdict(int)       # buckets late -> count
+        self.late_cause: Counter = Counter()                    # "receiver" / "flight" -> late packets
         self.counts: Counter = Counter()                        # histograms: value -> buckets; a report stays cheap
         self.first_landed: Counter = Counter()                  # us into the bucket
         self.last_landed: Counter = Counter()
         self.spans: Counter = Counter()
+        self.pauses: Counter = Counter()                        # the loop's own pauses over GAP, in 100 us steps
+        self.events: list[str] = []                             # one line per exception, printed with the report
+        self._empty: int | None = None                          # first bucket of a run without traffic
 
     def bucket_at(self, t: float) -> int:
         return int((t - self.t0) / self.L)
 
-    def feed(self, raw: bytes, t: float) -> None:
+    def feed(self, raw: bytes, t: float, polled: float | None = None) -> None:
+        """`polled`: when the read before the one that returned this packet
+        started; the packet was not there yet then."""
         pld_len, type_, dir, bucket, slot = _HEAD.unpack_from(raw)
         if type_ != P.TYPE_TRAFFIC or dir != self.direction:
             self.other += 1
@@ -79,8 +89,16 @@ class Stub:
             if bucket < now:
                 self.late += 1
                 self.lateness[now - bucket] += 1
+                end = self.t0 + (bucket + 1) * self.L
+                # unread since before its bucket closed, for longer than a loop takes: it may have arrived in
+                # time and waited for the stub (which the FPGA would not do); otherwise it arrived late
+                cause = "?" if polled is None else "receiver" if polled < end and t - polled > GAP else "flight"
+                self.late_cause[cause] += 1
+                self.events.append(f"EV late b={bucket} slot={slot} by_us={(t - end) * 1e6:.0f} cause={cause}"
+                                   + ("" if polled is None else f" unread_us={(t - polled) * 1e6:.0f}"))
             else:
                 self.early += 1
+                self.events.append(f"EV early b={bucket} slot={slot} now={now}")
             return
         b = self.open.get(now)
         if b is None:
@@ -93,7 +111,14 @@ class Stub:
         self.closed = bucket
         b = self.open.pop(bucket, None)
         if b is None:
+            if self.expect and self.accepted and self._empty is None:    # once traffic has started
+                self._empty = bucket
             return P.Sync(self.direction, bucket).pack()
+        if self._empty is not None:                                      # a run ends: the sender's tail is never logged
+            self.events.append(f"EV empty b={self._empty} n={bucket - self._empty}")
+            self._empty = None
+        if b["n"] < self.expect:
+            self.events.append(f"EV short b={bucket} n={b['n']} first={b['first_slot']} last={b['last_slot']}")
         self.counts[b["n"]] += 1
         self.first_landed[b["first"]] += 1
         self.last_landed[b["last"]] += 1
@@ -110,21 +135,41 @@ class Stub:
                  "  " + _summary("first-to-last span (us)", self.spans)]
         if self.lateness:
             lines.append("  late by (buckets: count): " + ", ".join(f"{k}: {v}" for k, v in sorted(self.lateness.items())[:12]))
+            lines.append("  late, cause: " + ", ".join(f"{k} {v}" for k, v in sorted(self.late_cause.items())))
+        if self.pauses:
+            lines.append("  " + _summary("stub pauses (100 us steps)", self.pauses))
         return "\n".join(lines)
+
+    def pause(self, seconds: float, at: float) -> None:
+        self.pauses[int(seconds * 1e4)] += 1
+        self.events.append(f"EV pause b={self.bucket_at(at)} us={seconds * 1e6:.0f}")
+
+    def drain(self) -> str | None:
+        out = "\n".join(self.events) if self.events else None
+        self.events.clear()
+        return out
 
 
 def run_stub(host: str, port: int, direction: int = P.INBOUND, bucket_ms: float = 1.0, core: int | None = None,
-             trace: str | None = None, report_every: float = 5.0) -> None:
+             trace: str | None = None, report_every: float = 5.0, expect: int = 0, block: bool = False) -> None:
     """Listen, accept one sender at a time, timestamp and judge what arrives,
     send a sync per bucket, print a report every `report_every` seconds.
-    `trace`: a file (local disk) that gets one line per packet."""
+    `trace`: a file (local disk) that gets one line per packet. `expect`:
+    packets per bucket; buckets with fewer are logged (EV lines). `host`
+    `tap:<tap>,dst=..,src=..`: frames through a tap device instead (no
+    connection: a sync goes out every bucket). `block` (tap only): sleep
+    until a frame or the bucket's end instead of busy-polling, which lets
+    the stub take real-time priority."""
     params = P.Params(bucket_ms=bucket_ms)
     tf = open(trace, "a", buffering=1 << 16) if trace else None
-    print("stub:", pin(core), flush=True)
+    block = block and host.startswith("tap:")
+    print("stub:", pin(core, realtime=block), flush=True)             # a busy-polling loop stays at normal priority
+    if host.startswith("tap:"):
+        return _run_stub_tap(host, Stub(params, direction, time.monotonic(), expect), tf, report_every, block=block)
     srv = socket.create_server((host, port), reuse_port=False)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.setblocking(False)
-    stub = Stub(params, direction, time.monotonic())
+    stub = Stub(params, direction, time.monotonic(), expect)
     client: socket.socket | None = None
     framer = PacketFramer()
     out = bytearray()
@@ -177,66 +222,109 @@ def run_stub(host: str, port: int, direction: int = P.INBOUND, bucket_ms: float 
             last_report = now
             print(f"--- {time.strftime('%H:%M:%S')} bucket {stub.closed}", flush=True)
             print(stub.report(), flush=True)
+            if events := stub.drain():
+                print(events, flush=True)
+
+
+def _run_stub_tap(spec: str, stub: Stub, tf, report_every: float, seconds: float | None = None,
+                  block: bool = False) -> None:
+    """`run_stub` through a tap device: busy-polls the tap (one pinned core),
+    a sync per bucket as it closes. `block`: sleeps in select until a frame
+    or the bucket's end. A frame that arrives while it sleeps is then late
+    only by the wake-up, so `polled` becomes the wake-up; the timer's
+    wake-ups that overshoot by more than GAP are logged as pauses, as a
+    measure of it."""
+    from .links import TapLink
+    link = TapLink.from_spec(spec)
+    print(f"stub: attached {spec}", flush=True)
+    last_report = t_start = polled = time.monotonic()
+    try:
+        while seconds is None or time.monotonic() - t_start < seconds:
+            now = time.monotonic()
+            while stub.closed + 1 < stub.bucket_at(now):
+                link.send(stub.close(stub.closed + 1))
+            seen = polled                                          # the last moment a waiting frame would have been seen
+            if block:
+                asleep = time.monotonic()
+                if asleep - polled > GAP:                          # busy (or preempted) since the last read
+                    stub.pause(asleep - polled, polled)
+                due = stub.t0 + (stub.closed + 2) * stub.L         # the open bucket's end
+                ready, _, _ = select.select([link], [], [], max(0.0, due - asleep))
+                woke = time.monotonic()
+                if not ready and woke - due > GAP:                 # a slow wake-up
+                    stub.pause(woke - due, due)
+                if woke - asleep > SLEPT:                          # it slept: what it reads now arrived meanwhile
+                    seen = woke
+            before = time.monotonic()
+            packets = link.recv_packets()
+            if not block and before - polled > GAP:                # the stub itself did not read for a while
+                stub.pause(before - polled, polled)
+            if packets:
+                t = time.monotonic()
+                for raw in packets:
+                    stub.feed(raw, t, seen)
+                    if tf:
+                        print(f"TRACE recv {int.from_bytes(raw[8:16], 'big')} {t:.6f} {stub.bucket_at(t)}", file=tf)
+            polled = before
+            if now - last_report >= report_every:
+                last_report = now
+                print(f"--- {time.strftime('%H:%M:%S')} bucket {stub.closed}, frames skipped {link.skipped}", flush=True)
+                print(stub.report(), flush=True)
+                if events := stub.drain():
+                    print(events, flush=True)
+    finally:
+        link.close()
 
 
 async def run_send(host: str, port: int, params: P.Params, slots: int, buckets: int, target: float = 0.1,
                    core: int | None = None, spin: float = 50e-6, ahead: int = 1, link_mbps: float = 1000.0,
-                   every: int = 1, delta_unit: float = 1e-6, fill: float = 0.85, ahead_msgs: int = 1,
-                   release: str = "process", rate_limit: bool = False) -> dict:
+                   every: int = 1, delta_unit: float = 1e-6, ahead_msgs: int = 1,
+                   rate_limit: bool = False, max_delay: float = 0.010) -> dict:
     """Send `buckets` buckets of `slots` full-size packets, one message per
-    bucket, `every` buckets apart, through the chosen release step.
+    bucket, `every` buckets apart, through the pacer process.
     Returns the dispatcher's and the clock's statistics."""
-    from .clock import SyncClock
-    from .dispatcher import Dispatcher, ProcessDispatcher
+    from .dispatcher import ProcessDispatcher
     from .log import RingLog
-    from .links import CLOCK_MONOTONIC, CLOCK_TAI, check_queue
-    from .runtime import low_jitter
-    from .verifier import audit, resolve
-    from .wire import RawWire
+    from .verifier import Search, TooManySuspects, audit
     log = RingLog(keep=3 * params.bkt_num)
-    if release == "process":
-        d = ProcessDispatcher(params, (host, port), log, P.INBOUND, core=core, spin=spin,
-                              max_slots=slots, target=target, link_mbps=link_mbps, ahead=ahead,
-                              delta_unit=delta_unit, pace=rate_limit, fill=fill)
-    elif release in ("kernel", "hardware"):
-        if not host.startswith("raw:"):
-            raise ValueError("kernel and hardware release need a raw link (--stub raw:<iface>)")
-        problem = check_queue(host[4:], release, params.num_slot, ahead)
-        if problem:
-            raise SystemExit(problem)
-        # this process hands over on a deadline: no GC pauses, and the log's memory faulted in now; faults while
-        # it fills (the first seconds, ~90k of them) cost frames at the FPGA's ingress
-        low_jitter(64 + (log.keep * slots * 2048 >> 20))
-        hw = release == "hardware"                               # an offloaded etf's clock is CLOCK_TAI; fq's CLOCK_MONOTONIC
-        wire = RawWire(host[4:], P.INBOUND, CLOCK_TAI if hw else CLOCK_MONOTONIC)
-        offset = time.clock_gettime(time.CLOCK_TAI) - time.monotonic() if hw else 0.0
-        d = Dispatcher(params, wire, SyncClock(params.bucket_ms, target=target, fill=fill, delta_unit=delta_unit),
-                       log, P.INBOUND, max_slots=slots, link_mbps=link_mbps, release=release, ahead=ahead,
-                       rate_limit=rate_limit, tai_offset=offset)
-    else:
-        raise ValueError(f"unknown release {release!r}")
-    audits = {"certificates": 0, "matching": 0, "resolved": 0, "device": None}
+    d = ProcessDispatcher(params, (host, port), log, P.INBOUND, core=core, spin=spin,
+                          max_slots=slots, target=target, link_mbps=link_mbps, ahead=ahead,
+                          delta_unit=delta_unit, pace=rate_limit, max_delay=max_delay)
+    audits = {"certificates": 0, "matching": 0, "resolved": 0, "unsettled": 0, "device": None}
+    settling: asyncio.Task | None = None                         # the last certificate's settle; each waits for the one before
 
     def on_certificate(cert):                                    # the interlock's commitment against our log, as it arrives
+        nonlocal settling
         audits["certificates"] += 1
         audits["device"] = cert.device
-        if audit(params, log, cert, (P.INBOUND,))["inward"]:
+        digests: dict = {}
+        if audit(params, log, cert, (P.INBOUND,), digests)["inward"]:
             audits["matching"] += 1
-        elif (suspects := d.suspects_in(cert)) and (gone := resolve(params, log, cert, suspects, (P.INBOUND,))) is not None:
+            return
+        suspects = d.suspects_in(cert)
+        search = Search(params, log, cert, suspects, (P.INBOUND,), digests) if suspects else None   # reads the log now
+        settling = asyncio.create_task(settle(cert, suspects, search, settling))
+
+    async def settle(cert, suspects, search, before):            # a piece at a time, between the sender's work
+        if before is not None:
+            await asyncio.wait([before])
+        span = f"{cert.bkt_start}..{cert.bkt_start + cert.bkt_num - 1}"
+        try:
+            gone = await search.result() if search is not None else None
+        except TooManySuspects as e:
+            audits["unsettled"] += 1
+            print(f"certificate {span} not settled: {e}", file=sys.stderr, flush=True)
+            return
+        if gone is not None:
             audits["matching"] += 1                              # it matches once the suspects it did not take are out
             audits["resolved"] += 1
             d.not_accepted(gone)
-            print(f"certificate {cert.bkt_start}..{cert.bkt_start + cert.bkt_num - 1} matches without {len(gone)} "
-                  f"of {len(suspects)} suspects", file=sys.stderr, flush=True)
+            print(f"certificate {span} matches without {len(gone)} of {len(suspects)} suspects", file=sys.stderr, flush=True)
         else:
-            print(f"certificate {cert.bkt_start}..{cert.bkt_start + cert.bkt_num - 1} does not match the log "
+            print(f"certificate {span} does not match the log "
                   f"(dropped so far {d.clock_stats().get('dropped')}, lost {d.stats.lost})", file=sys.stderr, flush=True)
     d.certificate_listeners.append(on_certificate)
 
-    def on_event(event: dict) -> None:                           # the pacer's late starts, stalls and drops, as they happen
-        print(f"{time.strftime('%H:%M:%S')} {sent_so_far[0]} buckets: {event}", file=sys.stderr, flush=True)
-    sent_so_far = [0]
-    d.event_listeners.append(on_event)
     await d.start()
 
     async def drain_lost():                                      # a timing run re-issues nothing: keep the queue from growing
@@ -247,16 +335,19 @@ async def run_send(host: str, port: int, params: P.Params, slots: int, buckets: 
         await asyncio.sleep(0.01)
     payload = bytes(params.s_max - params.s_max % params.token_unit)
     kc = bytes(range(32))
+
+    def queued() -> int:                                         # at the sender: buckets built from the one the clock
+        return max(0, d.builder._next - d._now_bucket()) + len(d._jobs)   # picks on, and messages not built whole
+
     t0 = time.monotonic()
     recent: deque = deque()
     for i in range(buckets):
-        sent_so_far[0] = i
         recent.append(d.send([payload] * slots, kc, tag=i))
-        while len(recent) > 8:
+        while len(recent) > 8 and recent[0].done.is_set():      # a message is forgotten only once built whole
             d.forget(recent.popleft())
         await asyncio.sleep(0)                                   # after every bucket: the receiver reads, the writer writes
-        # keep `ahead_msgs` buckets queued at the sender beyond the one it is on, no more
-        while d.builder._next > d._now_bucket() + ahead_msgs:
+        # keep `ahead_msgs` queued at the sender beyond the one it is on, no more
+        while queued() > ahead_msgs:
             await asyncio.sleep(0.0002)
         if every > 1:
             await asyncio.sleep(params.bucket_ms * every / 1000.0)
@@ -265,15 +356,23 @@ async def run_send(host: str, port: int, params: P.Params, slots: int, buckets: 
                   f"{audits['matching']}, lost {d.stats.lost} = {d.stats.lost / ((i + 1) * slots):.1e}, "
                   f"pacer {d.clock_stats()}", file=sys.stderr, flush=True)
     await asyncio.sleep(0.05)
+    # what is still queued waits for the first sync (from then on a send builds at once), under a generous bound
+    left = sum(len(j.sent.payloads) - j.built for j in d._jobs)
+    until = time.monotonic() + left * params.bucket_ms / 1000.0 + 1.0
+    while d._jobs and time.monotonic() < until:
+        await asyncio.sleep(0.001)
+    unbuilt = sum(len(j.sent.payloads) - j.built for j in d._jobs)  # packets never built: forgotten below
     while recent:
         d.forget(recent.popleft())
     elapsed = time.monotonic() - t0
     await asyncio.sleep(1.2)                                     # the last syncs, and the pacer's statistics
-    stats = {"buckets": buckets, "slots": slots, "seconds": round(elapsed, 2), "release": release, "rate_limit": rate_limit,
-             "dispatcher": vars(d.stats),
+    if settling is not None:
+        await asyncio.wait([settling])                           # the certificates that came in, settled
+    stats = {"buckets": buckets, "slots": slots, "seconds": round(elapsed, 2), "rate_limit": rate_limit,
+             "dispatcher": vars(d.stats), "unbuilt": unbuilt,
              "builder": d.builder_stats(), "clock": d.clock_stats(),
              "certificates": audits["certificates"], "certificates_matching_log": audits["matching"],
-             "certificates_resolved": audits["resolved"],
+             "certificates_resolved": audits["resolved"], "certificates_unsettled": audits["unsettled"],
              "certificate_device": audits["device"]}
     drain.cancel()
     await d.stop()
@@ -282,10 +381,11 @@ async def run_send(host: str, port: int, params: P.Params, slots: int, buckets: 
 
 def run_recv(iface: str, bucket_ms: float, seconds: float, core: int | None = None) -> dict:
     """Count the traffic frames the interlock forwards onto `iface` (the far
-    side of the link under test), per bucket, for `seconds`."""
-    from .links import RawLink
+    side of the link under test), per bucket, for `seconds`. `iface`: an
+    interface, or `tap:<tap>,dst=..,src=..`."""
+    from .links import RawLink, TapLink
     print("recv:", pin(core), flush=True)
-    link = RawLink(iface, P.OUTBOUND)
+    link = TapLink.from_spec(iface) if iface.startswith("tap:") else RawLink(iface, P.OUTBOUND)
     per_bucket: dict[int, set] = defaultdict(set)
     other = 0
     t_end = time.monotonic() + seconds

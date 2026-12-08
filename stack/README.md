@@ -1,97 +1,213 @@
 # ilstack
 
 The inference-serving stack that speaks the interlock verification protocol
-of `docs/verification-protocol.md` (v6). What runs where, and why, is in
-`docs/vcf-stack-plan.md`.
+of `../docs/verification-protocol.md` (v6). What runs where, and why, is in
+`docs/stack_specification.md`; what crosses the interlock, the keys and the prover
+log, in `docs/packets_draft.md`; how a packet is timed into its bucket, in
+`docs/packet_scheduling.md`; what the verifier checks, in
+`docs/verifier_draft.md`; how a challenged slot is charged and its payload
+proven, in `docs/zkp_draft.md`.
 
 ## Layout
 
 ```
 ilstack/packet.py      the wire format: header, IDs, control packets, certificate, digests
-ilstack/crypto.py      pair keys, KEY_COMMIT, AES-CTR over 4-byte token units
-ilstack/messages.py    what payloads carry (token ids and parameters), in whole units
-ilstack/wire.py        memory, TCP and raw wires for the event loop
+ilstack/crypto.py      pair keys, KEY_COMMIT, the payload cipher
+ilstack/messages.py    what payloads carry: token ids only; the completion rules
+ilstack/wire.py        memory, TCP and tap wires for the event loop
 ilstack/clock.py       the bucket clock a sender stamps from, driven by the sync packets
 ilstack/log.py         the prover log, in memory or on disk
-ilstack/interlock.py   the software interlock
-ilstack/dispatcher.py  IDs, buckets, the release (process, kernel, hardware), loss from the syncs
-ilstack/pacer.py       the pacer process (the `process` release) and its framing
-ilstack/links.py       the TCP and raw links outside the event loop; a bucket in one call, departure times
+ilstack/dispatcher.py  IDs, buckets, the hand-over to the pacer, loss from the syncs
+ilstack/pacer.py       the pacer process, which releases each bucket at its instant, and its framing
+ilstack/links.py       the TCP, raw and tap links outside the event loop; a bucket in one call
 ilstack/runtime.py     a process with a deadline: pinning, real-time priority, low jitter
 ilstack/assembly.py    reassembling and decrypting messages
 ilstack/frontend.py    the frontend core; api.py its HTTP face; tokenizers.py
-ilstack/compute.py     the compute core; engines.py (mock, vLLM)
+ilstack/compute.py     the compute core; engines.py (mock, vLLM, and one on another machine: `ilstack engine`)
 ilstack/verifier.py    openings, the verifier's checks, the prover's certificate audit
+ilstack/export.py      a challenged exchange as an entry for the ZK prover
+ilstack/zkp.py         the ZKP hook: the prover command behind the frontend, the verify command at the verifier
 ilstack/timing.py      the timing tools: stub receiver, sender, raw-frame counter
-ilstack/cli.py         ilstack keygen | interlock | compute | frontend | verify | timing-*
-deploy/                Slurm scripts for the cluster, the as10 bench scripts, the ingress tunnel, chat.sh
-tests/                 61 tests; `python -m pytest`
+ilstack/cli.py         ilstack keygen | compute | engine | frontend | anchor | verify | export | timing-*
+deploy/                Slurm scripts for the cluster, the ingress tunnel, chat.sh
+deploy/verinf/         the prover and verify commands for VerInf (`zkp-prove.py`, `zkp-verify.py`;
+                       `zkp-verify-job.sh` is the verify command in a CPU job of its own)
+tests/                 `python -m pytest`; `interlock_standin.py` is the tests' stand-in for the FPGA interlock
 ```
 
 ## Run locally
 
-Three processes over TCP on one machine, mock engine and tokenizer:
-
 ```
 pip install -e '.[frontend,dev]'
 ilstack keygen keys
-ilstack interlock --keys keys --bucket-ms 10 --bkt-num 100 &
-ilstack compute   --keys keys --bucket-ms 10 --bkt-num 100 --engine mock &
-ilstack frontend  --keys keys --bucket-ms 10 --bkt-num 100 --log-dir log --http 127.0.0.1:8000 &
-curl localhost:8000/v1/chat/completions -H "Authorization: Bearer $(cat keys/api.key)" \
-  -H 'Content-Type: application/json' -d '{"messages":[{"role":"user","content":"hi"}],"max_tokens":8}'
-ilstack verify --frontend http://127.0.0.1:8000 --keys keys -n 8
+python -m pytest
 ```
 
-`verify` anchors with a nonce, picks random (bucket, byte) challenges over
-the certified window, fetches the openings and checks them. It needs
-`mac.key`, which only the interlock and the verifier hold.
+Frontend and compute run on the two sides of the interlock, the FPGA; the
+tests run them through a stand-in for it (`tests/interlock_standin.py`, not
+a deployable part).
+
+A `master.key` serves one session: the frontend marks it as used when it
+starts and refuses to start on it again. Before each start of frontend and
+compute, write a new one (the other keys stay):
+
+```
+ilstack keygen --new-master keys
+```
+
+Against a running frontend:
+
+```
+V="--frontend http://127.0.0.1:8000 --keys keys --anchor-log anchors.jsonl"
+ilstack anchor $V --link-mbps 1000     # the first anchor, before the first request
+curl localhost:8000/v1/chat/completions -H "Authorization: Bearer $(cat keys/api.key)" \
+  -H 'Content-Type: application/json' -d '{"messages":[{"role":"user","content":"hi"}],"max_tokens":8}'
+ilstack anchor $V --link-mbps 1000     # a second anchor, after the answer
+ilstack verify $V -n 8                 # challenges in the period between the two
+```
+
+`anchor` makes one anchor a run and writes it to the file named by
+`--anchor-log`, which it creates; with `--anchoring-interval SECONDS` it
+stays up and makes one each anchoring interval until it is stopped. It prints the anchor's number, and the
+charge for time outside an anchored stream, at the link's full rate
+(`--link-mbps`). Its exit status is 1 when it makes no anchor or a new
+stream fails its start check, in any round of a standing run. `verify` challenges `-n` random positions in
+the period between two anchors of that file, the last two unless
+`--between` names two by their numbers, and prints each slot's charge in
+bits (response slots only: `--direction inbound` checks request slots,
+which carry no charge). Its exit status is 0 when every check passed: only
+`FAILED` counts against it, charges do not. Both need `mac.key`, which only
+the interlock and the verifier hold. What each does step by step is in
+`docs/verifier_draft.md` (The verifier); the opening, the charges and
+what `NO CERTIFICATE`, `NOT OPENED`, `NOT PROVEN` and `FAILED` stand for, in
+`docs/zkp_draft.md` (A challenge that does not pass).
+
+For a test, `verify --position BUCKET:SLOT` (repeatable, in place of `-n`)
+challenges the positions named instead of drawing any; a run with named
+positions is no sample of the stream and says so. The frontend's log names
+where each answered exchange's packets crossed (`exchange under pair ...`),
+which is where a test takes a response's position from.
 
 ## Parameters
 
-`--bucket-ms`, `--bkt-num`, `--num-slot` and `--device` must agree across
-the three processes. The spec's bucket is 1 ms. The interlock accepts a packet
-only in the bucket its header names, so the whole path from the sender's
-transmit instant to the interlock's check must fit inside the bucket. Who
-releases a bucket at its instant is `--release`:
+`--bucket-ms`, `--bkt-num`, `--num-slot` and `--device` must agree between
+frontend and compute and match the interlock's; `anchor` and `verify` take
+the same four as the verifier's own knowledge of the device. A pacer process sends
+each bucket at its instant, on a core of its own (`--core`); `--rate-limit`
+makes it send frame by frame at the link's wire time (`--link-mbps`) instead
+of one burst. `--spin-us` is how long it busy-waits before each instant,
+`--ahead` the least lead, in buckets, from picking a bucket to its instant.
+With `ILSTACK_LOWJITTER=1` in the environment the pacer removes its own
+pauses: no garbage collection, memory locked and touched ahead. What the
+pacer needs from the machine, and why, is in `docs/packet_scheduling.md`.
 
-- `process`: a pacer process on a core of its own (`--core`), real-time
-  where allowed, locked to the interlock through the sync feedback, spinning
-  on the instant; `--rate-limit` makes it send frame by frame at the link's
-  wire time (`--link-mbps`) instead of one hand-over. For hosts without a
-  time-aware queue or root (the cluster today).
-- `kernel`: the dispatcher stamps each bucket with its instant
-  (CLOCK_MONOTONIC) and hands it to the kernel `ahead` buckets early; an
-  `fq` queue on the interface holds it to the stamp and releases it from a
-  kernel timer (a late wake-up sends late, never drops). Needs a raw link
-  and, once,
-  `tc qdisc replace dev <if> root fq quantum 100000 initial_quantum 100000 flow_limit 2000 limit 10000 orphan_mask 0 timer_slack 1us`:
-  a quantum covering a bucket, room for the buckets parked ahead, and the
-  socket's frames in one flow (`orphan_mask 0`; otherwise fq hashes them by
-  their length and a shorter frame overtakes). Never `maxrate`: fq's pacing
-  reorders. The sender refuses to start on any other queue (the default
-  `fq_codel` ignores departure times) and prints the command.
-  `--rate-limit` stamps every frame a wire time apart, for a link faster
-  than the device behind it.
-- `hardware`: `kernel` with an `etf` queue offloaded to a TSN NIC
-  (CLOCK_TAI; `tc qdisc replace dev <if> root etf clockid CLOCK_TAI delta 300000 offload`).
+The link a sender or a timing tool uses (`--interlock`, `--stub`, `--listen`,
+`--iface`):
 
-`--target` is where in the bucket the first packet lands, `--fill` how far
-into the bucket packets may still be sent, `--delta-unit` the interlock's
-DELTA unit (1e-8 on the FPGA). The interlock busy-polls on a core of its own
-(`--spin --core`). `/health` reports where packets land in their bucket
-(`landed_*`, as a fraction) and the lock's spread.
+- `host:port`: TCP, for the timing tools.
+- `raw:<iface>`: the FPGA's 802.3 LENGTH frames on an interface (root), with
+  two fixed MACs.
+- `tap:<tap>` with `--nic <iface> --peer-mac <MAC>`: the same frames through
+  a tap device (the cluster's `rawether0`), with dst = the peer node's NIC
+  and src = this node's NIC (read from sysfs).
+  `tap:<tap>,dst=<MAC>,src=<MAC>` gives the pair directly; at the board it
+  is the board's own pair (`deploy/tap.sh`). A tap takes one process per
+  node (a second gets `EBUSY`), and the link skips and counts frames with
+  any other address pair.
 
-Measured with 1 ms buckets and the mock engine, 270 requests, no drops:
+`--target` is where in the bucket the first packet lands, `--max-delay-ms`
+the longest round trip the clock tries at start-up, `--delta-unit` the interlock's
+DELTA unit, which is the board's (1e-8 on the VPK180, 1.25e-8 on the
+MPF200T). `/health` reports where packets sent under the lock land in their
+bucket (`landed_*`, as a fraction), the lock's spread, and the start-up
+sweep: the round trip it is trying (`assumed_delay_ms`), the one it found
+(`found_delay_ms`) and how often it has started over (`sweep_passes`). It
+also reports how long the log's file operations took (`log_io`) and how late
+the event loop woke a task (`event_loop_lag`): in the window since the
+frontend's last statistics line and, as `all_*`, since the start. The
+frontend logs what `/health` shows every `STATS_PERIOD`, as compute logs its
+own statistics.
 
-| Path | landing in the bucket | pacer error |
-|---|---|---|
-| frontend to interlock, same VM | 0.25 to 0.30 | 7 µs mean, 13 µs max |
-| compute to interlock, across the cluster network | 0.20 to 0.57 | 10 µs mean, 34 µs max |
+A node's log lines are written by a thread of their own, the HTTP server's
+among them: the output is a file on a network filesystem, where a write can
+stall, and the event loop does not wait for it.
 
-On a laptop running all five processes the loopback path alone jitters by
-most of a millisecond and a few percent of packets arrive late; use 10 ms
-there.
+The tokenizer, `--max-new-tokens` and `--packet-tokens` must agree between
+frontend, compute and an engine on another machine as well: they fix where
+a message ends (`docs/packets_draft.md`, Payload). With `--packet-tokens`,
+`--max-new-tokens` has to be a multiple of it. Sampling is deployment-wide,
+set where the engine runs: `--temperature`, `--top-p`, `--seed`. It is
+greedy by default (`--temperature 0`), the setting a proof explains
+(`docs/zkp_draft.md`, What a proof says).
+
+What a caller of the API gets:
+
+- `temperature`, `top_p`, `seed` and `stop` are accepted and ignored.
+- `max_tokens` defaults to `--max-new-tokens` and may not exceed it (400
+  otherwise). The frontend applies it by cutting the response, with
+  finish_reason `length` when it cut.
+- A `/v1/completions` prompt has to end with the chat template's generation
+  prompt (400 otherwise); chat completions add it.
+- 504 when no response came within `--timeout` on every try (`--retries`),
+  an engine failure included: compute sends no error responses.
+
+## ZKP compatibility
+
+Payloads follow the token-binding circuit of VerInf's ZK prover
+(github.com/JamesPetrie/VerInf), so that a proof can bind the tokens it ran
+to the ciphertext the interlock certified. The design, its reasons and what
+a proof does not establish yet are in `docs/zkp_draft.md`.
+
+The bytes both sides have to produce are laid out where the code makes
+them:
+
+- the cipher, a pair's key material and KEY_COMMIT: `ilstack/crypto.py`;
+- the payload and where a message ends: `ilstack/messages.py`, with the end
+  markers taken from the model's tokenizer (`ilstack/tokenizers.py`).
+
+`tests/test_crypto.py::test_verinf_token_binding_vectors` checks them
+against VerInf's `token_binding_v0` vectors (`tests/vectors/`, VerInf commit
+7947bb9): ciphertext, H1 per direction and H2 (= KEY_COMMIT).
+
+Proofs go through two commands that ilstack runs and does not look into:
+
+```
+ilstack export   --log-dir log --bucket B --slot S --out entry.json
+ilstack frontend ... --prover-cmd 'CMD' [--proof-dir DIR] [--prover-workers N]
+ilstack verify   ... --zkp-verify 'CMD' --model-hash HASH [--proof-dir DIR] [--zkp-jobs N]
+```
+
+- `export` runs on the prover's side only. It writes the exchange at a
+  challenged output position as one JSON entry per proof, readable by its
+  owner only; the fields are in `ilstack/export.py`. The first packet of a
+  response takes one entry. A later packet takes a second one, written next
+  to the first as `entry.before.json`. Exit status 3: no packet at the
+  position, nothing written. A chain that cannot be exported is refused
+  with the reason.
+- With `--prover-cmd` the frontend takes a position at
+  `POST /verifier/challenge`, exports it and runs `CMD <entry.json>
+  <proof-out>` once per entry, one run at a time unless
+  `--prover-workers` allows more. The reply is polled for at
+  `/verifier/challenge/<id>`; the proofs are binary downloads at
+  `/verifier/challenge/<id>/proof` and, for a later packet's second entry,
+  `/verifier/challenge/<id>/proof-before`. What the reply holds in each
+  case (the proofs, an error, an empty slot, `not_opened`) is in
+  `docs/zkp_draft.md` (A challenge with a proof).
+- With `--zkp-verify` the verifier sends each challenge that way and runs
+  `CMD <proof> <values.json>` once per proof, one run at a time unless
+  `--zkp-jobs` allows more; `values.json` holds `H1_in`,
+  `H1_out`, `H2` and `model_hash`. A proof is accepted only when the command
+  exits with status 0 and prints U: the last output line of the form
+  `U=<bits> tokens=<n>`, where `tokens=<n>` may be left out. Anything else
+  is a rejection, exit status 0 without that line included. Of two proofs
+  both have to be accepted. Verdict and U are printed per challenge.
+
+A later packet's U is the difference of its two proofs' U and rests on an
+assumption about the prover. **TODO, must be fixed** (`docs/zkp_draft.md`,
+A later packet of a response).
+
+The commands for VerInf are in `deploy/verinf/` (`docs/zkp_draft.md`, The
+commands for VerInf).
 
 ## Timing tools
 
@@ -100,9 +216,7 @@ path, the way the device will see it:
 
 ```
 ilstack timing-stub --listen 0.0.0.0:17001 --bucket-ms 1 --core auto      # receiver: timestamp, judge, sync per bucket
-ilstack timing-send --stub HOST:17001 --bucket-ms 1 --slots 32 --buckets 5000 --release process --core auto
-ilstack timing-send --stub raw:enp1s0np0 --link-mbps 1000 --delta-unit 1e-8 --slots 64 --target 0.05 --fill 0.95 \
-                    --release kernel --rate-limit --ahead 10 --in-flight 10 --core none   # against the FPGA (root, fq queue)
+ilstack timing-send --stub HOST:17001 --bucket-ms 1 --slots 32 --buckets 5000 --core auto
 ilstack timing-recv --iface enp66s0np0 --seconds 30                        # counts what the device forwards (root)
 ```
 
@@ -112,30 +226,19 @@ every late start, stall and drop with its cause, and whether each
 certificate the interlock issued recomputes from its log, which is the one
 loss measure that needs no receiver. Count frames with the NICs' PHY
 counters (`ethtool -S`, `tx_packets_phy` / `rx_packets_phy`); a Python
-receiver drops at 60 000 frames a second.
+receiver does not keep up with a full link.
 
-Results against the VPK180 on as10 (64 full packets per 1 ms bucket): the pacer process, two hours, 460.8 M frames,
-zero loss at the FPGA and 27 packets dropped by the sender, all in episodes
-of system activity on the box; the kernel release, first slot at 50-52 µs
-for a 50 µs target, lock spread 2 µs, 2 frames lost in two hours (4.3e-9)
-with the sender on a core of its own. The
-scripts: `deploy/as10-hour.sh` (pacer process), `deploy/as10-edt.sh`
-(kernel release), `deploy/as10-e2e.sh` (frontend and compute through the
-FPGA with requests and the verifier). Do not log in to the box during a
-loss run: a login or a systemd timer costs a few packets.
-
-What the pacer process needs to hold a 1 ms bucket: a core of its own and
-SCHED_FIFO (`ILSTACK_LOWJITTER=1` also freezes the collector and locks
-memory), a duty cycle under the kernel's 95 % real-time budget (the 50 µs
-spin window), the NIC's completion interrupt for its queue steered to
-another core, the next buckets already queued (`--in-flight`, `--ahead`),
-and a guard at each end of the bucket (`--target 0.05 --fill 0.95`). The
-kernel release needs only the core of its own and the interrupt steered
-away, at normal priority, and its memory locked and faulted in before the
-first bucket (it does that itself; page faults while its log grew cost
-frames at the FPGA).
+What the runs gave is in `docs/stack_measurements.md`; what the pacer needs
+from the machine to hold a bucket, in `docs/packet_scheduling.md` (The
+dispatcher and the pacer process).
 
 ## Run on the VCF cluster
+
+Which machine has which role is in `docs/stack_specification.md`
+(Summary). `deploy/tap.sh` is the one place that names the two nodes at the
+board, their tap device and the settings of the image on the board; the job
+scripts, `start.sh`, `exchange.sh` and the `anchor` and `verify` lines below
+take them from there.
 
 One-time, from the login node:
 
@@ -145,38 +248,132 @@ mkdir -p ~/ilstack/run ~/ilstack/keys && cd ~/ilstack
 python3 -m venv env && . env/bin/activate
 pip install -e 'stack[frontend,dev]' && pip install vllm
 ilstack keygen keys
-cp stack/deploy/*.sbatch .
-ssh-keygen -t ed25519 -N '' -f ~/.ssh/iltunnel   # authorize its .pub on the ingress box, see below
 ```
 
-Then, with the model name as `M` (or without a GPU and with the mock engine:
-`sbatch --gpus=0 co.sbatch`):
+At the board, `mac.key` must hold the key of the image, not the random one
+`keygen` writes: the `key` that `gateware/src/src_hdl/fabric_bridge.sv`
+gives the certificate builder, in hex like the other key files, most
+significant byte first. With another key `anchor` fails at the first
+anchor's tag.
+
+The scripts run from where they are. When the source tree, the virtualenv,
+the run directory or the key directory are elsewhere, `IL_STACK`, `IL_ENV`,
+`IL_RUN` and `IL_KEYS` say where (`deploy/dirs.sh`).
+
+The pair at the board, from the login node, with the mock engine and
+tokenizer:
 
 ```
-sbatch il.sbatch
-sbatch --export=ALL,TOKENIZER=$M,MODEL_NAME=$M fe.sbatch
-sbatch --export=ALL,ENGINE=vllm,MODEL=$M co.sbatch
+bash ~/ilstack/stack/deploy/start.sh
+bash ~/ilstack/stack/deploy/stop.sh
 ```
 
-From a laptop, `deploy/chat.sh` fetches the API key over ssh, prints the
-frontend's health, and turns typed messages into requests through the
-ingress (`MODEL=$M` for a real model).
+`start.sh` makes a new `master.key` (Run locally), submits `co.sbatch` to
+the node at the board's server side and `fe.sbatch` to the one at its client
+side, waits for the frontend's `/health` and prints the job IDs. It refuses
+to start while a job is on the board's programmer node, while the pair is
+queued already, or while a key of the one-time `keygen` is missing, and
+names the file. When a job of the pair ends during the wait, it prints the
+end of that job's output and ends the other one; without a `/health` in
+time both stay queued for `stop.sh`. Both are CPU jobs in the board's
+reservation. Each job
+checks that its node is on the right side of the board and stops otherwise.
+`TL` sets the time limit of both jobs; the header of each script lists what
+else it reads from the environment.
 
-`BUCKET_MS` and `BKT_NUM` in the environment set the parameters for all three
-(defaults 10 and 1000). The frontend job also opens the reverse tunnel to the
-ingress box (`deploy/tunnel.sh`, reconnecting; `INGRESS=user@host`, `INGRESS=`
-for none), after which the API is public at
-`https://static.144.148.104.178.clients.your-server.de`, and the challenge
-flow runs from anywhere that has `mac.key`:
+With a model, the engine runs on the GPU node
+([An engine on another machine](#an-engine-on-another-machine)) and the pair
+is told to use it, with the model name as `M`:
 
 ```
-ilstack verify --frontend https://static.144.148.104.178.clients.your-server.de --keys keys -n 8
+sbatch --export=ALL,ENGINE=vllm,MODEL=$M ~/ilstack/stack/deploy/eng.sbatch
+ENGINE=remote MODEL=$M TOKENIZER=$M MODEL_NAME=$M bash ~/ilstack/stack/deploy/start.sh
 ```
 
-Frontend and compute may be restarted independently; the interlock keeps
-running and re-accepts them. Logs are in `~/ilstack/run/`. Tell the cluster
-admins before reserving the GPU nodes, and keep `--time` inside your working
+With proofs ([ZKP compatibility](#zkp-compatibility)), add the prover
+command and a directory for the proofs to the `start.sh` line:
+
+```
+PROVER_CMD=~/ilstack/stack/deploy/verinf/zkp-prove.py PROOF_DIR=<dir> bash ~/ilstack/stack/deploy/start.sh
+```
+
+Real-time priority: a Slurm job starts without the right to it. Every
+sbatch script here first runs the admins' `sudo -n rtprio-grant`; the pacer
+then takes `SCHED_FIFO` by itself (its log says so), so no `chrt` is needed.
+Without the grant the pacer runs at normal priority, and the script notes
+the failed grant in the job's output. Why the pacer needs it is in
+`docs/packet_scheduling.md`; why a job starts without it, and what the
+priority buys on each kind of node, in `docs/stack_measurements.md`
+(Real-time priority on the cluster).
+
+The API is at port 8000 of the frontend's node, on the cluster network. As
+in [Run locally](#run-locally), the first anchor comes before the first
+request, and both commands are given the interlock's settings the jobs run
+with:
+
+```
+. ~/ilstack/stack/deploy/tap.sh
+V="--frontend http://$TAP_CLIENT_NODE:8000 --keys ~/ilstack/keys --anchor-log anchors.jsonl \
+  --bucket-ms $BUCKET_MS --bkt-num $BKT_NUM --num-slot $NUM_SLOT --device $DEVICE"
+ilstack anchor $V --link-mbps 1000     # before the first request, and again after the traffic to challenge
+ilstack verify $V -n 8
+```
+
+One exchange with its proof, unattended: `deploy/exchange.sh` starts the
+pair and the engine, makes an anchor, sends one request, makes a second
+anchor, challenges one packet of the response (`PACKET`, the first by
+default) with its proof, or with its two proofs for a later packet, and
+stops the pair. It detaches from the session that starts it and writes one line per
+milestone to a progress file; its header lists the settings.
+
+```
+ANCHOR_LOG=<file> bash ~/ilstack/stack/deploy/exchange.sh
+```
+
+With `INGRESS=user@host` on the `start.sh` line, the frontend job also opens
+the reverse tunnel to the ingress box (`deploy/tunnel.sh`, reconnecting; its
+key is `~/.ssh/iltunnel`, made with `ssh-keygen -t ed25519 -N '' -f
+~/.ssh/iltunnel` and authorized on the box as described below). The API
+is then public at `https://static.144.148.104.178.clients.your-server.de`,
+and the challenge flow runs from anywhere that has `mac.key`. From a laptop,
+`deploy/chat.sh` fetches the API key over ssh, prints the frontend's health,
+and turns typed messages into requests through the ingress (`MODEL=$M` for a
+real model).
+
+Job output and logs are in the run directory. Tell the cluster admins before
+reserving the GPU nodes, and keep the time limits inside your working
 window.
+
+## An engine on another machine
+
+`ilstack engine` serves the model alone, and `compute --engine remote`
+uses it over one TCP connection. Why, and what the two ends check of each
+other, is in `docs/stack_specification.md` (The engine on another machine).
+
+On the cluster, `eng.sbatch` runs the engine on the GPU node. By default it
+listens on that node's address on the cluster network and prints it, and
+compute at the board connects to it directly (`ENGINE=remote`, with
+`ENGINE_AT` for another address than the default in `co.sbatch`):
+
+```
+sbatch --export=ALL,ENGINE=vllm,MODEL=$M ~/ilstack/stack/deploy/eng.sbatch     # the mock engine: --gpus=0 and ENGINE=mock
+```
+
+`MAX_NEW_TOKENS`, `PACKET_TOKENS` and `MODEL` of the engine job must match
+compute's. Either side restarts alone: compute connects to the engine again
+at the next request.
+
+Across networks the connection runs inside SSH tunnels that meet on the
+ingress box. With `INGRESS=user@host` the engine job listens on loopback and
+puts its port on the ingress box's loopback; the compute node brings it to
+itself:
+
+```
+sbatch --export=ALL,ENGINE=vllm,MODEL=$M,INGRESS=iltunnel@<ingress> ~/ilstack/stack/deploy/eng.sbatch
+# the compute node, with the same engine.key in its keys directory
+stack/deploy/tunnel.sh iltunnel@<ingress> 8100 127.0.0.1:8100 -L &
+ilstack compute --engine remote --engine-at 127.0.0.1:8100 --model $M --interlock ...   # --model mock: the mock engine
+```
 
 ## Ingress box (Hetzner)
 
@@ -197,6 +394,14 @@ forward:
 
 ```
 restrict,port-forwarding,permitlisten="127.0.0.1:8000" ssh-ed25519 AAAA... iltunnel@vcf-frontend
+```
+
+For an engine on another machine (above), the cluster's key may also
+listen on the engine's port, and the compute node's key may open it:
+
+```
+restrict,port-forwarding,permitlisten="127.0.0.1:8000",permitlisten="127.0.0.1:8100" ssh-ed25519 AAAA... iltunnel@vcf-frontend
+restrict,port-forwarding,permitopen="127.0.0.1:8100" ssh-ed25519 AAAA... iltunnel@compute
 ```
 
 `ufw allow 80/tcp` and `443/tcp` complete it. The frontend's HTTP port is then

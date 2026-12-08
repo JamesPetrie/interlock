@@ -54,7 +54,31 @@ def test_slots_roll_into_the_next_bucket():
         assert [p.id for p in got] == sent.ids and [p.reference for p in got] == [sent.ids[0]] + sent.ids[:4]
         later = link.fe.send([bytes(4)], KC)
         await settle()
-        assert later.ids == [P.Id(P.INBOUND, 3, 0)]                 # a built bucket is final: the next one
+        assert later.ids == [P.Id(P.INBOUND, 3, 0)]                 # bucket 2 has left: the next one
+        await link.stop()
+    run(main())
+
+
+def test_a_bucket_takes_later_messages_until_it_leaves():
+    """The in-loop sender: a message sent while its bucket waits joins it at
+    the next free slot and leaves with it; once the bucket has left, the next
+    message goes into the next bucket."""
+    async def main():
+        link = await make_link(P.Params(num_slot=8, bkt_num=100))
+        link.fe.send([b"aaaa"], KC)                                 # bucket 0 leaves at once
+        await settle()
+        a = link.fe.send([b"bbbb", b"cccc"], KC, tag="a")           # bucket 1 waits for its instant
+        await settle()
+        b = link.fe.send([b"dddd"], KC, tag="b")
+        assert a.ids + b.ids == [P.Id(P.INBOUND, 1, s) for s in range(3)]
+        await link.advance()
+        got = await recv(link.co, 4)
+        assert [p.id for p in got[1:]] == a.ids + b.ids and got[3].reference == b.ids[0]
+        c = link.fe.send([b"eeee"], KC)
+        assert c.ids == [P.Id(P.INBOUND, 2, 0)]                     # bucket 1 has left: the next one
+        await link.advance(2)
+        await recv(link.co, 1)
+        assert link.fe.lost.empty() and link.il.counters[P.INBOUND].drops == 0 and link.fe.stats.sent == 5
         await link.stop()
     run(main())
 
@@ -67,13 +91,13 @@ def test_lost_packets_are_reported_from_the_sync():
         await settle()
         assert len(await recv(link.co, 1)) == 1                     # slot 1 still gets through
         await link.advance()
-        assert await asyncio.wait_for(link.fe.lost.get(), 1) == (first.ids[0], "first")
+        assert await asyncio.wait_for(link.fe.lost.get(), 1) == (first.ids[0], "first", False)
         assert link.fe.lost.empty() and link.fe.stats.lost == 1
         link.fe_wire.drop = lambda raw: True                        # now everything is lost
         gone = link.fe.send([b"cccc", b"dddd"], KC, tag="gone")
         await settle()
         await link.advance()
-        assert [await link.fe.lost.get() for _ in range(2)] == [(gone.ids[0], "gone"), (gone.ids[1], "gone")]
+        assert [await link.fe.lost.get() for _ in range(2)] == [(gone.ids[0], "gone", False), (gone.ids[1], "gone", False)]
         link.fe_wire.drop = None
         fine = link.fe.send([b"eeee"], KC, tag="fine")
         await settle()
@@ -107,7 +131,7 @@ def test_nonce_and_certificate():
         await settle()
         assert link.il.nonce == nonce
         waiting = asyncio.create_task(link.fe.next_certificate(lambda c: c.nonce == nonce))
-        await link.advance(3)
+        await link.advance(4)                                      # 0..3 close: the interval 0..2 with bucket 3
         cert = await asyncio.wait_for(waiting, 1)
         assert cert.bkt_start == 0 and cert.verify(b"m" * 32) and link.fe.log.certificates == [cert]
         assert link.co.log.certificates == []
@@ -118,6 +142,10 @@ def test_nonce_and_certificate():
 def test_real_time_round_trips():
     async def main():
         link = await make_link(P.Params(num_slot=8, bkt_num=20, bucket_ms=20), manual=False)
+        link.fe.send([b"lock"], KC)                                 # one packet: an unlocked sender sends no more
+        await recv(link.co, 1)
+        while not link.clocks[0].locked:
+            await asyncio.sleep(0.005)
         for i in range(5):
             req = link.fe.send([bytes([i]) * 4] * 2, KC, tag=i)
             (a, b) = await recv(link.co, 2)
@@ -127,30 +155,57 @@ def test_real_time_round_trips():
             assert r.reference == req.last and link.fe.tags[r.reference] == i
         await asyncio.sleep(0.1)
         assert link.fe.stats.lost == 0 and link.co.stats.lost == 0
-        assert link.il.counters[P.INBOUND].accepted == 10 and link.il.counters[P.OUTBOUND].accepted == 5
+        assert link.il.counters[P.INBOUND].accepted == 11 and link.il.counters[P.OUTBOUND].accepted == 5
         assert link.il.counters[P.INBOUND].drops == 0 and link.il.counters[P.OUTBOUND].drops == 0
         assert link.clocks[0].syncs > 5
         await link.stop()
     run(main())
 
 
-def test_a_bucket_too_late_is_dropped_and_reported_lost():
+def test_an_unlocked_sender_sends_only_a_buckets_first_packet():
+    """Without a lock the sender sends a bucket's first packet, the sweep's
+    try, and drops the rest, reported refused; once locked a bucket goes whole."""
     async def main():
+        link = await make_link(P.Params(num_slot=8, bkt_num=20, bucket_ms=20), manual=False)
+        tried = link.fe.send([b"aaaa", b"bbbb", b"cccc"], KC, tag="r1")
+        (a,) = await recv(link.co, 1)
+        lost = [await asyncio.wait_for(link.fe.lost.get(), 2) for _ in range(2)]
+        assert len({i.bucket for i in tried.ids}) == 1                   # built as one bucket
+        assert a.id == tried.ids[0] and lost == [(id, "r1", True) for id in tried.ids[1:]]
+        assert link.fe.log.get(tried.ids[0]) is not None and all(link.fe.log.get(id) is None for id in tried.ids[1:])
+        while not link.clocks[0].locked:                                 # the try's sync: the lock
+            await asyncio.sleep(0.005)
+        whole = link.fe.send([b"dddd", b"eeee", b"ffff"], KC, tag="r2")
+        assert [p.id for p in await recv(link.co, 3)] == whole.ids
+        await asyncio.sleep(0.1)
+        assert link.fe.stats.lost == link.fe.stats.refused == 2 and link.fe.lost.empty()
+        assert link.il.counters[P.INBOUND].accepted == 4 and link.il.counters[P.INBOUND].drops == 0
+        await link.stop()
+    run(main())
+
+
+def test_a_bucket_too_late_is_dropped_and_reported_lost():
+    """Refused when the sender's verdict comes first; a loss when the
+    bucket's sync (nothing accepted) comes first."""
+    async def main(sender_first):
         link = await make_link(P.Params(num_slot=8, bkt_num=100))
         sent = link.fe.send([b"aaaa", b"bbbb", b"cccc"], KC, tag="r1")
         link.clocks[0].advance()                                    # bucket 0 is over before the sender runs
+        if sender_first:
+            await settle()
         link.ticker.advance()
         await settle()
         assert sent.done.is_set() and sent.ids == [P.Id(P.INBOUND, 0, i) for i in range(3)]
-        assert link.fe.stats.lost == 3 and link.fe.stats.sent == 3
-        assert [await link.fe.lost.get() for _ in range(3)] == [(id, "r1") for id in sent.ids]
+        assert link.fe.stats.lost == 3 and link.fe.stats.refused == 3 * sender_first and link.fe.stats.sent == 3
+        assert [await link.fe.lost.get() for _ in range(3)] == [(id, "r1", sender_first) for id in sent.ids]
         assert all(link.fe.log.get(id) is None for id in sent.ids)   # dropped: out of the log
         assert link.co.incoming.empty()
         again = link.fe.send([b"dddd"], KC, tag="r2")                 # the node re-issues; the next bucket is fine
         await settle()
         assert (await recv(link.co, 1))[0].id == again.ids[0] == P.Id(P.INBOUND, 1, 0)
         await link.stop()
-    run(main())
+    for sender_first in (True, False):
+        run(main(sender_first))
 
 def _settling(link):
     """Resolve each certificate's suspects as the frontend does; the results, in order."""
@@ -181,7 +236,7 @@ def test_a_send_returning_after_its_bucket_closed_is_a_suspect():
         await settle()
         a, b, c = sent.ids
         assert link.fe.suspects == {b} and link.fe.stats.suspects == 1
-        assert await asyncio.wait_for(link.fe.lost.get(), 1) == (c, "r1")   # after the stall: dropped, not sent late
+        assert await asyncio.wait_for(link.fe.lost.get(), 1) == (c, "r1", True)   # after the stall: dropped, not sent late
         assert link.fe.log.get(b) is not None                       # a suspect stays in the log
         link.fe_wire.drop = None
         await link.advance()
@@ -189,7 +244,7 @@ def test_a_send_returning_after_its_bucket_closed_is_a_suspect():
         await link.advance(4)
         cert = link.fe.log.certificates[0]
         assert results == [([b], [b])]                              # the certificate matches without it
-        assert await asyncio.wait_for(link.fe.lost.get(), 1) == (b, "r1")
+        assert await asyncio.wait_for(link.fe.lost.get(), 1) == (b, "r1", False)
         assert link.fe.log.get(b) is None and not link.fe.suspects
         assert all(audit(link.params, link.fe.log, cert).values())
         await link.stop()
@@ -235,63 +290,3 @@ def test_a_loss_no_suspect_explains_stays_a_mismatch():
         await link.stop()
     run(main())
 
-
-class StampWire:
-    """A wire that records what the kernel release hands over."""
-
-    def __init__(self):
-        self.buckets = []
-        self.packets = []
-
-    def send_bucket(self, frames, when):
-        self.buckets.append((list(frames), when))
-
-    async def send(self, packet):
-        self.packets.append(packet)
-
-    async def recv(self):
-        await asyncio.sleep(3600)
-
-    async def close(self):
-        pass
-
-
-def test_kernel_release_stamps_and_hands_over_whole_buckets():
-    from ilstack.clock import ManualClock
-    from ilstack.dispatcher import Dispatcher
-    from ilstack.log import MemoryLog
-
-    async def go():
-        clock = ManualClock(10)
-        wire = StampWire()
-        d = Dispatcher(P.Params(), wire, clock, MemoryLog(), P.INBOUND, max_slots=4, link_mbps=1000.0,
-                       release="kernel", ahead=3)
-        await d.start()
-        sent = d.send([bytes(100)] * 6, bytes(range(32)))
-        assert sorted({id.bucket for id in sent.ids}) == [13, 14]          # built 3 ahead of bucket 10
-        assert len(wire.buckets) == 2 and len(wire.buckets[0][0]) == 4 and len(wire.buckets[1][0]) == 2
-        assert abs(wire.buckets[0][1] - clock.transmit_time(13)) < 1e-3   # one stamp: the bucket's instant
-        wire2 = StampWire()                                           # rate limit: a stamp per frame, the wire time apart
-        d2 = Dispatcher(P.Params(), wire2, ManualClock(10), MemoryLog(), P.INBOUND, max_slots=4, link_mbps=1000.0,
-                        release="kernel", ahead=3, rate_limit=True)
-        await d2.start()
-        d2.send([bytes(100)] * 4, bytes(range(32)))
-        stamps = wire2.buckets[0][1]
-        assert isinstance(stamps, list) and len(stamps) == 4
-        assert abs((stamps[1] - stamps[0]) - 1538 * 8 / 1e9) < 1e-7
-        wire3 = StampWire()                                           # hardware release: stamped in CLOCK_TAI, tai_offset ahead
-        d3 = Dispatcher(P.Params(), wire3, ManualClock(10), MemoryLog(), P.INBOUND, max_slots=4, link_mbps=1000.0,
-                        release="hardware", ahead=3, rate_limit=True, tai_offset=37.0)
-        d3.send([bytes(100)] * 4, bytes(range(32)))
-        assert all(abs(b - a - 37.0) < 1e-2 for a, b in zip(stamps, wire3.buckets[0][1]))
-        # a bucket whose instant has passed is dropped and reported
-        events = []
-        d2.event_listeners.append(events.append)
-        raw = P.Traffic(P.Id(P.INBOUND, 5, 0), P.Id(P.INBOUND, 5, 0), bytes(32), b"x").pack()
-        d2.log.record(raw)
-        d2._in_bucket[5].append(P.Id(P.INBOUND, 5, 0))                 # as _build registers what it hands over
-        d2._hand_over(5, [raw])
-        assert events and events[0]["what"] == "late bucket" and d2.stats.lost == 1
-        await d.stop()
-        await d2.stop()
-    run(go())

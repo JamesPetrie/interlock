@@ -1,0 +1,129 @@
+# VCF Software Stack Milestones
+
+Status: generated
+
+Milestones of the stack specified in `stack_specification.md`: first over an
+ordinary TCP tunnel, then over raw ethernet, and finally through the FPGA
+once it is installed in the facility.
+
+## Phases
+
+| Phase | Deliverable | Wire | Estimate | Status |
+|---|---|---|---|---|
+| 0 | environment on the shared home, vLLM with a small model on the compute node, outbound internet confirmed, Hetzner proxy + reverse tunnel | — | ½ day | done 2026-10-27 |
+| 1 | packet format and key handling with byte-exact tests against `docs/verification-protocol.md` | — | 1 day | done 2026-10-28 |
+| 2 | dispatcher and log; frontend and compute; chat end to end through the OpenAI API, then a large model | tcp | 2–3 days | done on the cluster 2026-10-29, with vLLM on one GPU (a large model is a parameter) |
+| 2b | context reuse: context index on the frontend, context store on compute, suffix-only turns | tcp | 1–2 days | — |
+| 3 | software interlock on the link and the verifier on Hetzner; certificate audit and challenges; bucket sync against the software interlock's feedback | tcp | 1–2 days | done on the cluster 2026-10-29 (the verifier CLI runs from the login node or anywhere with `mac.key`; not installed on Hetzner) |
+| 3b | the sender at 1 ms buckets: the pacer process, then the kernel release | raw | 2 days | done on as10 2026-10-30: the pacer process and the kernel release at the FPGA's rate; the losses, and the fixes they took, are in `stack_measurements.md` (Holding 1e-8 at 1 ms buckets). The stack's release faults in its memory before the first bucket like the measured one, but its log grows for the whole run (not run for an hour) |
+| 4 | tap device once the admins deliver; raw-frame ping, then the full stack | tap | 1 day | 2026-11-05: the tap works (100 Mbit/s policer, accepted: 1 ms buckets of at most 4 full packets, ~48 Mbit/s; one attacher per node); the full stack with the mock engine and real-time priority (`stack_measurements.md`, Real-time priority on the cluster) answered all 11,288 requests of a load run with every certificate matching, after the interlock's log moved off its loop (a write to the shared home stalled it for a bucket); the hour-long loss split by cause is next |
+| 5 | FPGA in the path: bucket sync against the device, pacing to the measured capacity, hash diff FPGA vs software interlock | tap + FPGA | when installed | done on as10 2026-10-29 with the full stack (certificates recompute from the log, tags verify under the FPGA's key); on the cluster's board from 2026-12-02 (`stack_measurements.md`; Status 2026-12-05, below) |
+
+Each phase runs as a long-lived Slurm batch job per node, resubmitted when
+the time limit hits, with the processes talking over the cluster network.
+The code lives in `stack/` (see its README), the batch scripts in
+`stack/deploy/`.
+
+## Status
+
+Status 2026-10-29: `stack/` (package `ilstack`, 61 tests) runs the whole
+path three ways. Through the FPGA on as10 (frontend on the client port,
+compute on the server port, kernel release, raw frames): 300 sequential
+40 KB requests and 32 concurrent ones answered with zero retries, losses or
+timeouts, 26 certificates valid under the FPGA's key and matching the log,
+the verifier's anchor and 400 of 400 openings verified (5 inside packets).
+On the cluster with the software interlock as the stand-in and the pacer
+process (10 ms buckets): the same flow through the public ingress, and with
+vLLM serving Qwen2.5-0.5B-Instruct on one H100, real answers in 400-700 ms
+end to end from a terminal (`stack/deploy/chat.sh`). The scripts for all of
+it are in `stack/deploy/`.
+
+Status 2026-12-05: on the cluster the stack runs through the FPGA board,
+with the frontend and compute on the board's two nodes and the engine on the
+GPU node. One exchange served by Llama-2-7b went through: `ilstack verify`
+challenged its response packet, the frontend's prover command made the proof
+in a GPU job, and the verify command accepted it (`stack_measurements.md`,
+Proofs). The software interlock is gone; the tests run against a stand-in.
+
+## Not built yet
+
+### Timing
+
+- **The log's index out of the collector's reach.** Python's collector
+  walks the log's index whole at each full pass, so the main process pauses
+  for longer the more buckets the log holds (`stack_measurements.md`). Kept
+  as bytes for each direction, the index is not walked. Software only.
+- **The audit without a hold.** The audit of a certificate works out the
+  digests of all the interval's buckets in one go when the certificate
+  arrives, and the main process builds nothing meanwhile. Digests kept as
+  the buckets close would remove the hold. Software only.
+- **An accepted-slot map in the sync.** A sync could name every accepted
+  slot (one bit per slot in its unused REFERENCE field). Every loss would
+  then be one the sync reports, and suspects and the audit's search would
+  go. Needs a gateware change.
+- **A probe to keep the lock.** After an idle gap a sender has no landed
+  packet to lock to. Either side could keep the lock with a header-only
+  frame whose PLD_LEN declares a payload it does not carry. The interlock
+  reports its arrival in that bucket's sync, then drops it for the length
+  mismatch, so it reaches neither the other side nor the certificate. It
+  would go only into a bucket with nothing else to send and stay out of the
+  log. Works with the current gateware. Until then a sender without a
+  lock sends one packet a bucket (`packet_scheduling.md`, The start-up
+  sweep), so a multi-packet message after an idle gap is sent twice.
+
+### Challenges and proofs
+
+- **A drawn response.** The proof explains only the model's top token, so a
+  response drawn at random is charged for the draw and the engine decodes
+  greedily ([What a proof says](zkp_draft.md#what-a-proof-says)). A
+  proof that recomputes a draw from a seeded generator would let a workload
+  sample.
+- **A schedule.** Schedule packets in a reserved slot of each input bucket
+  would tell the verifier ahead of time which output slots will be filled
+  and what they reference. `Verifier.predict` is where it plugs in: a
+  predicted slot then pays little for being filled and nothing for its
+  reference, and an unpredicted one pays the full price. An ordinary inbound
+  packet with a reference to itself passes every interlock rule, so it needs
+  no new packet type and no gateware change. On the sending side, placement
+  lives only in the dispatcher, which today puts a packet in the next bucket
+  it can reach; a schedule would go there. A schedule also tells compute of
+  a lost response packet: the frontend asks for the same reference's
+  response again. Today compute gets no certificates, and a loss it does not
+  see ends in the frontend's timeout and a new request. The schedule also
+  gives the slot and reference of a response packet the interlock took and
+  the frontend never got, which is what recovering it needs
+  ([How a loss is noticed and reissued](packet_scheduling.md#how-a-loss-is-noticed-and-reissued)).
+- **The length rule on the board**, and `--packet-tokens` on with it.
+- **What closes the assumptions**
+  ([What is assumed of the prover today](zkp_draft.md#what-is-assumed-of-the-prover-today)):
+  one proof for a later packet, model binding with fixed scoring tables,
+  hidden request tokens.
+- **Proof workers.** A pool that keeps the model loaded and picks up proof
+  requests, in place of a job per proof.
+- **Where verification runs.** On the login node's two cores the verify
+  command took many times longer than `verify_proof` does on a job's sixteen.
+  Not decided.
+- **A request that continues an earlier exchange.** The export refuses it,
+  and a proof takes one key.
+
+### The verifier and the log
+
+- **Lost certificates computed from the log.** A certificate the prover
+  lost stays missing, and a challenge drawn in its interval is charged the
+  most its slot can carry
+  ([Anchors: where a stream starts and ends](verifier_draft.md#anchors-where-a-stream-starts-and-ends)).
+- **Streams in the prover's log.** The log does not tell streams apart, and
+  the frontend opens a bucket under the first certificate it holds for it.
+  After a restart of the device the frontend has to start again on an empty
+  log directory, or challenges into the new stream fail.
+- **An anchor at the prover's request.** The charge for uncovered time
+  assumes that the prover can ask for an anchor, after a restart for
+  example. Today `ilstack anchor` runs when the verifier starts it and the
+  prover has no way to ask. Left out of the demo.
+- **The verifier's schedule.** `ilstack anchor` anchors at a set anchoring
+  interval and `ilstack verify` challenges the anchored period it is given.
+  Choosing which periods to challenge and how often is left to whoever runs
+  `verify`
+  ([The verifier](verifier_draft.md#the-verifier)).
+- **Log retention.** The log keeps everything; nothing ages out with the
+  challenge window.

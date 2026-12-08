@@ -1,0 +1,1227 @@
+# VerInf integration: open points
+
+Status: generated
+
+What is open after the integrated run of 2026-11-24 (see `verinf_status.md`).
+One entry per point; the decision goes under it once taken.
+
+## Ours to decide
+
+### 1. The ilstack side
+
+Six points. None of them needs a change in VerInf, and all but the proof job
+(1.5) are CPU only.
+
+#### 1.1 Export
+
+A command on the prover's side that writes a challenged exchange (tokens, key
+material, ciphertexts, digests) in the form the proof takes, rebuilt from the
+frontend's log. Its input is the challenge itself.
+
+Decision (2026-11-27): agreed. A local command and not an endpoint, because
+it reads the keys. The position was a bucket and a byte then; it is a bucket
+and a slot since 2026-11-30 (1.6). What it writes today:
+`zkp_draft.md` (The export).
+
+#### 1.2 Check
+
+A test that VerInf's reference code reproduces our payload digests and key
+commitment from a live exchange.
+
+Decision (2026-11-27): not built. It tests the interoperability of the two
+sides and is not part of the integration. A format mismatch would show up at
+the first proof of a real exchange (point 4).
+
+#### 1.3 What the check runs on
+
+The mock engine, or an exchange with the real model (needs a GPU for the
+compute node).
+
+Decision (2026-11-27): falls away with 1.2.
+
+#### 1.4 Hook
+
+`ilstack verify` asks for a proof of the challenged position and checks it on
+its own side, against values from the opening it has already checked.
+
+Decision (2026-11-27): the verifier sends the position once and nothing else.
+The prover starts the opening and the proof generation together and returns
+both in one reply when ready; the proof takes minutes, so the verifier polls
+for the reply. Tested with stub commands. The steps as built:
+`zkp_draft.md` (A challenge with a proof). Changed since: the position
+is a bucket and a slot (2026-11-30, 1.6), and the verdict needs U read from
+the proof, not only the verify command's exit status (2026-12-02, 1.6).
+
+#### 1.5 Where the prover runs
+
+Behind a frontend endpoint that returns the proof, or as a second local
+command in `ilstack verify`.
+
+Decision (2026-11-27): settled by 1.4. The prover's side starts the proof
+itself, behind the frontend; the keys stay there. The proof is made on the
+frontend's side of the interlock and not on the compute node; the reasons are
+in `zkp_draft.md` (Where the proof is made).
+
+Follow-ups: `docs/verification-protocol.md` (ZKP figure caption) has the prover
+compute generating the proof; and the prover then has a GPU outside the
+interlock.
+
+Decision (Peter, 2026-12-02): one GPU job per proof, which the prover command
+submits and waits for; several may run at once ("sounds good if we can run
+multiple in parallel"). From job 7913 (one full packet; its figures are in
+`stack_measurements.md`, Proofs): 14.5 min in the driver, of which 8.5 min
+proving; the rest is the model load, set-up and the Rust check together, not
+timed apart.
+Later, Peter (2026-12-02): "6 mins is significant, at scale we probably want
+multiple workers with the model loaded who pick up proof requests". Needs the
+load timed on its own first, and a prover that can be called again in one
+process with the model kept loaded (the driver loads it per call today);
+whether VerInf allows that is to be checked, possibly an ask for the ZKP
+people.
+
+Open, not decided (2026-12-02): where verification runs. The verify command
+took 981 s on the login node's 2 cores, against 53 s for `verify_proof` on 16
+cores for a proof of that size (job 7709; `stack_measurements.md`, Proofs).
+
+#### 1.6 Interface to the proof commands
+
+Recorded 2026-11-30 from the session that built 1.1 and 1.4 (tested with stub
+commands): that session's working choices for the two commands and their
+arguments, the entry, the verifier's values with where U is read, and the
+position (drawn at random, with no way to name one). None was decided by
+Peter then. As they stand now they are in the README (ZKP compatibility) and
+`zkp_draft.md` (The two commands, The export). Changed since:
+
+- the verdict: the verify command's exit status 0 meant accept; since
+  2026-12-02 U has to be read too (below);
+- the entry: only a response of one packet to a request of one packet was
+  exported, until the packet lists (2026-12-01, below); it has no key counter
+  since 2026-12-03 (the decision of that date under 5.1);
+- the position: `verify --position` names one for a test since 2026-12-05
+  (finding 51).
+
+Built on 2026-12-01 in the working tree, not committed: the packet lists of
+point 2 and the two proofs of point 11 (`zkp_draft.md`, The packet
+lists; A later packet of a response). 136 tests pass, with stub commands
+only: no proof was made from such an export.
+Choices made in the code that Peter has not decided: a request that continues
+an earlier exchange is refused; with no U reported by a proof the packet is
+accepted and its payload charge is unknown. A negative difference is charged as
+0 and gets no handling of its own: Peter, 2026-12-02, "we just assume that the
+prover is honest here and the final version will not use the subtract
+workaround anyway".
+Decision (Peter, 2026-12-02), replacing the code's choice on a missing U: a
+proof is input commitments, U, and the check that it verifies on them: "the
+proof's format must be: input commitments, U and the proof must verify on
+these". The verify command accepts only when the proof verifies on the
+verifier's values and it has read U from the proof; anything else, U not
+readable included, is a rejection. The "accepted, U not reported" path goes.
+
+Not built there: a place for the key module in ilstack, and the VerInf-side
+commands for the new entry form. (Built since, in `stack/deploy/verinf/`:
+decision of 2026-12-02 under 5.1.)
+
+Raised by Peter (2026-11-30), decided the same day (below): whether the draw
+should be on bytes at
+all. A challenge is settled on a whole packet either way, so the byte only
+picks the packet within the bucket, larger packets more often. A draw on
+slots would pick every packet equally. Most draws landing on an empty
+position is fine, since those are cheap. The draw is unchanged so far.
+
+Peter's reading (2026-11-30), checked against the parameters: the main part
+of the estimate is the covert traffic the sampling could have missed, and
+that has to be counted with full packets. On that count the two draws give
+the same bound. Clean byte draws leave a share of the capacity unseen; clean
+slot draws leave the same share of the slots unseen, each taken as full; and
+the capacity is the number of slots times the largest packet, both enforced
+by the interlock. So the byte level adds nothing to the bound. It only makes
+a small covert packet less likely to be hit than a slot draw would, and it
+costs the opening one more check (the byte's place among the payload
+lengths).
+
+Correction (2026-11-30, from Peter's question about a packet that ends
+early): that count is of payload bytes only. A packet also says something by
+where it ends, by its slot, and by the reference in its header; the other
+header fields of a response are fixed. The byte draw hits a packet in
+proportion to its length, so the earlier a packet ends, the less often its end
+is looked at, and a response packet with an empty payload is never hit at all.
+The software interlock (removed 2026-12-01; now the tests' stand-in) has no
+rule against an empty packet, and of the
+reference it checks only that it does not point forward (the gateware is not
+checked for either). Such packets can carry some tens of bits each, up to 64
+per bucket, and no number of clean byte draws bounds that. A slot draw hits
+every packet equally often, whatever its length. Separately, nothing in the
+stack checks today that a hit packet's end is proven (point 10). Not decided.
+
+Raised by Peter (2026-11-30): an empty slot says something too. Slot numbers
+only have to increase within a bucket, so which of the 64 slots are used is
+free: up to one bit per slot, 64 bits per bucket. The reference field is free
+as well (8 bytes per packet, 512 per bucket).
+
+Decision (2026-11-30): the draw is on slots, not on bytes. The verifier draws
+a bucket and a slot number, every slot with the same chance. The position in
+the interface above becomes a bucket and a slot instead of a bucket and a
+byte, and the opening loses the check of the byte against the payload lengths.
+
+By slot number, not by place in the bucket's list of records. The assistant
+first chose the place, and Peter corrected it with the paper (Measuring
+Unexplained Information). There every egress slot is a block of its own, the
+empty ones included, and its charge is worked out for that slot from what was
+predicted for it: an empty slot pays for being empty, a filled one also for
+its reference, and only the payload needs a proof. So the
+verifier has to know which slot it drew, and a place in the list does not say
+that for an empty one.
+
+Where what is built differs from the paper on this. Each difference names
+where both sides are written, and has a status line where something has
+changed since it was found. Paper places
+are section and paragraph names in the Google Doc as read on 2026-11-30;
+"protocol text" is `docs/verification-protocol.md`; code is in
+`stack/ilstack/`. The gateware was not looked at.
+
+- What is drawn.
+  - Paper: Sampling, first paragraph (a random position in the output stream,
+    and the block it falls in is challenged), and Measuring Unexplained
+    Information, first sentence (every egress slot is a block, empty ones
+    included). Slots have one size there, so every slot is drawn equally
+    often.
+  - Ours: protocol text, Challenge, step 2 (line 389) and step 5 (d) (line
+    392): a bucket and a byte over the bucket's capacity, the byte mapped to
+    a packet by the payload lengths. The code did the same.
+  - Status (2026-12-01): the code draws a slot now, in the working tree, not
+    committed: `Verifier.select` and `check` in `verifier.py`,
+    `ilstack export --slot`, and the API's challenge takes `{bucket, slot}`.
+    127 tests pass.
+  - Protocol text (2026-12-01): its Challenge section is redrafted for the
+    slot draw, reviewed by Peter and pushed to `dev` (commit "docs: the
+    challenge draws a slot, not a byte"); this branch is rebased onto it.
+    Steps 2 to 5 changed (a bucket and a slot; the neighbours for an empty
+    slot; the header's ID equal to the drawn one), and the capacity `C` is
+    out of the parameters. Peter's review took out the draft's step 6 on the
+    charges, so the protocol text does not state the charges; they are
+    recorded here only. Left as it was: "no ciphertext is ever sent to the
+    verifier", which the prototype does not keep (point 2).
+- Empty slots in the certificate.
+  - Paper: Network Certification, Buckets ("Skipped slots stay empty and are
+    filled with zeros") and Fields (an empty slot is a packet type);
+    Measuring Unexplained Information ("a challenge to it is answered with
+    the network certificate alone"). The paper does not say in so many words
+    that an empty slot has its own packet hash; that is the assistant's
+    reading of these three places, and it was wrong (see the decision below).
+  - Ours: protocol text, Traffic commitment generation (lines 298–314): one
+    record per packet that was sent, a length and a digest; the slot number
+    is only inside the hashed header. Code: `packet.py:264–269`,
+    `tests/interlock_standin.py`. So showing that a slot is empty needs headers of that
+    bucket's packets opened; the paper treats those fields as public
+    (Network Certification, Fields).
+  - Status (2026-12-01): built in the working tree without changing the
+    certificate: an empty slot is shown by its neighbours' headers
+    (`Verifier._empty`; `zkp_draft.md`, The opening). It rests on the
+    rule that slots in a bucket strictly increase (protocol text lines
+    138–139, `tests/interlock_standin.py`; not checked in the gateware).
+  - Decision (Peter, 2026-12-01): not a difference. The paper's "answered
+    with the network certificate alone" means that no recomputation is
+    needed, not that nothing is opened. The neighbours' opening within a
+    bucket is fine, and the certificate stays as it is.
+  - A bucket with no packet at all (Peter's question, 2026-12-01; the
+    assistant's check): no record is opened; the verifier computes the hash
+    of an empty record list itself (`bkt_digest` in `packet.py`,
+    `Verifier._check_packet`; `zkp_draft.md`, The opening). Checked in
+    the software interlock and the verifier, with a test. The gateware, by its
+    comments (`batch_buffer.sv:337`, `record_layer.sv:17–20`): an empty
+    bucket still gets its boundary beat, which closes the bucket hash with no
+    record in it, so the same hash of nothing. Read, not run.
+- Charges for the type and the reference.
+  - Paper: Measuring Unexplained Information, the formula and "Predicting
+    the reference" with its two options (full width, scheduling). The
+    verifier works these out itself from the public header fields.
+  - Ours: no such charge anywhere. The protocol text has no schedule packet
+    and no type for an empty slot (TYPE table, lines 96–102); its Challenge
+    step 5 (e) (line 392) only checks that the reference opens and points
+    backwards. Code: `Verifier.check` in `verifier.py`.
+  - This is outside the proof and nothing for VerInf (Peter, 2026-11-30): it
+    belongs to the verifier in ilstack. Only the payload was charged at the
+    time, by
+    the proof. These are the charges that cover the slot and reference
+    channels noted above.
+  - Peter (2026-12-01): these charges are part of the end-to-end solution and
+    have to be built; doing the bring-up of the proof first is fine. Which of
+    the paper's two ways is built is not decided.
+  - Peter (2026-12-01): scheduling needs no gateware change; one slot in each
+    input bucket is reserved for the schedule packet. Checked against the
+    software interlock (`packet.py:235–241`, `tests/interlock_standin.py`):
+    no new packet type is needed either. Not built (`stack_milestones.md`,
+    A schedule).
+  - Decision (2026-12-01): for now the verifier charges every egress slot
+    with one fixed, committed fill chance q and predicts no reference, so a
+    filled slot pays its reference field's full width (64 bits). This is
+    what a slot costs when no schedule names it. Peter: eventually this
+    default q must be very small, because a slot the schedule predicts empty
+    must be empty in the vast majority of cases. Built with the slot draw
+    (`Verifier.predict` and `charge`, `ilstack verify --fill-chance`); the
+    value of q used there (1/64) is a placeholder. The amounts, and what the
+    code does in the input direction and for a filled slot without a proof,
+    are in `zkp_draft.md` (What a slot is charged). With `--zkp-verify`
+    such a slot is charged the worst payload since 2026-12-04 (finding 50).
+  - Proposed, not decided: the schedule packets themselves (reserved slot,
+    the frontend's policy, compute sending into the promised slot) after the
+    FPGA tests, since they change the dispatcher that is under test.
+- Payload size, and where a message ends.
+  - Paper: Network Certification, the packet format table (no length field)
+    and Fields (a fixed payload size, smaller messages leave part of it
+    empty; a fixed size is "not strictly necessary"). So where a message
+    ends is inside the payload and is charged with it.
+  - Ours: `PLD_LEN` is a public header field set by the sender, anything up
+    to `S_max` (protocol text lines 90–91 and 134; `packet.py:44`), and
+    nothing charges it. This is the channel of a packet's end noted above
+    (point 10).
+
+Seen in the same sections of the paper, not about the draw:
+
+- Key commitment. Paper, Encrypted Communication, third paragraph: a chain
+  starts with an ingress packet of type key commitment, and later packets
+  use the latest one before them. Ours: a `KEY_COMMIT` field in every
+  request header (protocol text lines 124–127; Spec decisions 1, line 437,
+  says this matches the paper's packet format, which it no longer does).
+  - The paper describes its way as one option; it only requires that the key
+    is committed before it is used, which ours does.
+  - Ours gives one key to a request and its response, however many packets
+    they have (`crypto.py`), so one message is never under several keys. The
+    proof takes one key commitment, and so do both proofs of the workaround
+    in point 11.
+  - Peter (2026-12-01): every packet of a request carries the same
+    `KEY_COMMIT`. The interlock does not enforce this now; we assume it for
+    our testing. Checked by the assistant: there is no such rule in the
+    protocol text's validity rules (lines 132–142), in the software
+    interlock's check (now `SoftwareInterlock.check` in the tests' stand-in)
+    or in the gateware (`canon_proc.sv:152` only parses the field), and the
+    verifier then only checked that the request a response points at has a
+    commitment. Since the packet lists (1.6, built 2026-12-01) the verifier
+    checks it on the chain it opens (`chain_key_commit` in `verifier.py`).
+  - Several keys would come up in a multi-turn chain built by reference
+    (protocol text line 371). ilstack does not build one: a follow-up sends
+    its history again inside the prompt of a new root request, under a new
+    key (`Frontend.complete` names no reference). See point 11.
+  - Decision (Peter, 2026-12-01): ours stays for now. Things like this can
+    be adjusted when the paper's update has its final version, for example
+    when it is published.
+- Cipher. Paper, Encrypted Communication, first two paragraphs: the cipher
+  is the prover's choice; the option it describes rules out AES-GCM and
+  names AES-SIV, for the prover-recomputation option. Ours: AES-128 in GCM's
+  counter layout without the tag (`crypto.py:15–23`; protocol text, Spec
+  decisions 3, line 439).
+  - Decision (Peter, 2026-12-01): we use whatever the ZKP accepts now. That
+    is this cipher, the one VerInf's proof implements.
+- Hashes. Paper, Network Certification, Certificates: the packet hash
+  includes the certifier ID, and one bucket hash covers both directions.
+  Ours: the packet digest is over header and payload digest only, with the
+  device named in the certificate instead (protocol text lines 264–265),
+  and the bucket and certificate digests are per direction (lines 307–313;
+  `packet.py:258–273`).
+  - Decision (Peter, 2026-12-01): ours stays, to be adjusted when the paper
+    has its final version, as for the key commitment.
+- Bucket number. Paper, Network Certification, Positions: "the bucket number
+  increases by one each bucket and does not roll over", so that each packet
+  ID is used at most once and a reference to it is unambiguous. Ours: 32
+  bits, already marked in the protocol text (line 112).
+  - Decision (Peter, 2026-12-01): ours stays. Any counter of finite size
+    rolls over.
+  - The assistant's note: at 1 ms per bucket an ID comes back after about
+    49.7 days, which is longer than the challenge window of about 30 days
+    (protocol text line 44). What happens to references and certificates
+    across the roll-over itself is not looked at.
+
+Left for the verify command (point 4): U and the ciphertext it hashes have to
+come out of the proof the verifier has checked, never from the prover's
+output. With the model binding left out (5.1) it cannot check the model hash,
+and says so.
+
+### 2. The challenged packets' ciphertext goes to the verifier
+
+The proof ties tokens to the ciphertext, and the verifier hashes the
+ciphertext itself to compare with `H1_in` and `H1_out`. So the prover has to
+hand over the ciphertext of the challenged packets. `docs/verification-protocol.md`
+says the opposite: the opening carries only the packet's header and
+`pld_digest`, and under the ZKP option no ciphertext is sent to the verifier.
+The route that fits the protocol, the payload hash inside the proof, does not
+exist in VerInf.
+
+Decision (2026-11-27): for the prototype, the reply to a challenge carries the
+challenged packet's reference chain back to the root (`docs/verification-protocol.md`
+§ "References and multi-part exchanges") as two lists, the response packets up
+to the challenged one and the request packets, each packet with its opening
+and its ciphertext, next to the proof or proofs (point 11). The verifier
+follows the references and does the hashing itself (`zkp_draft.md`, The
+packet lists). This is a deviation from `docs/verification-protocol.md`, listed in
+`zkp_draft.md` (Differences from the protocol text and the paper). The
+hash inside the proof goes to the ZKP people (point 15).
+
+### 3. Key commitment format
+
+ilstack commits to the key with SHA-256; the proof (PR 17) checks a Poseidon
+hash. A real exchange cannot be proven against its own `KEY_COMMIT` until one
+side moves. SHA-256 is what `docs/verification-protocol.md` says and what VerInf's
+own test vectors on main use (`token_binding_v0`, which ilstack's tests
+check). Poseidon appears only in PR 17, which chose it for speed: its code
+says the SHA-256 key hash took about 9 s to prove, 92% of the time of the key
+and ciphertext checks. The whole proof in our run took 317 s. In the suitcase
+demo the sender commits with the same Poseidon code, so there the two sides
+agree. PR 17 calls its Poseidon parameters demo-grade: its own choice, not a
+published set with outside test vectors, to be swapped for a standard set in a
+deployment. The commitment is 32 bytes either way.
+
+Decision (2026-11-27): ilstack keeps SHA-256. In the scratch clone the key
+check goes back to the SHA-256 proof, which PR 17 still carries
+(`sha256_h2_gadget`, with PR 17's fix that lets it run with hiding on). The
+Poseidon code stays in place, unused. PR 17 has no SHA-256 version of the
+combined key-and-ciphertext check to go back to, so the swap is the one call
+plus the wiring that makes the hashed bytes the bytes the cipher uses. It goes
+to the ZKP people with the patch (point 5).
+
+Status (2026-11-27): the swap is in the clone, in `bind()`. The driver
+computes no commitment of its own; it takes it from the key module (5.1). It
+is not proven yet: every
+proof needs a GPU, so no run has gone through the verifier. PR 17's own
+callers that still hand in a Poseidon commitment now stop at `bind()`'s check:
+its test `prover/tests/test_crypto_binding.py`, `analysis/subsample_challenge.py`
+and the driver's suitcase-demo path. They are left as they are.
+
+Status (2026-11-30, job 7845): the swap's own check passed on a GPU at test
+size. Three honest cases were accepted, among them two of main's
+`token_binding_v0` vectors with their recorded commitment, and six cheats were
+rejected. Proving the key check took 2.2 s with SHA-256 against 0.3 s with
+Poseidon. In the full-model run of the same job the proof was rejected, for a
+reason outside the swap: a table width (5.2).
+
+Status (2026-12-01, job 7907): with the width set back, the full-model proof
+with the SHA-256 key commitment is accepted by the verifier.
+
+### 4. Proof of a real ilstack exchange
+
+The run used synthetic material. A run on a real exchange needs points 1.1,
+1.4 and 3, and one GPU job (`h100-sxm-8-0`, 1 GPU, about 15 min).
+
+Decision (2026-11-27): agreed, as the closing step of the integration. The
+exchange has to be served by real Llama-2-7b on the compute node, which is a
+GPU job of its own: the mock engine's tokens are not the model's, so their U
+would mean nothing. The GPU go is asked when we get there.
+
+Status (2026-11-30): the ilstack side (1.1, 1.4) is being built in a separate
+session. The two commands around VerInf that it calls were to be written on
+this side, outside VerInf, to the form that session fixed (1.6); written
+since, in `stack/deploy/verinf/` (5.1), with one request's key in the entry
+in place of the master secret (decided 2026-12-02, 5.1). The driver prints U
+per token; the difference of two proofs (point 11) needs the total and the
+number of positions, which it prints as well.
+
+Status (2026-12-02): bring-up on the cluster's board with the original image,
+on one port only. The frontend's port works; the compute side's port has had
+no link since 2026-11-20 and waits for the admin, so nothing reaches compute
+and no response passes the interlock yet. On the frontend's port the board
+takes the stack's request packets and the verifier's check passes
+(certificates, tags, request-side challenges). The first runs had a few
+certificates that did not match the log: an unlocked clock ran late, and a
+late bucket's last packets were lost without a sign in the sync. Decision
+(Peter, 2026-12-02), "I think the one-packet sync process if fine": while the
+clock is not locked the pacer sends one packet per bucket
+(`packet_scheduling.md`, The locked range). Built in the working tree, not
+committed; in the next run every certificate matched (128 of 128). If the
+cost after idle gaps ever matters, a probe can keep the lock without new
+gateware (`stack/docs/stack_milestones.md`, Not built yet).
+
+Still missing then for the proof itself, on our side (written since, and run
+on 2026-12-05, below): the two commands of 1.6
+around VerInf's driver, for the entry form of point 11. They need the GPU run
+to test. Nothing in VerInf has to change for them as far as is known.
+Checked in the driver (2026-12-02): proving and verifying can run apart (the
+driver keeps the proof with `--proof-out` and then runs the Rust
+`verify_proof` on it). But the driver reads U from the prover's printout, and
+`verify_proof` prints only ACCEPT or REJECT, so the verify command has to read
+U from the accepted proof's public part.
+Found (2026-12-02, read-only, on the kept proof of an earlier run): the proof
+carries U's raw sum, the bound's scale and the scored positions, so U and the
+token count can be read from it. But they count as checked only when
+`verify_proof` is given a weight root and a statement digest the verifier
+trusts. Today both are taken from the proof itself (points 8, 9), so a prover
+could change the sum, the positions or the tables together with the digest and
+still be accepted: the U read from the proof is the prover's word. A trusted
+digest can today only be written by someone who runs the full model on the
+exchange, and so already knows U. For the ZKP people: a statement built from
+public inputs only, with the sum as a checked output; `verify_proof` printing
+the checked sum on accept; an enrolled weight root for this proof's shape.
+Decision (Peter, 2026-12-02): until then the verify command checks what it
+can read from the proof against the challenge. The request and response tokens
+are plaintext in the proof today, next to the two ciphertexts and the key
+commitment: the ciphertexts must match the certified digests, the key
+commitment the certified one, and the scored positions must be exactly the
+response's ("the verifier can check if these match the challenge").
+
+Status (2026-12-05): done once, on the cluster's board with the original
+image. One request to `/v1/completions` went through the board (frontend on
+`fpga-net-1`, job 9284; compute on `fpga-net-2`, job 9283; the engine with
+Llama-2-7b on `h100-sxm-8-0`, job 9282, one GPU for 5 min). `ilstack verify
+--position` challenged the response's packet (bucket 1409702, slot 0,
+answering the request at bucket 1407502, slot 0); the frontend's prover
+command made the proof in a GPU job (9285, one GPU, 15:56 by Slurm), and the verify
+command accepted it: `VERIFIED; proof ACCEPTED`, exit 0, with 85 certificates
+between the two anchors and every link holding. Figures in
+`stack/docs/stack_measurements.md` (Proofs); the files are under
+`~/ilstack-e2e/tp1205/run/` on the cluster. Read there by me: the `verify`
+outputs, the proof job's log, the jobs' times, the frontend's line for the
+exchange. From the test agent's report only: the request itself and that
+`verify` ran on the login node.
+
+Done a second time the same day, after a restart of the board and with the
+engine greedy (frontend job 9382, compute 9381, engine 9383, proof 9384):
+the response's packet at bucket 1959525, slot 0, answering the request at
+bucket 1957315, slot 0, `VERIFIED; proof ACCEPTED`, exit 0, with 1779
+certificates between the anchors and every link holding. The files are under
+`~/ilstack-e2e/tp1205b/run/` on the cluster; the `verify` output, the proof
+job's log, the jobs' times and both nodes' logs read there by me. The engine
+job held its GPU for 29 min instead of about 5: the Mac that steered the run
+slept with its lid closed, and the job's limit was 30 min. The proof's
+result is under finding 52.
+
+The run's first `verify` was given a new anchor log and failed the start
+check, as specified: a rehearsal with the mock engine had sent packets on the
+same stream before it (one board session), so the chain to that anchor was
+not an empty stream's, and the 1,322 s from bucket zero were charged at the
+link's full rate. The run went on with the rehearsal's anchor log. For the
+runs: one anchor log per board session.
+
+Done with the verifier's two commands (finding 54) on a new board session
+with a new anchor log, the whole run by `stack/deploy/exchange.sh`
+(2026-12-05; frontend job 9426, compute 9425, engine 9427, proof 9428).
+`ilstack anchor` before the request passed the start check: 409 certificates
+from bucket zero, 3 held and found empty, 406 computed as empty. `ilstack
+anchor` after the answer found 146 certificates between the two anchors,
+every link holding. `ilstack verify` took the period between them and
+challenged the response's packet at bucket 551868, slot 0, answering the
+request at bucket 549667, slot 0: `VERIFIED; proof ACCEPTED`, exit 0, charge
+88.1239 bits (type 6, reference 64, payload 18.1239). Figures in
+`stack/docs/stack_measurements.md` (Proofs); the files are under
+`~/ilstack-e2e/tp1205d/` on the cluster. Read by me in copies: the script's
+log and progress file, both nodes' and the engine's output, the proof job's
+log, the anchor log's times. From the test agent's report only: the jobs'
+times by `sacct`, and that nothing was left in the queue.
+
+What U came to is finding 52 (4.1).
+
+#### 4.1 Findings from the bring-up
+
+Things found in the stack during the bring-up, by the test and coding agents
+and by reading. One line of state each; a decision is entered when Peter has
+made it. List of 2026-12-03, continued on 2026-12-04.
+
+| # | Finding | What it costs | State |
+|---|---|---|---|
+| 1 | Frontend and compute count pair keys from zero at every start, so a second start on the same `master.key` derives the same keys and IVs again. | Keystream used twice. | Decided 2026-12-03 (5.1): a master secret serves one session, and the log holds each pair's key material. Built. |
+| 2 | `ilstack verify` took the interlock's settings (slots, certificate interval, bucket length, device) from the frontend. | A frontend reporting fewer slots keeps the higher ones out of every draw; a device ID taken from the prover checks nothing. | Decision (Peter, 2026-12-03): "yes, verifier has it's own trusted values from the device configuration". Built: `verify` has its own `--num-slot`, `--bkt-num`, `--bucket-ms`, `--device`, compares them with the frontend's report and stops on a difference before the first anchor. |
+| 3 | A clock without a lock sends from a bound that is late by the sync's trip back, so its packet lands a round trip late; the old correction after a loss moved by a tenth of a bucket and wrapped within one bucket. | On a path whose round trip is longer than the rest of the bucket, a sender never locks. | Decision (Peter, 2026-12-03): "At start, the delay must be calibrated with try and error e.g using a 0.5ms sweep upto a fixed max delay". Built (`SWEEP_STEP`, `--max-delay-ms`); the design is in `stack/docs/packet_scheduling.md` (the start-up sweep). Run on the board 2026-12-03 (port 0): at the default `--target` each of six starts locked on its first try, with a path delay of 0.15 to 0.24 ms found, so the sweep never stepped; a step, the wrap at the maximum and its warning were seen with a forced `--target` (and 18). |
+| 4 | The dispatcher works out how many packets fit a bucket from the constant `FILL`, whatever `--fill` is set to. | `--fill` above the constant: fewer packets per bucket than fit. Below it: the dispatcher builds more than the pacer sends, and the tail of every full bucket is dropped and sent again. | No recipe of ours was affected: wherever `--fill` was set, the count was fixed with `--slots`. Decision (Peter, 2026-12-03): the flag goes; how far a normal bucket reaches is the slot count's business. What stays is one constant, the line a late bucket is cut at: the bucket's end less a guard ("okay, that makes sense but I'd rather call it guard/buffer than fill"). `GUARD`, at the value the full-link runs used. Built; described in `stack/docs/packet_scheduling.md` (`--target` and the guard). |
+| 5 | When the pacer process dies, the frontend's requests in flight each wait out their timeout and retries before the node exits. The pacer's buffered trace (`ILSTACK_TRACE` into a file) is not written out when its node stops it. | A slow failure; the trace of the moment that matters is missing. | Peter, 2026-12-03: "5 seems like a SW development question, I'll leave it up to you". Mine, then: the waiting requests fail at once when the pacer is gone, and on a stop the pacer is left to exit by itself (it does when its pipe closes) and is killed only if it has not; the pacer closes its trace on the way out. Built; described in the code (`cli._Stop`, `frontend.PacerGone`). The section on it left `stack/docs/packet_scheduling.md` on 2026-12-05 (61). Checked on the board 2026-12-03: after a KILL of the pacer the three waiting requests got 504 within 14 ms and the node stopped; after TERM and `scancel` the trace held every packet the log had as sent (and 21). |
+| 6 | `verify` takes the lowest bucket it draws from out of the frontend's list of certificates (`floor`). | A frontend that lists only its recent certificates keeps older buckets out of every challenge, at no charge. | Decided (Peter, 2026-12-03), the design is in `stack/docs/verifier_draft.md` (Anchors: where a stream starts and ends). The range is set by the verifier's own anchors, kept between runs, not by the frontend's list. Before the first anchor: "the prover still needs to reveal certificates before the first anchor but they have to be empty, otherwise the verifier can't know when those happened in real time". Time the certificates do not cover: "we consider any such downtime as covert traffic at max bandwidth and it is the prover's responsibility to minimise this"; "whenever the link is not used, the prover should physically cut the connection, then any missing session/certificate only costs the time the connection was in place" ("we need camareas or something"). The prover asking for an anchor: "I think we don't need to deal with this for the demo" (Peter, 2026-12-03); listed under Not built yet in `stack/docs/stack_milestones.md`. Built in `verify` (2026-12-03): the anchor log, the start check, the stream check and the charges. What the build leaves open: 22 to 26. First runs against the board 2026-12-03 (port 0, request direction, six runs): the start check passed, with the 559 certificates before the first anchor computed from bucket zero in under a second; draws of 16, 32 and 64 positions verified in full, all empty slots, and five filled slots verified in a draw of 512. Two runs ended with status 1, each for a cause of its own (28, 30). What the runs showed in the output: 33. |
+| 7 | An anchor does not compare the certificate's interval length with the verifier's `--bkt-num`. | The value in the certificate is the interlock's (it is under the tag), so a difference only means that the verifier was set up wrongly; it goes unnoticed. | Decided with 6 (Peter, 2026-12-03): an anchor rejects a certificate whose interval length differs from `--bkt-num`. Built. |
+| 8 | The on-disk log skips a record cut short at the end of `packets.bin`, `certificates.bin` and `dropped.bin` when it reads them, and then appends after it. | The first record appended after such a tail is misread when the directory is opened again. `keys.bin` had the same fault, fixed 2026-12-03. | Mine (a software choice, as 5). When a log directory is opened, a tail cut short is ignored with a warning and cut off, in all four files. Built. |
+| 9 | `fe.sbatch` and `co.sbatch` start on whatever `master.key` is in the keys directory. | From the second frontend job on, the frontend refuses to start until `ilstack keygen --new-master` has run, and compute has to be started again on the new key. Done by hand today. | Mine (as 5). Built 2026-12-04 with 11: `deploy/start.sh` makes a new `master.key` before it submits the pair. First run on the cluster 2026-12-04, with 11. |
+| 10 | A frontend that fails after it has marked the master secret (a port in use, say) has used the secret up. One that dies while marking it leaves a file that blocks that secret. | Each case costs a `keygen --new-master` and a new start of both nodes. | Mine (as 5): no code change, the refusal already names the remedy. On CephFS the marking works (2026-12-05, the key directory and `start.sh`'s output read by me): each of three starts of the pair left `master.used`, `keygen --new-master` cleared it before the next, and no gate file stayed behind. The refusal of a used secret has not come up there. |
+| 11 | The job scripts and `deploy/tap.sh` still describe the layout before the board: compute on the GPU node, the frontend on a GPU VM, the frontend's `--interlock` default at the removed software interlock's port. | The cluster recipe does not reach the board; runs are started by hand. | Mine (as 5). Built 2026-12-04 by the deploy agent, read by me: `deploy/tap.sh` names the two nodes, the tap and the image's settings; `fe.sbatch` and `co.sbatch` take them from there and check their side; `start.sh` and `stop.sh` run the pair; compute at the board uses the mock engine or the engine job on the GPU node; `stack/README.md`, Run on the VCF cluster. Checked on a Mac only (syntax, every flag against the command line, dry runs with stand-in commands); nothing submitted. Known since 2026-12-04 (the board run's agent): Slurm takes `--exclude` together with `-w`; `rtprio-grant` is not installed on the two nodes, so the jobs run without real-time priority and say so (42). First run on the cluster 2026-12-04 (run B, the board run's agent; the jobs' output read by me): the pair started and stopped through the scripts from a fresh copy of the stack, each job passed its side check and noted the failed grant, and a second start was refused. What the run found in `start.sh` is 48. Answered by the run of 2026-12-05 (section 4): compute on `fpga-net-2` reached the engine on the GPU node, the frontend's job loaded the model's tokenizer, and its prover command submitted the proof job from `fpga-net-1`. Still to check: whether `fpga-net-1` reaches the ingress box (the tunnel is off unless `INGRESS` is set). |
+| 12 | The help text of `--delta-unit` names one board's unit (three places in `cli.py`); the cluster's board has another. | A wrong value copied from the help text moves every lock sample. | Mine (as 5). The help text names no board; the units per board are in `stack/README.md`. Built. The default stays the unit of the timing stub and the test stand-in, and the job scripts toward the board pass the image's unit from `deploy/tap.sh` (11, 2026-12-04). |
+| 13 | Port 1 of the cluster's board (compute's side) has had no link since 2026-11-20. Checked 2026-12-03 during a restart: both ends see no copper link and the FPGA's lane is healthy, so it is the SFP module, the cable or the node's NIC port. | Nothing reaches compute; no response passes the interlock. | Nothing more can be done remotely with our rights and the original image. Peter, 2026-12-03: "admins work SF time, so let's wake the agent up to try reset the PHY": a diagnostic image that reads the SFP2 module and resets its PHY over I2C, for this diagnosis only; the original image goes back on afterwards. Run 2026-12-03, 10:26 UTC: cage SFP2 reads as empty. Its module-present pin says no module and nothing answers on its I2C bus, while SFP1 reads as a 1000BASE-T copper module with its link up. There was no PHY to reset and nothing was written. The original image is back (booted 10:40:12 UTC), port 0 checked. For the admin: look at cage SFP2 and fit or reseat a copper module like SFP1's (`OEM SFP-GE-T`). Caveat: the newly wired SFP2 pins got no positive confirmation, since nothing answered. Peter sent the request to the admin on 2026-12-03. Peter, 2026-12-04: "admins checked the FPGA". Checked the same day: `fpga-net-1`'s link is up, and after the two-step restart (the original image started 08:53:07 UTC) both ports read link up on the UART and both nodes get syncs. The admins swapped the two cables on the way: 40. Closed. |
+| 14 | A prover log written before 2026-12-03 (`keys.bin` with records of the earlier form) can no longer be opened or exported. | The logs of earlier test runs on the cluster. | Mine (as 5): left as it is. Those logs are from test runs and nothing reads them again. |
+| 15 | The start-up sweep reads any loss before the first lock as a timing miss, a loss on the wire included. | One such loss on a path that needed no sweep sends the clock through a whole pass: about twenty lost tries at a 1 ms bucket with the default maximum, and a warning. Two node tests had to lock their clocks before dropping a packet. | Peter, 2026-12-03: left as it is, "we can do sever full sweeps as well". Offered and not taken: a step only after two misses in a row. Described in `stack/docs/packet_scheduling.md` (The start-up sweep, Limit). |
+| 16 | During a sweep each step moves the clock half a bucket earlier, so the bucket then being sent is already late, and the pacer logs a late start for most buckets of the sweep. | Noise in the log and the statistics at start-up. | Mine (as 5). The pacer measures a late start from the bucket's instant or, if later, from the last sync that moved the clock earlier (a sweep step, gaining the lock, a lapse). A stall that overlaps such a move is counted only from the move. Built. The clock's own `lost` figure, which counted nothing in the pacer process, is removed. |
+| 17 | The prototype's MAC key is a constant in the image (`fabric_bridge.sv`), so a restarted board begins a new certificate stream from bucket zero under the same key (`cert_build.sv` has a TODO for it). | Traffic served before a restart that comes before the verifier's first anchor is never seen. | Peter, 2026-12-03: a gap of the prototype, nothing changes for the bring-up. Two remedies, both in the device: "the device is useless after a reset (e.g. key is stored in FFs)", or "a non-volatile session counter", with which "the certificates (even emtpy ones) will differ for each session and the verifier will know at a later anchoring handshake that more sessions were used than reported". Which one is open. Described in `stack/docs/verifier_draft.md` (Anchors: where a stream starts and ends). |
+| 18 | The start-up sweep also steps on packets that were never sent. A burst's packets are entered in the clock before the burst is cut to what still lands in its bucket (`pacer.py`, `fitting`); the cut ones stay in the clock's list, and the sync counts them as missed tries. | An unlocked clock steps, and at the maximum warns, without a miss on the wire. Seen on the board with a forced `--target` only (2026-12-03); not at the default. | Found by the board run's agent; the code reads that way (checked). Mine (as 5). Built 2026-12-03: a burst's packets are entered in the clock after the send, and only those that left. Checked on the board 2026-12-03 with the two forced settings of the morning: nothing left the pacer, and the clock did not step or warn. |
+| 19 | Under a heavy load (buckets of 16 to 24 packets) certificates did not match the log: 4 of 37 and 1 of 37 in two runs of the code of 2026-12-03, none of 37 with the copy of 2026-12-02 under the same load. Few of the lost packets were suspects, so the audit could not settle them. | A challenge into such an interval fails. | Run side by side on the board, 2026-12-03 (`stack/docs/stack_measurements.md`). `GUARD` 0.05, the present value: certificates that did not match in 3 of 4 runs. `GUARD` 0.15, which is what the constant `FILL` amounted to before 2026-12-03: none in 3 runs, and not one suspect. The cause is likely the guard, not shown: the larger guard also lowers the packet count the dispatcher works out, and the runs do not separate the two. Decision (Peter, 2026-12-03): "okay, if 0.15 helps we can use that". `GUARD` goes to 0.15. Built. What it costs: fewer packets per bucket, and a full link (64 full packets in a 1 ms bucket) no longer fits at the default `--target`. Run again 2026-12-03 with the fixes of 18, 20 and 21, three fresh frontends under the heavy load: every certificate matched (36, 37 and 37 with packets), no suspect. A frontend kept for some minutes had one that did not (30). |
+| 20 | The certificate audit lists every way of settling a certificate's suspects before it compares their number with `MAX_CHOICES` (`verifier.py`, `resolve`). | With many suspects in one interval the frontend runs out of memory: a job with `--slots 20` under the heavy load was killed after 18 s. The code before 2026-12-03 has it too. | Checked in the code. Mine (as 5). Built 2026-12-03: the number of ways is worked out first, and above `MAX_CHOICES` none is built. Such an interval stays unsettled, as before. Checked on the board 2026-12-03: `--slots 20` under the heavy load ran through, with 116 MB at its peak. How such an interval is reported: 31. |
+| 21 | A frontend stopped by TERM or `scancel` does not reach its own shutdown (the dispatcher's stop, the log's close): the job ends with the signal's status right after the HTTP server has finished. A pacer whose main process dies with unread data on their socket ends in a traceback (connection reset) instead of noting that the main process is gone. | No data was lost in the runs: log, trace and certificates agreed. The shutdown path has not run on the cluster, and a stopped job shows as failed. | Mine (as 5). Built 2026-12-03. The cause of the first was as suspected for the frontend (the HTTP server puts back the handler it found and raises the signal again); compute had no handling of TERM at all, and a signal to the whole job also ended the pacer before its trace was written. The handling as built is in the docstrings of `cli._Stop` and `pacer._signals` (the section on it left `stack/docs/packet_scheduling.md` on 2026-12-05, 61); a reset of the pacer's socket counts as the other side gone. Tested locally with real processes. Checked on the cluster 2026-12-03 with `scancel` and with a plain TERM, each in mid-load: the node stopped within about two seconds with status 0 and no traceback, the pacer's trace held every packet the log has as sent (260 of 260), and the log opened without a cut tail. Slurm shows a job stopped with `scancel` as CANCELLED, its batch step as COMPLETED. `scancel` does not signal the pacer there (27). Left: the `engine` and `timing-send` commands still end on TERM without a shutdown of their own. |
+| 22 | `verify`'s counter check (`Verifier.counter`) lets the bucket counter differ from the verifier's clock by a tenth of the time between two anchors, plus one certificate interval. | On the prototype board (17) a restarted device can be led through its old stream again up to the first anchor: empty buckets, and the same nonce at the same bucket. Its certificates are then the old ones tag for tag, and neither CHAIN nor the nonce shows the restart. Only the counter does: it is behind by the age the stream had at the restart. Within the tolerance, traffic of the old stream since its first anchor is replaced unseen and without a charge: with an hour between two anchors, up to six minutes of it. | Found reading the built code. Decided by Peter, 2026-12-03: the counter gives the number of certificates between two anchors, so the verifier allows only for the drift between the interlock's clock and its own. Beside the drift stays how exactly the verifier knows its own elapsed time: each anchor lies between sending the nonce and receiving its certificate. The drift constant starts at 100 ppm. Measured the same day from the kept traces: the board runs about 2 ppm fast against the cluster's clocks, and all 35 kept anchor pairs pass the rule (`stack/docs/stack_measurements.md`). Built 2026-12-03 (`DRIFT`, `Verifier.elapsed`). Found while checking the build against the RTL: the interlock samples the nonce when an interval's digests are complete, a little after the interval's end, so an anchor's interval can end shortly before its nonce was sent; the rule has a named term for it (`NONCE_LAG`, mine as 5; built the same day, and the test stand-in samples the nonce as the RTL does). Checked on the board the same day (figures in `stack/docs/stack_measurements.md`, Timing): twelve runs, one across a frontend restart, all stayed in the stream; anchor times moved by 5 s either way gave a new stream, with the line saying by how much. No lag was seen, with a full last bucket not reached. Decided by Peter, 2026-12-05, asked whether an anchor's reply time is charged or stays an allowance: "yeah, so the anchors won't be perfect, right? we need to allow some roundtrip + processing latency to return." Not charged; the allowance is the measured reply time. Left open at Peter's request the same day: "maybe we should record an open question on this, like how much the prover can win on the anchor delay and if we should add a "end of session" marker that gates the traffic in a way that is visible in the certificate". The drift constant, asked the same day whether to lower it now that the board measures about 2 ppm: "don't worry about the value of drift for now, it needs handling similar to the anchor delay". It stays at 100 ppm and is part of the same open question. In `stack/docs/verifier_draft.md` (Between anchors; A device that starts again; Open: what an anchor's delay is worth). |
+| 23 | `verify` compares the challenged packet's certificate with the stream's. The certificate of the packet it references, and those of the packets that come with a proof, are checked for tag and device only. | On the prototype board (17) a request can be certified after its response: the device is started again and takes, at the referenced position of the new stream, a request written with the response in hand. The response then shows a low U. | Noticed by the build's agent; the code reads that way (checked). Decided by Peter, 2026-12-03: references must also be opened against certificates; the proof is not, as the verifier does not have to trust a proof, only to verify it. So every packet the verifier opens counts only under the stream's own certificate for its bucket: the challenged packet, the packet it references, and the packets of the two lists that come with a proof. Those lists are the challenged packet's references followed back to the root, which is why they fall under the rule (this reading is mine). A reference with no certificate of the stream fails the challenge. Peter the same day: in a deployment the proof does not come through the certifier either; a separate prove node builds it from the frontend's log (`stack/docs/zkp_draft.md`, Where the proof is made). Built the same day: one comparison, made for every opened packet in `Verifier.check` and `check_chain`; for a reference below the range the verifier finds the stream's certificate between the two anchors around it. In `stack/docs/verifier_draft.md` (Anchors: where a stream starts and ends). |
+| 24 | The prover's log does not tell streams apart: the frontend opens a bucket under the first certificate it holds for it (`verifier.py`, `_certificate_for`). | After a restart of the device on the same log directory, challenges into the new stream are answered under the old stream's certificate and fail. | Mine (as 5): for the bring-up the frontend starts again on an empty log directory after a device restart. Listed under Not built yet in `stack/docs/stack_milestones.md`. |
+| 25 | The start check computes a certificate the prover does not hold with the nonce of the one before it. | When the device took a nonce of the verifier's inside such a stretch (a run that sent its nonce and got no anchor, and a frontend that lost certificates from before its first anchor), the check fails and the time before the anchor is charged. | A limit of the build, left (mine, as 5): both have to coincide, and the charge falls on the prover that lost the certificates. In `stack/docs/verifier_draft.md` (Anchors, the start check's table). |
+| 26 | Each `verify` run prints the charges it finds; nothing adds them up from run to run, and runs that fail one after the other each count from the same last anchor. | The total a prover owes is not kept anywhere. | Left: it belongs to where verification runs and who keeps its results, which is open. In `stack/docs/verifier_draft.md` (A stream that ends). |
+| 27 | Slurm's `scancel` signals only the job's first process on this cluster, also with `--full`: a probe's child process got nothing. `stack/docs/packet_scheduling.md` and two docstrings said it signals every process. | Nothing in a stop that works: the pacer leaves when the main process closes their socket. A main process that hung in its shutdown would leave the pacer running until Slurm kills the job (its `KillWait`, 120 s there). | Measured by the board run's agent, 2026-12-03. Mine (as 5): the timing draft's section on stopping a node and the docstrings corrected, 2026-12-03. The section left the draft on 2026-12-05 (61). |
+| 28 | A nonce the pacer drops is not sent again. On the board the pacer dropped one nonce's bucket as a late start (one of six `verify` runs). | That run gets no anchor (HTTP 504) and charges the time since the last anchor at the link's full rate. A later run covers the same time, and nothing takes the charge back (26). | Mine (as 5): the frontend sends a dropped nonce again for as long as the request waits, and the 504 says when the nonce never left. Built 2026-12-03. On the board the same day 31 nonces each left at the first try, so the second try has run in the tests only. Left as it is: the pacer cuts a late nonce like any packet, although the interlock would take a nonce in any bucket (the coding agent's reading of the RTL); sending it again covers the case. |
+| 29 | A nonce packet counts as a try of the start-up sweep. It goes out in a bucket of its own, the sync for that bucket names no first slot, and a clock without a lock reads that as a miss. | Every nonce to an idle frontend moves the delay it assumes by `SWEEP_STEP`; the next load starts with full sweeps and drops packets until the clock locks. | Seen on the board 2026-12-03; the code reads that way (checked), and so does the interlock's RTL (first slot is set for traffic packets only; the coding agent's reading). One such nonce cost the next request 115 buckets of packets. Mine (as 5). Built 2026-12-03: the pacer enters only traffic packets in the clock. Checked on the board the same day: 31 nonces to one frontend, 30 of them while it was idle, and the clock did not step or change the delay it assumes; the load that followed locked at its first try. |
+| 30 | One certificate did not match the log at `GUARD` 0.15, with no suspect: interval 973000 of a frontend that had run for some minutes, with five nonces sent to it (one of its 140 certificates). `verify` met it too: the 46 challenges into it, all for empty slots, failed on the certificate's digest. | A challenge into such an interval fails. | Worked out from the kept files, 2026-12-03: the certificate equals the log less one packet, the last one sent in bucket 973076, and no other of some 850,000 candidate sets matches. That bucket began to leave 0.47 ms late; the cut at `GUARD` let twelve of its thirteen packets go, the twelfth due at 0.851 of the bucket. A packet due at 0.857 in another bucket of the same interval was taken. Not the sweeps of 29: the clock was locked. No rule marks such a packet: the suspect rule sees a stall inside the send, and a sync names only the first slot taken. Inferred, not shown: the packet reached the board at least 0.15 ms later than predicted, after its bucket's end. The sync's DELTA was not kept, so the path delay of that bucket is unknown. The pacer's trace has held every sync and the clock's changes since (built 2026-12-03). Measured with it the same day on two heavy loads, landing against prediction (`stack/docs/stack_measurements.md`, Timing): a bucket that left on time landed on its prediction, and a late bucket's delay reaches the whole of `GUARD` about once in a thousand, which fits the loss seen. Neither load lost a packet. Sixteen more cases of the same kind under a heavier load: 36. Two parts. The audit trying the last packets of late-started buckets as lost: mine (as 5), prover-internal. Built 2026-12-04, inside the suspects workaround: a sent packet due within `LATE_MARGIN` of the line the pacer cuts at is a suspect, and the audit tries lost tails from the least loss up instead of refusing a long list (`stack/docs/packet_scheduling.md`, How a loss is noticed and reissued). On the kept trace of 36's load it marks 17 of the 18 lost tails (the coding agent's figures, in `stack/docs/stack_measurements.md`; not rechecked by me). On the board in run B, 2026-12-04: 45 and 49. What a challenged slot the prover cannot open costs: decided (Peter, 2026-12-04), it is charged the most a slot can carry and the run goes on ("for an unopened packet, we should apply that [the minimum probability] for all the tokens"; "every unit of a full packet at the floor probability / this is the important part"; "the probabilities could include non-token messages as well. The prover could claim whatever it wants on whether something is a token or not"; "the verifier just assumes that there's some valid opening that would result in at most X bits and even if the prover can't reveal there's no worse opening"). The rule and its reasons: `stack/docs/zkp_draft.md`, A slot the prover does not open. Mine in it, as my reading of "no worse opening": the header's free fields at full width, the larger type charge, a wrong opening still failing, an unopened inbound slot reported without a charge. The paper has the same bound for a slot (Measuring Unexplained Information, Worst case) and does not say what an output the prover cannot open costs. Built 2026-12-04 (`Verifier.unopened`, `Verifier.worst_case` since 50; the frontend's answer in both flows; `verify` charges it, goes on, and leaves the exit status alone); read by me, the suite passes; not yet run on the board. Software choices in it, mine (as 5): the form of the answer, a filled slot whose referenced packet does not open answered the same way, the frontend's count of its answers. The proposal of 2026-12-03 it replaces: the audit tries the last packets of late-started buckets as lost, and an interval it still cannot match is no longer offered, so that it is charged like a missing certificate. What the first part would cost, measured locally on a prototype outside the repo, 2026-12-03: trying the last one to six packets of each of 200 late-started buckets takes about 10 ms for an interval, and holds the loop about 0.5 ms at a time when done in slices; the tails of two buckets at once take seconds and those of three are out of reach, so such an interval falls to the second part. The pacer does not tell the main process which buckets started late (only a capped list once a second, for the log), so a new message between the two is part of it. The accepted-slot map in the sync would end the need for either (`stack/docs/stack_milestones.md`, Not built yet). |
+| 31 | The certificate audit reports an interval whose suspects allow more ways than `MAX_CHOICES` with the same warning as one that was tried and did not match. | A reader of the log cannot tell the two apart. | Mine (as 5). Built 2026-12-03: a wording of its own ("not settled: too many suspects to try") and a count of its own. |
+| 32 | `--target` at or beyond the line a bucket is cut at (`GUARD`) is accepted. Every bucket is then dropped as late. | A frontend that starts without complaint and answers nothing; the pacer's drop events are the only sign. | Mine (as 5). Built 2026-12-03: refused at start-up, for every command that takes `--target`. Checked on the cluster. |
+| 33 | `verify`'s output leaves out what an operator needs: the range it draws from; the buckets that `--window` keeps out of every draw when two runs are further apart than the window (68,000 buckets in the board runs, unmentioned); one line per cause when many challenges fail in one interval; that a run in the request direction has no slot charges. A charge for a missing anchor is printed in exponent form, and the start check's line says "every one empty" of certificates it computed itself. | A run is misread. | Mine (as 5). Built 2026-12-03 and read on the board in 31 runs; the summary of failed challenges and the new start-check line did not come up there. Reworded after them: where the first certificate missing from the chain starts, and that an inbound run's time without a certificate is charged although its slots are not. What the runs showed next: 34. |
+| 34 | `verify` charges time without a certificate only inside the range it draws from. Seen on the board with a frontend that held no certificate from before its start: the buckets between the two anchors that `--window` left out were never charged (some 3,285 s), and those inside the range were charged again by each of the next 24 runs. | Against the rule that uncovered time is charged at the link's full rate (`stack/docs/verifier_draft.md`, A stream that ends): a prover that holds no certificates for a stretch further back than the window pays nothing for it, and sums over runs are wrong both ways. | Found by the board run's agent, 2026-12-03. The rule is decided; the build fell short of it. Mine (as 5): each run charges, once, the buckets since the previous anchor that no certificate covers, whatever `--window` is. Built 2026-12-03, with tests for a stretch inside the range, one the window leaves out, and the sum over three runs. Read on the board the same day: 4,176 s without a certificate charged once, by the two runs whose anchors followed them. The same runs showed my rule short: a stretch that had a certificate at one run and none at the next (the frontend had been started again with an empty log) was passed over as charged by an earlier run, which it was not. A prover could withhold a stretch that way after its first run, at no cost. Built the same day: each anchor's line in the anchor log carries the buckets its run charged, and a run charges every bucket, in its range or since the last anchor, that has no certificate and that no run has charged (tests for the board's case and for an anchor log without the record). An anchor log written before this has no record; the first run on it may charge a stretch a second time, never too little. In `stack/docs/verifier_draft.md` (The verifier; A stream that ends). A challenge in the last anchor's own interval, whose certificate the verifier holds, fails when the frontend cannot open it: left so (since 2026-12-04 a slot the frontend does not open is charged and the run goes on: 30). A run that gets no anchor is 26's. Inside a stream this charge and its record are replaced by the draw: 53. |
+| 35 | A nonce request that reached the frontend in the first buckets after a certificate interval's end waited up to 9 ms before its nonce reached the pacer, against about 1.4 ms otherwise (measured on the board, 2026-12-03). | Read as: the frontend's main process is busy while it handles the arriving certificate. Traffic due in those buckets would wait as well, once per interval. | Found by the board run's agent, 2026-12-03. Timed locally the same day: the audit of the interval is nearly all of the handling, about 1 ms for an empty interval and about 9 ms for a full one, and it runs on the loop that also builds the traffic. Traffic due then is built late, not lost. That this is the whole of the 9 ms on the cluster's VM is inferred. The kept traces do not show it in the traffic: in the 16 buckets after an interval's end no more buckets reach the pacer late than elsewhere, in any run. Mine (as 5): left as it is. Keeping each bucket's digest from its sync on was considered and dropped: state that can go stale, for no gain that was measured (taken up again as 47). The search over suspects (`resolve`) runs on the same loop; timed locally the same day, when no choice matches: 2 to 6 ms for the suspects of one burst, about 30 ms for ten spread over ten buckets, about 0.1 s at `MAX_CHOICES`. On the board an interval had about ten suspects. Left as it is too. |
+| 36 | Under a heavier load with `--target` moved to 0.05 (48 requests at once), one frontend counted 16 mismatched certificates of about 300, and 306 suspects; the same day's loads at the default target had none. | A challenge into one of those intervals fails, about one interval in twenty at that load. The same gap as 30: a bucket's last packets land late although their send returned in time, so nothing marks them. | Seen by the board run's agent, 2026-12-03, and worked out by it from the kept files the same day. None was left untried for too many suspects. All 16 are late tails that stayed in the log: 15 match the log less the last 1 to 6 packets of one bucket; one needs the tails of three buckets, the only match among 6.2 million sets tried. Their bursts began 438 to 787 µs late. Where the lost tails were predicted to land: 2 past the guard by the pacer's own clock, 6 at or past the bucket's end once the bucket's own measured delay is added, 7 short of it and lost all the same. No packet landed early: no sync names a first slot in the bucket before, and no bucket lost its head. Inferred: the load, not `--target`, is the cause; bursts are cut at the guard whatever the target, and this load had 54 bursts delayed by more than 100 µs where the lighter one had none (`stack/docs/stack_measurements.md`). → 30. Worked out further from the traces the same day: each of the 18 late bursts was handed over by the main process after its bucket's time had come (by 276 to 593 µs); 11 of them are the first bucket of a new request after an empty run, and requests' first buckets are 61 % of the lost tails against 12 % of all traffic. No pause of the main process precedes any of them (37). Mine (as 5), found and built the same day: the dispatcher counted a bucket's lead from the time of the pacer's last relay, not from the next bucket's instant, so a message's first bucket could be picked 0.15 ms before its instant while the build, the log and the hand-over take about 0.5 ms. The pacer now relays the instant and the dispatcher counts from it; `--ahead` stays 1, and a message's first bucket leaves 0.8 ms later on average. Measured without the board, and on the board the same evening with the same two loads (`stack/docs/stack_measurements.md`, Timing): first buckets reach the pacer late less often; the lighter load stayed clean; the heavier had 17 certificates of 146 that did not match, against 16. All 17 are again late tails (one needs the tails of two buckets); 15 of the 18 bursts lie in the middle of a run of buckets, not at a message's start, and no collector pass or pause of the main process comes shortly before any. Inferred from the slack: from the pick to the pacer having the bucket the main process takes about 1.5 ms under this load on the VM. So the short lead was one cause of late hand-overs and is fixed, and it is not what loses the tails: with 48 requests at once the main process is behind much of the time, bursts begin late, and a late burst's tail can miss its bucket unseen. → 30 for the tails; 37 and 39 for the main process. In `stack/docs/packet_scheduling.md` (The dispatcher and the pacer process) and `stack/docs/stack_measurements.md`. |
+| 37 | A full collection of the frontend main process's memory takes longer as the log grows: 17 ms with 0.64 million packets held, 45 to 85 ms with 2.56 million (measured locally, 2026-12-03). | The main process stops for that long at moments that have nothing to do with the traffic, and buckets built then start late. | Measured by the coding agent beside 35. Measured further, locally: a full collection costs about 80 ns for each bucket and direction logged, whatever the buckets hold, because the log's two index dicts are walked whole; by extrapolation about half a second a collection after an hour of traffic, every few seconds. The kept traces of the board runs (2026-12-03) do not show it behind the lost tails of 36: no late start of 400 µs or more follows a pause of the main process, and the one periodic stall seen (6 to 14 ms, every 31 s, lighter load) was followed by starts late by at most 235 µs. Mine (as 5): the index goes into storage the collector does not walk (for each direction, bucket to bytes); a full pass then took under a millisecond at any size. With the clean-up after bring-up, whose runs last minutes; nothing built. Measured on the board the same evening, the heavy load of 36 with `ILSTACK_GCWATCH` (the full passes and what they delayed: `stack/docs/stack_measurements.md`, Timing): about a hundred passes of the middle generation, up to 36 ms; several hundred of the youngest, up to 8 ms. One late hand-over in five has a pass shortly before it; none of the 17 lost tails has. So the collector costs rate under a heavy load, within minutes and not only after an hour, and no match. The decision stands. |
+| 38 | A request that begins after about a second without traffic reaches the pacer late with its first bucket: by 31 to 389 µs in eleven cases, by 8.1 ms once, after 4.3 s without traffic (board, 2026-12-03). | The first bucket starts late. None was lost in those runs. | Worked out from the kept traces by the board run's agent, 2026-12-03: none of the twelve lies near an interval's end (so not 35), and no sync, nonce or change of the clock comes shortly before; in nine the clock was not locked when the bucket arrived. The cause is not shown: a slow first pass in the main process, or the bucket chosen while the clock is not locked. Mine (as 5): inferred to be the short lead of 36, which does not depend on the lock, and fixed with it; the 8.1 ms case is a pause of the main process, not the lead. On the board the same evening with the fix, lighter load: of 25 such first buckets 24 were on time, their bursts beginning at most 167 µs late; one reached the pacer 99 ms late, behind 182 ms in which the main process handed nothing over (cause not measured), and was dropped. |
+| 39 | After a stall of the main process of 0.7 s under the heavy load of 36, the frontend sent one packet per bucket for the rest of the run, about 100 s, and the builder's lead over the clock grew to 2.1 s (board, 2026-12-03). | The node's rate falls to one packet a bucket and does not recover while requests keep coming; they time out. Every certificate matches. | Found by the board run's agent, 2026-12-03; the cause read in the code by me. Past the locked range the builder makes one one-packet bucket at each build, and a build comes with every sync and every send. After a stall the main process works through hundreds of syncs at once, the builder's next bucket runs past the locked range, and at one build or more per bucket it never comes back inside. In the code before the lead fix as well. The stall itself: the pacer read every sync through it and no collector pass lies in it; its cause is not measured (the VM, or a write to the shared file system). Mine (as 5): past the locked range only the bucket the clock picks is built, none further ahead (`stack/docs/packet_scheduling.md`, The locked range). Built 2026-12-04. Both ways into the trap are tests that fail on the code before: without a lock, 300 syncs read at once built 199 one-packet buckets ahead and the builder stayed past the range after the lock came back; with a lock, a backlog that filled the range left the builder one bucket past its end, and each sync then added a one-packet bucket (101 of them where the fixed code builds 56 full ones). That the second is what kept the board run at one packet a bucket is inferred. The timing tool's send loop braked on the builder's next bucket alone and now counts the messages waiting as well. On the board 2026-12-04 (run B, the load of 42 again; `stack/docs/stack_measurements.md`, Timing): compute's one-packet buckets all but went, and its fullest bucket went from 8 to 18 packets (the agent's figures from the traces). Inferred to be this fix: nothing else in the builder changed between the two runs. |
+| 40 | The two nodes' cables are swapped against the layout until 2026-12-03 (measured 2026-12-04 by a passive listen on each tap): `fpga-net-1` is on port 0, the client side, and gets the certificates; `fpga-net-2` is on port 1, the server side. | The frontend has to run on `fpga-net-1` and compute on `fpga-net-2`. The checks kept beside the earlier runs (`pre.sh`, `gate.sh`) look for the client side's syncs on `fpga-net-2` and would report none. | Inferred: the admins moved the cables with the SFP2 fix. The deploy scripts follow it (11, built 2026-12-04), and the machine table of `stack/docs/stack_specification.md`. |
+| 41 | First run through both ports, 2026-12-04, mock engine, the copy deployed on 2026-12-03 (without 39's fix), frontend on `fpga-net-1`, compute on `fpga-net-2`: 2,440 chat requests all answered correctly; all 392 certificates matched the log; `verify` outbound 2000 of 2000 (84 filled slots, each referring to another packet) and inbound 2000 of 2000 (105 filled), no time without a certificate; SIGTERM stops either node cleanly within half a second. | The stack works end to end through the board. Finding 23's checks ran on the board in both directions. | Checked by me against the kept files (`~/ilstack-e2e/tp1204/run/` on the cluster). Without proofs. |
+| 42 | Compute's pacer on `fpga-net-2` falls behind under load. In the two-port run of 2026-12-04 (8 requests at once, nine-packet requests, six-packet responses) it took 23.5 µs a packet against 5.5 µs for the frontend's on `fpga-net-1`, began its buckets 214 µs late at the median against 35 µs, and was at its worst 9 ms behind its own input, where the frontend's stayed within 0.2 ms (the last two are the analysis agent's figures from the kept logs, not rechecked by me). Both pacers ran without real-time priority: the run's node script did not ask for the grant. | Compute's pacer dropped 175 response packets before sending them (its own count); 2 more left about a bucket late and were not taken. The board refused nothing that left on time, and the frontend lost none. What it did to requests is 43. The pacer's list of events holds the last 64, and the late starts filled it, so its log shows a small part of the drops. The loads measured until 2026-12-03 (29 to 39) all had the frontend on this node. | Mostly the node. Measured 2026-12-04 with the board idle (the board run's agent: the same bare send loop through the tap on each node, normal priority; the tick figures read by me, the rest the agent's): sending a full-size packet costs about three times more on `fpga-net-2`, where plain CPU work costs 1.4 to 1.5 times more, and the kernel's tick takes a busy core several times longer there. Figures in `stack/docs/stack_measurements.md` (Timing). A part of compute's 23.5 µs a packet is not explained by the bare loop (inferred); it stayed with 39's fix in (22.5 µs in run B), so it is not that load. Not looked into. Real-time priority could not be tried: the admins' `rtprio-grant` is not installed on the two board nodes, and a job there has no right to it. A login into a held job has it (the agent, run B: the limit is 90 in an ssh session adopted into its own job on `fpga-net-1`, 0 in a step of the same job); nothing was run that way yet. Peter, 2026-12-04, on using that route: "yeah, feel free to use the workaround if it helps. The problem is that the current nodes are VMs and the host could still preempt them". Next, mine: the two loads once more with the pacers started that way, the host's share told apart from the guest's. For the admins (Peter's to send): the grant helper on `fpga-net-1` and `fpga-net-2`; why `fpga-net-2` is the slower VM. The same load again 2026-12-04 from a fresh deploy with the fixes of 39 and 43 (run B; the counts read by me, the trace figures the agent's): compute's pacer dropped nothing and no response packet was lost; its buckets began 38 µs late at the median and it stayed within 0.4 ms of its input. The cost per packet is unchanged: the node is slower, and that alone does not make the pacer fall behind at this load; the runs of one-packet buckets did (39). A count per kind of pacer event that survives the list was added with 43 (`pacer_events_by_kind`; mine, as 5). |
+| 43 | A response that loses packets twice is not sent a third time. Compute sends a response again once when its pacer reports one of its packets lost; when the resend loses packets too it only logs that. The frontend cannot learn that a response packet was lost: it sends its request again only when its own request packet was lost, or at its timeout. In the load of 42, 44 responses were sent again, each 3 to 12 ms after the first send and so inside the same overloaded stretch (the analysis agent's figure); 12 of them lost packets again. | Those 12 of 1,200 requests waited the frontend's whole timeout: a minute where a resend takes milliseconds. All were answered. | Mine (as 5). Cause found 2026-12-04 from the kept logs (compute's counts read by me: 177 packets lost, 44 responses sent again; the rest is the analysis agent's reading). Built 2026-12-04: compute sends a response again whenever its latest send lost a packet, up to `RESENDS` times, without a wait, then gives it up and counts that (`given_up`); `stack/docs/packets_draft.md`, Drops and reissue. Read by me, the suite passes. On the board 2026-12-04 (run B; figures read by me in the kept files, now in `stack/docs/stack_measurements.md`, Timing): the load of 42 lost no response packet, so no resend was needed there; under the heavy load of 36 compute sent 154 responses again and gave none up. Left for clean-up, mine: compute keeps a tag for every response packet that arrived, for the life of the process; on the frontend the assembler's `expired` now also counts what is left of a replaced send. The first reading, that the board dropped the packets without a sign, was wrong. |
+| 44 | When compute's pacer is killed, compute stops at once with an error, as built. The frontend is not told: its health stays normal, certificates keep arriving, and a request gets its error only after both timeouts. | A client waits two timeouts for an error. | Mine (as 5). Not decided; after the bring-up. |
+| 45 | With the search of 30, a certificate that no suspect explains uses up all `MAX_CHOICES` tries, about 100 ms on a Mac, in one go in the frontend's main process. Before, a long list was refused at once. | The main process builds nothing for that long; buckets due then start late, which makes more suspects. Only when a certificate does not match and nothing explains it. | Mine (as 5). Built 2026-12-04: the search runs a `PIECE` of a bucket at a time in the main process (`verifier.Search`), certificates are settled in arrival order, an opening waits for them (`Frontend.settled`); read by me, the suite passes. How and why in `stack/docs/packet_scheduling.md` (Suspects), the figures in `stack/docs/stack_measurements.md`. On the board 2026-12-04 (run B) no search ended in a match: the one certificate that did not match is not explained by its suspects (49). The audit's own pass is 47. |
+| 46 | With compute at the board and the engine on the GPU node, `eng.sbatch` by default listens on the GPU node's address on the cluster network, and compute connects to it directly. Before, the engine link ran inside SSH tunnels through the ingress box. | Token ids travel in the clear between two nodes of the cluster's network. The link still proves both ends hold `engine.key`. The spec allows it on a network the operator trusts (`stack/docs/stack_specification.md`, The engine on another machine); whether the cluster's network is one is not settled. `INGRESS` on the engine job gives the tunnel back. | Decided (Peter, 2026-12-05, asked whether the link may run directly over the cluster network during bring-up, token ids in the clear, both ends authenticated with `engine.key`): "yes, 46 is finw". Direct for the bring-up. Used since 2026-12-05: in that day's runs compute connected to the engine job at the GPU node's address (the morning run's compute log read by me). The loads before used the mock engine inside compute. |
+| 47 | The audit of a certificate works out the digests of all the interval's buckets in one go when the certificate arrives: about 2 ms on a Mac at the board's settings (the coding agent's figure, with 45), once per certificate. | The main process builds nothing for about two buckets; buckets due then may start late. One known part of the main process's stalls. | Mine (as 5). Not built (`stack/docs/stack_milestones.md`, Not built yet). To be weighed after the next board run shows what it costs there. |
+| 48 | `start.sh` on a key directory without the one-time keys: `keygen --new-master` writes the master key alone, the frontend job ends at once for want of `api.key`, and `start.sh` waits out its whole wait for `/health` and leaves the compute job running. Apart from that, the one-time `keygen` writes a random `mac.key`, and the board's is the image's: with the random one `verify` fails the first anchor's tag. | A wrong first start costs the whole wait and leaves a job behind. Nothing said where the board's `mac.key` comes from; the key directories of the board runs had it from an earlier run. | Mine (as 5). Found 2026-12-04 on the scripts' first run on the cluster (11; the board run's agent, the jobs' output read by me). Built 2026-12-04: `start.sh` checks for the keys the jobs read before it submits anything and names a missing one; when a job of the pair leaves the queue during the wait it prints the end of that job's output, ends the other and stops; a command that finds a key file missing ends with one line that names it. Read by me; the agent's dry runs with stand-ins for the queue commands. On the cluster 2026-12-05 `start.sh` brought the pair up three times (its output read by me); the missing-key check and a job that leaves the queue did not come up there. Left as it is: `start.sh` asks for `api.key` also when the frontend is given its API keys another way. The board's `mac.key`: `stack/README.md`, Run on the VCF cluster (written 2026-12-04; the key files of the board runs compared with the image's constant by me). |
+| 49 | Under the heavy load of 36 one certificate of the frontend's did not match the log, in the inward direction (run B, 2026-12-04: the load's last second, one of its about 80 certificate intervals), and no choice among the suspects of its interval reproduces it. In that load the frontend's pacer dropped 18 in 100 request packets as too late for their bucket (the agent's reading of the frontend's counts). | Request slots of that interval are not opened (seen: one of 4,000 inbound challenges over the whole run, printed as not opened; the run went on). They carry no charge. The same in the outward direction would be charged the most a slot can carry. | Mine (as 5: the sender's marking of what may be lost). Cause open. The analysis from the kept log and the pacer's trace (which change to the log reproduces the certificate) was begun by the board run's agent and is paused. The earlier cases of the kind are 30 and 36. |
+| 50 | With `--zkp-verify`, a filled slot that opens but has no accepted proof is a failed challenge and nothing more: the run fails, and no charge is given for the slot. An opening that does not check is the same. | The prover has an option without a charge: open the slot and give no proof. | Decided (Peter, 2026-12-04): "challenge pass criteria includes a valid proof not just valid opening, if the challenge is valid, then we charge the proven U, otherwise the worst-case". My reading of "the worst-case": the charge of a slot that is not opened, one figure for every challenge that does not pass. Built 2026-12-04 (`Verifier.worst_case`, the `Verifier.unopened` of 30 under its new name; `verify` ends the line of every outbound challenge that does not pass with it). Read by me; the suite passes, three timing tests of `test_nodes` and `test_pacer` only when run alone on the loaded Mac. On the cluster `--zkp-verify` has run with a proof (section 4, 2026-12-05); the `NOT PROVEN` path has not run there. The rule: `stack/docs/zkp_draft.md`, A challenge that does not pass. Refined by Peter, 2026-12-05, on a slot that opens and comes without a proof paying for a header the verifier saw: "I think we may not need to charge for the reference in this case, it feel like the prover can save compute not generating a proof in this case", and "this is not something we'll see in our testing". My reading: what a verified opening shows is charged as shown (type and reference), and only the payload at the worst case; without a verified opening the whole worst case stands. The payload's worst case is that of a full packet, the only length a response packet has for now (Peter, 2026-12-05: "remember that we only support full length packets for noww"). Built 2026-12-05 (`Verifier.worst_payload`; `verify` keeps the opening's own charge and sets its payload part to it). Read by me; the suite passes, a pacer timing test and one ZKP test (`test_ilstack_verify_with_full_packets`, an error raised in the frontend, not looked into) only when run again. An error while a proof or a packet list's certificates are fetched is still charged the whole worst case: left so, it only charges more. Mine in it (as 5): what `verify` prints and counts, and its exit status: a reply that says it holds no proof is counted like one that does not open; a proof, packet list or opening that is given and does not check stays a failed challenge, now with the charge on its line. |
+| 51 | `verify` only draws positions at random, and nothing told a tester where an exchange's packets crossed. | A run with one request never gets its one response packet challenged, so a single proof cannot be asked for through `verify`. | Mine (as 5). Built 2026-12-05: `verify --position BUCKET:SLOT`, a test aid that challenges the positions named in place of drawn ones, says in its output that they were named, and refuses a position no draw could give; the frontend logs each answered exchange's packet positions. Read by me (not the test); the suite passes. `stack/README.md`, Run locally. |
+| 52 | The first proof of a real exchange (2026-12-05, job 9285) gave U = 184,701 bits for one full packet, 514 bits a token. A full packet without a proof is charged 11,488 bits, and job 7913's greedy response of the same length cost 20.47 bits in all. The engine drew the response at temperature 1 with no seed, the default of `ilstack engine` then. VerInf scores a token against the model's top token, with a tolerance about a tenth of a logit wide (`s_c`; `prover/unexplained_info.py`, its header): a token one logit below the top costs about 92 bits, and the cost grows with the square of the gap. 514 bits a token is a gap of about 2.4 logits, usual for a draw at temperature 1. (The assistant's arithmetic, taking the logits at the proof's scale of 2^12; the log's largest gap across the vocabulary, 56.5 logits at that scale, fits it. Not traced in the code.) | A drawn response costs the prover more with a proof than without one. A draw from a seeded generator would cost the same today: the proof knows only the top token. | Decided (Peter, 2026-12-05). On the size: "I think it is a known limitation of the zkp that there is no floor for the probabilities (hence it charges more than a fixed "worst case")". On the draw: "the prover will want to minimse true randomness to computation noise, if it needs randomness for the workload, then it should be PRNG". On what to do: "set demo to greedy, only report to ZKP folks if this is actually something used in real inference serving at scale". Built 2026-12-05: `--temperature` and `VllmEngine` default to 0, with one test of what reaches vLLM's sampling parameters. Read by me; `test_engines.py` run by me, the whole suite by the coding agent (256 passed). Seen on the cluster the same day: the greedy exchange through the board proved at U = 18.12 bits over 359 tokens (job 9384; `stack/docs/stack_measurements.md`, Proofs; the proof job's log and `verify`'s output read by me), so vLLM does decode greedily at temperature 0. What a greedy response still pays (the header of `prover/unexplained_info.py`; the split is the assistant's arithmetic from its tables, the proof prints only the total): a token's charge is `gap_o^2/s_c + ln(a_t/s_y)`, the served token's distance from the top one plus a term that counts the tokens near the top, one bit at an exact tie; with the top token served only the second is left. Every rounding goes upward, so each token pays at least one step of the log table (`s_b`): about 8.1 of the 18.12 bits, a floor the driver's `--ui-s-b` would lower. The other 10 are close calls, or served tokens that are not the proof's top one; the two cannot be told apart without a print for each position. The width is VerInf's own setting for the difference between the proof's integer arithmetic and an engine's floats (`analysis/ui_real_proof.py`: "sigma ~ 0.088, calibrated to the int-vs-fp disagreement"). On whether `verify` should cap a proven U at the worst-case charge, since the prover can decline to prove (the assistant's question): "on worstcase I think it is a known gap in zkp so dont worry about it for now"; no cap, nothing built. The ask and its condition: under For the ZKP people. In `stack/docs/zkp_draft.md` (What a proof says). |
+| 53 | `verify` charges every bucket without a certificate inside a stream at the link's full rate, once, keeps in the anchor log what it charged (34), and draws no challenge there. | A rule and a record of their own for something the draw can cover. | Decided (Peter, 2026-12-05): "for no certificate periods, we don't need separate handling as long as the long is anchored. The random challenge can pick a slot which has no certificate and assign worst-case entropy." The paper has it so (Worst case): "If a certificate that a predictor needs is missing, that term is charged its floor (for the payload, the verbatim fallback from the Bounding section). Withholding certificates therefore never reduces the charge". My reading: anchored is between two anchors of one stream. There the whole range is drawn from, and a position whose bucket has no certificate of the stream is charged `Verifier.worst_case` without the frontend being asked. Time outside an anchored stream keeps the full-rate rule of 6: a stream that ended, a start check that failed, a run without an anchor. Mine in it (as 5): the line and the count `verify` gives such a position (`NO CERTIFICATE`, the exit status stays). The range itself is 54's. Built by a coding agent 2026-12-05 and read by me (`Verifier.worst_case`, `Coverage`, the `NO CERTIFICATE` line in `cli.verify`); the suite passes (257); not run on the cluster. In `stack/docs/verifier_draft.md` (The verifier; A stream that ends) and `stack/docs/zkp_draft.md` (A challenge that does not pass). |
+| 54 | One `verify` run makes one anchor and draws from at most `--window` buckets back from it. | Anchoring and challenging are tied to each other: buckets the window leaves out are in no draw, runs' ranges overlap, and an anchor cannot be made without a challenge run. | Decided (Peter, 2026-12-05): "I'm wondering whether we should challenge between two anchors rather then N buckets back"; "verifier is anchoring independently of challenges, then at some later point decides to challenge a period between two anchors (multiple packets challenged)"; "so verifier has a log of anchors it picks from for challenges". Against the texts: the protocol text draws "Uniform `(bucket y, slot s)` over `[B − window, B] × [0, NUM_SLOT)`" with a challenge window of 30 days, and the paper has the frontend keep its log "for the duration of the challenge window". The window stays as how long the prover keeps its log, which bounds how far back a period can be picked. Mine in it (as 5): two commands, `ilstack anchor` (one anchor, the stream and start checks, the full-rate charges outside a stream) and `ilstack verify` (no anchor; a period between two anchors of one stream from the anchor log, by default the last two; the same period can be challenged by more than one run); `--window` goes; `stack/deploy/exchange.sh` anchors before the request and after the answer. My assumption, not asked: the two anchors need not be next to each other in the log. Peter's own wording of the two is in `stack/docs/stack_specification.md` (Verifier): "Two processes (`anchor` and `verify`)". Built by a coding agent 2026-12-05 together with 53 and read by me (`cli.anchor`, `cli.verify`, `Verifier.coverage`, `StreamCertificates`); the suite passes (257). Run on the board 2026-12-05: both anchors and the challenge of the period between them passed (4, the last run of its status). In `stack/docs/verifier_draft.md` (The verifier; Between anchors), `stack/docs/packets_draft.md` (the difference from the protocol text), `stack/docs/stack_milestones.md` (The verifier's schedule) and `stack/README.md`. |
+| 55 | A run on the cluster was driven step by step by an agent on the Mac. On 2026-12-05 the Mac slept during an approved run, and an engine job announced as about 5 min held a GPU for 29 min. | A run depends on a machine outside the cluster staying awake and connected, and a GPU is held while nobody steers. | Mine (as 5), after Peter, 2026-12-05: "can you just run tests from hetzner?". My choice within it: the driver runs on the cluster's login node, so nothing outside the cluster is in the loop. Built 2026-12-05: `stack/deploy/exchange.sh`, one script started detached there. It starts the pair, starts the engine as a job with a short time limit and cancels it when the answer is in, sends one request, challenges the response's packet with the proof, stops the pair, and writes a line for each step to a progress file. Run once on the cluster (2026-12-05, job 9394; `stack/docs/stack_measurements.md`, Proofs): `done`, although the agent watching it was lost to a network error on the way; the progress file read by me. Known gap: if `start.sh` dies before it has written the pair's job numbers, the script cannot stop the pair. With 54 the script anchors before the request and after the answer: run the same day on a new board session (4, the last run of its status), `done`, the engine's job cancelled and the pair stopped by the script. |
+| 56 | A packet due in a strip just before the guard was sent and reported as a suspect (`LATE_MARGIN` in the pacer), and the builder left the same strip free (`MARGIN`). | A second kind of suspect, and the audit's search over them, for a job the guard already has. | Decided (Peter, 2026-12-05): "this is what GUARD is for"; "yes, please merge those two". Mine in it (as 5): `GUARD` takes the strip in, `LATE_MARGIN` and `MARGIN` go, so the builder's window stays where it was and a packet due in the former strip is dropped and sent again instead of sent and flagged. Suspects of the other kind stay (a send that returned after its bucket closed, 39's workaround), with the audit's search. Built by a coding agent 2026-12-05 and read by me (`clock.GUARD`, `pacer.transmit`, `dispatcher.slots_that_fit`); the suite passes (256, one test of the strip removed; four runs of mine, all clean). In one of the agent's three runs `tests/test_nodes.py::test_no_answer_raises` and `tests/test_verifier.py::test_tampering_is_caught` failed; both pass alone (10 of 10), so they join the intermittent ones, cause not known. The builder's window is the same number before and after (checked by me over 100,000 landing points; the agent compared `slots_that_fit` over 12,602 parameter sets, none differ). Follows from it: `--target` is refused from where the guard begins, and a sender with a fixed slot count (`timing-send --slots`) now drops what it sent and flagged before. Not run on the board or the timing stub, so how many more packets go again under heavy load is not measured. In `stack/docs/packet_scheduling.md` (How a loss is noticed and reissued). |
+| 57 | `stack/docs/packet_scheduling.md` listed the certificate audit among the loss signals of both nodes. | Certificates reach the frontend only. Compute learns of a lost response packet from its pacer's drop report and from the sync; a loss after the bucket's first accepted slot it does not see, and the request runs into the frontend's timeout and goes again as a new request. | Peter, 2026-12-05, reviewing the draft: "this is not available to the frontend"; "the response side will follow schedule packets, so the frontend requesting the same reference's response again will signal the lost packet". My reading of the first: the audit tells compute nothing, and a response packet lost before the interlock is in no certificate (59 has the one lost after it). The draft now says the audit is the frontend's. The schedule is not built (after bring-up); the sentence on it is in `stack/docs/stack_milestones.md` (A schedule). |
+| 58 | `stack/docs/packet_scheduling.md` spoke of "the log" for both senders. | A reader takes compute to keep a log of the responses. The prover's log is the frontend's alone: its request packets as built, the response packets as they arrive (`cli.py`: the frontend's `FileLog` or `MemoryLog`). Compute's dispatcher is handed a `MemoryLog` only because the dispatcher is shared code; nothing reads it. | Peter, 2026-12-05, reviewing the draft: "it's also weird that we talk about the log on the compute side, the real stack should have response log on the frontend side as well". The draft now names the log as the frontend's. Also Peter, same review: "the suspect feature then does not apply to the response path". So it is in the code: only the frontend reads the suspects (`Dispatcher.suspects_in`, `not_accepted`, from its audit); compute's pacer reports them and its dispatcher counts them, nothing more. The draft's Suspects entry now says request path only. Mine (as 5), for the clean-up after the docs are checked: compute's dispatcher without a log and without suspects. |
+| 59 | A response packet the interlock took can be lost on its way to the frontend. | It is in the certificate and not in the frontend's log. Today the audit counts the certificate as mismatched (`Frontend._settle`), a challenge into that interval is not opened and charged in full, and the request times out and goes again as a new request under a new pair, so the lost packet's bytes are never seen. | Peter, 2026-12-05, reviewing `stack/docs/packet_scheduling.md`: "The frontend might see a packet in the certificate that never reached it (dropped on the output of the certifier), so those ones it will need to reschedule and then assume the payload is the same". Checked against the code: a response packet is its header (ID, reference, no key commitment) and its payload, and the payload depends on the pair's key, the direction and the offset in the message, not on bucket or slot (`crypto.crypt`), so the same response sent again under the same pair has the same payload. My addition: the assumption need not be trusted, since the certificate matches only if the payload was the same; where it does not, the interval stays unopened and charged. Needs the schedule (slot and reference of the lost packet) and compute sending the same response again for the same reference; not built, after bring-up. In `stack/docs/packet_scheduling.md` (How a loss is noticed and reissued, Response direction), written there as the design and not marked as unbuilt (Peter: "we can write the reschedule here despite it's not yet implemented"; "don't mark in the doc"), so the draft is ahead of the code there; `stack/docs/stack_milestones.md` (A schedule) points to it. Peter, later in the same review: "the reschedule will also not be exact, the packets scheduled but not received are all suspects". My reading: the frontend cannot tell a packet lost before the interlock from one lost after it, so every scheduled packet that did not arrive is a suspect, the response is rescheduled either way, and the certificate audit settles each one (in no certificate: stays out of the log; in the certificate: logged with the payload from the rescheduled response). The draft's response direction is written that way. These suspects are the frontend's own (scheduled, not received) and not the pacer's `S` report, which still does not apply to the response path (58). |
+| 60 | `stack/docs/packet_scheduling.md` described the loss handling once for both directions, and listed the frontend's timeout as a loss signal. | The two directions differ (57 to 59), and a timeout finds no lost packet: the request got no answer, nothing says which packet was lost, and its packets may have been taken by the interlock. | Peter, 2026-12-05, reviewing the draft: "I think we should separate request and response direction"; "now timeout should not be removed from the log"; "I think timeout is not a loss detection event on the request side"; "response direction is wrong, it should be about the log on the frontend side with the mention of the comput side log at a reschedule". The section now has a request part (drop report, sync, suspects, certificate audit; a dropped request packet leaves the log and goes again under a new ID) and a response part written from the frontend's log, in Peter's and my words: both of its cases end in the frontend rescheduling the response, which is the design with the schedule and not the code. The timeout is no longer in the section. Checked against the code: on a timeout the frontend calls `Dispatcher.forget`, which drops only what is not built yet and the tags; the packets stay in the log and the request is sent again, so nothing to change there. What the code does today in the response direction is no longer in the draft: compute sends a response again from its recent responses when its pacer's drop report or the sync shows a loss (`ComputeNode._losses`), any other loss ends in the frontend's timeout and a new request, and a packet lost after the interlock is not recovered (59). |
+| 61 | `stack/docs/packet_scheduling.md` had two sections on process handling: "When the pacer dies" and "Stopping a node". | They are not about timing, and they describe how the code is built, which the code says itself. | Peter, 2026-12-05, reviewing the draft: "I think pacer dies and stopping a node are implementation details". Both sections are out; the draft ends with the loss section. Their facts are in the docstrings (`cli._Stop`, `pacer._signals`, `frontend.PacerGone`) and in 5, 21 and 27. The sections' table of choices is in no docstring, so it is kept here. (1) The pacer does not stop on the signal itself: the main process's shutdown still needs it (requests in flight finish, the trace is complete up to the last packet). Cost: a TERM sent to the pacer alone takes effect only after `TERM_GRACE`, and the frontend's waiting requests fail that much later. (2) A stop that was asked for exits with status 0, a pacer that went first is an error: a stopped Slurm job should not show as failed. (3) The main process does not pass its signal on to the pacer: one way of stopping the pacer, the closed socketpair, whoever sent the signal. Cost: a main process that hangs in its shutdown keeps the pacer until the job is killed, under Slurm its `KillWait`. |
+| 62 | The stack's docs sat in `docs/` among the protocol and gateware docs, under `vcf-stack-` and `stack-` prefixes. The timing doc's name said little, and `timing` is also the name of the measurement tools (`ilstack timing-*`). | The stack's docs are not found in one place, next to the code they describe. | Peter, 2026-12-05: "okay, now remove the line breaks, mark it reviewed and find a better name for this doc :)"; "I think we should have a separate folder for the VCF docs"; "maybe a separate folder in the repo root? prover_stack?"; "stack/docs then"; "and let's call the timing doc packet_scheduling.md?"; for the spec: "stack_specification.md". Done the same day: the nine docs are in `stack/docs/`, beside the code, under new names. `vcf-stack-spec.md` is now `stack_specification.md`; `vcf-stack-milestones.md` is now `stack_milestones.md`; `stack-timing_draft.md` is now `packet_scheduling.md`; `stack-measurements.md` is now `stack_measurements.md`; `stack-packets_draft.md`, `stack-verifier_draft.md` and `stack-zkp_draft.md` lost the `stack-` prefix and keep `_draft` until their review; the two `verinf-` docs have underscores now (`verinf_open_points.md`, `verinf_status.md`). The first two names are Peter's; on the others: "I'll let you decide". My choice: a bare generic name gets the `stack_` prefix like the spec, and one separator in the folder. The timing doc: lines unwrapped without changing a word, the status line set to reviewed by me at Peter's request, the title now "Packet scheduling". Every pointer moved with them (the docs, `stack/README.md`, comments in three source files); this record names the docs by their new paths in older rows too. `docs/` keeps the protocol text, the gateware docs and the figures. `stack/` itself keeps its name: `prover_stack` was Peter's thought for a root folder, and I pointed out that the deploy scripts and the cluster copy carry the path and that the folder also holds the verifier's commands. The spec was a tracked file: until the commit git shows it as deleted in `docs/` and `stack/docs/` as untracked. |
+| 63 | The two reviewed docs (`stack/docs/stack_specification.md`, `stack/docs/packet_scheduling.md`) were held against the code after the review. | A reviewed doc that the code does not follow is wrong for its reader. | Peter, 2026-12-05: "in the meantime review the updated docs if they need any code change". Read by me the same day; no code changed. **Matches:** the bucket clock (`clock.SyncClock`: sweep, lock, drift); the guard's three cases and the count from the wire time (`pacer.transmit`, `fitting`); the housekeeping (`ROOM`); building (`Dispatcher._ready`, `ProcessDispatcher._now_bucket`, `BucketBuilder.build`, `_needs`); the request direction's four loss signals, and that a timeout takes nothing out of the log (`_drop`, `_on_sync`, `_suspect`, `verifier.resolve`, `Dispatcher.forget`); a new pair key for a request sent again (`Frontend.complete`); what the log holds (`log.py`); compute's key lookup by the commitment; the engine link (`engines.py`); `verify`'s draw. **For the clean-up** (it waits for Peter's word): (a) compute's dispatcher without a log and without suspects (58); (b) the flags `--release` (one choice left) and `--slots` go, while the cap from the send window (`slots_that_fit`) stays below `--num-slot` as implementation detail; (c) the API's key check becomes FastAPI's own bearer scheme (the spec: "through the framework's security dependency"; today a dependency written by hand); the frontend's `--concurrency` is one cap for all keys and stays. **Not built, tracked:** the response direction (57 to 59); compute's own re-send (`RESENDS`) goes with it. **Compute's log:** the spec's row said "Exact bytes both directions", "for debugging", against `packet_scheduling.md` ("only logs responses temporarily for a potential reschedule"). Peter, 2026-12-05, to following `packet_scheduling.md`: "yes, but don't duplicate the information". The spec's row now only points there; the code follows with (a). **Open with Peter:** (2) the spec's `anchor` "regularly issues and logs nonces" and "retroactively verifies selected anchored intervals": the code's `anchor` makes one anchor a call and checks the chain from the log's last anchor, and a chosen interval is checked by `verify`; (3) the spec says "interval" where the code and `verifier_draft.md` say "period". Sorted on 2026-12-07: 67. |
+| 64 | Peter's own edits to the two reviewed docs, separated from mine. Mine are the hunks in this session's scripts (the spec at 11:33 UTC, the scheduling doc at 13:03 UTC and during the review hour); his are what remains between my copies and the reviewed files. | His cuts say what the design is meant to be. Where the code still does what he cut, either the code changes or the cut was only a trim. | Peter, 2026-12-05: "I think my concern on the dispatcher is how it learns about which bucket is next, I'm also worried about the received packets going through the pacer to the dispatcher", "the figure currently shows pacer only on the sent packets", then "actually, can you just review the changes I made to the doc and check if I had intent to change something". **Receive path.** He cut "and reads what comes back. It alone holds the link." from both Release rows of the spec. In `packet_scheduling.md` he cut the two-process table (pacer: owns the link and the bucket clock, reads the link, timestamps syncs as they arrive), "what it received, and each sync together with the next bucket a packet handed over now can still make, that bucket's instant, and how far its lock holds" from the pacer's reports, and "relaying what it received, statistics" from the housekeeping. **Next bucket.** My "counted from the instant of the pacer's next bucket, relayed with every sync" became his "counted from the next bucket, based on the syncs". The spec rows he kept say the dispatcher tracks the bucket "from the sync feedback" and that Release sends "at the instant the dispatcher picked". He also kept "`SyncClock` … runs in the pacer process", which points the other way. The code: the pacer alone holds the link, reads everything, passes it on (`R`) and tells the dispatcher the bucket (`Y`). **Other cuts the code still does:** the locked range (past the lock one packet per bucket, only into the bucket picked now); the computed and adapted packets per bucket (`slots_that_fit`, `adapt`), now "at most `--num-slot`"; the nonce in a bucket of its own; compute's own re-send of a lost response (tracked, 57 to 59); the API's cap on concurrent requests. **His wording the code does not do:** `anchor` "regularly issues and logs nonces" (63); "we also use the Hetzner box as the remote verifier" (the runs start `anchor` and `verify` on the cluster's login node). Peter, 2026-12-05, to the list: "I did changes because I did not like the original :)". My reading: his edits are intent, the two reviewed docs are the design and the code follows them. Asked whether the pacer is then send-only, he said: "I think sync shoul still be in the placer". So the syncs and the clock stay in the pacer; what must not pass through it is the received traffic and the certificates. The tap hands each frame to one reader, so the pacer cannot read only the syncs: either the main process reads the link and hands the syncs (with their arrival time) to the pacer, or the pacer reads everything and passes the rest on unopened. In the first the lock is not affected (a sample is the packet's send time less DELTA), only the bound of an unlocked clock gets coarser, and the dispatcher counts its bucket from the syncs it reads, off by the round trip. Given the two, Peter: "okay then pacer reads everything and update the figure". **Decided:** the pacer reads the link and passes on what arrives; the dispatcher gets the next bucket from the pacer with every sync, as built. Done: in `docs/fig-frontend-pipeline.svg` and `docs/fig-compute-pipeline.svg` both directions pass through Release (the receive direction went from the log straight to the dispatcher); one sentence back in each Release row of the spec and in the scheduling doc's pacer paragraph. For the clean-up: the pacer looks only at a received packet's type and passes the rest on unopened (it parses every packet now). **Still his cuts the code does:** the locked range, the adapted packets per bucket, the nonce's bucket, the cap on concurrent requests (finding 65). No code was changed for this row. |
+| 65 | The four cuts of finding 64 that the code still did. | The reviewed docs are the design. Code that does more than they say keeps rules their reader cannot see. | Peter, 2026-12-05: "yeah, please try to fix the other open ones as well". **The locked range:** goes. The builder fills a bucket the same way whether or not the clock is locked, and the pacer's relay with each sync is the next bucket and its instant. **The nonce's bucket:** goes. The gateware latches a nonce whatever position its header names (`canon_proc.sv`: any full header of type nonce, no bucket or slot check, the slot counter does not move), and the protocol text says of that position "(Only used in the recomputation interlock.)". So the nonce goes out at once, takes no bucket and no slot, and needs no retry. **The cap on concurrent requests:** goes from the API, and with it compute's cap on engine calls and both `--concurrency` flags (my choice: the engine batches by itself). **Packets per bucket:** stays. Peter: "on packet's per bucket, we have a feature to reduce the number only for our testing setup, in deployment we should set the number of slots to fit into the bucket". So holding a bucket below `--num-slot` (`slots_that_fit`, `adapt`, `--slots`) is an aid for the test setup, whose sender cannot fill the device's slots, and the code says so; the doc's "at most `--num-slot`" stands. **A dropped lock:** the code starts the sweep again from the delay it last found, which I read as the doc's "back to the sweep"; no change. **Built** by a coding agent 2026-12-05 and read by me (`BucketBuilder.build`, the pacer's `relay` and its nonce frame, `ProcessDispatcher.nonce`, `Frontend.nonce`, the texts on the slots); the suite passes (253: seven tests of what is gone went, four came). The agent's choices within the brief: the nonce reaches the pacer in a frame of its own (`O`) and is stamped with the pacer's next bucket as last relayed. With this, 28's second try of a nonce is gone, 29's nonce never reaches the clock, and the frontend's `--concurrency`, which 63 kept, is gone. **What the locked range held back:** without a lock the pacer counts a packet's landing a round trip early (less the delay it assumes), and the guard covers only part of that. So the tail of a long bucket sent before the lock can be lost without being marked a suspect, and the audit cannot explain such a certificate. The run of 2026-12-02 without the one-packet rule had 3 certificates that did not match (`stack/docs/stack_measurements.md`, Timing). The guard and the suspects have changed since. What is done about it: 66. In `stack/docs/packets_draft.md` (the nonce's row) and `stack/docs/verifier_draft.md` (the anchor's first step). Not run on the board. |
+| 66 | Without a lock the pacer placed a whole bucket by its assumed delay (65's open end). On the try that lands, the first packet is accepted, and the rest of the bucket lands later than the pacer counts by the round trip less the assumed delay: at the runs' `--target` and the sweep's step, a quarter to three quarters of a bucket after a sweep of more than one try, where the guard covers a quarter. The packets past it land in the next bucket and the interlock drops them with no report: no `D`, no `S`, and the sync names the first accepted slot only. On the board the round trip is about the guard (`stack/docs/stack_measurements.md`, Timing), the lock comes on the first try, and the hole has not shown. | The request gets no answer until the frontend's timeout, and the certificate of that interval does not match the log, so the interval cannot be opened. A sweep of several tries also uses up the frontend's `--retries` (each try that misses loses the whole bucket, reported by the sync), and the client gets an error. | Decided (Peter, 2026-12-07): "The pacer is responsible for a synced clock with the certifier (process the delta field), the dispatcher can rely on just the bucket field from the sync packets"; "the dispatches just assumes it can use the full bucket, if this is not the case for any reason, the pacer refuses to send and informs the dispatcher"; "placer could also decide to send only one and report the others as dropped". So: without a lock the pacer sends a bucket's first packet as the try and reports the rest as dropped (`D`); the dispatcher builds full buckets and handles them like any other drop. On a pacer that keeps its lock with packets of its own: "the pacer can sync with dummy packets at any time if useful", "but for now, I think we don't even need the pacer dummy packet sync feature" (`stack/docs/stack_milestones.md`, A probe to keep the lock). As built, the dispatcher reads the sync's bucket and its first accepted slot (for the losses) and takes the next bucket and its instant from the pacer; told to Peter the same day, not changed. Mine in it (as 5): no lock is the clock's own flag, so the rule also holds after a lock was dropped for want of samples (the doc's "back to the sweep"); the default of the frontend's `--retries` goes up, since a multi-packet request sent before the lock now costs one re-send. Its cost: a multi-packet message after an idle gap longer than the lock's window is sent twice. **The early side:** the sweep starts from the sync's arrival, so the first try can only be late (by the sync's trip back and the packet's trip out), and each missed try sends a step earlier. The pacer is early only after a try that was timed right was lost for another reason and counted as a miss; on the board, where the round trip is under the step, one such loss puts the next try before its bucket's start. The one packet is then lost, the sync shows it, and the sweep steps on to `--max-delay-ms` before it starts again from the latest point: about 20 tries at the default, each a request attempt. My proposal to set `--max-delay-ms` to 1 ms in the run scripts for this board was not taken (Peter, 2026-12-07: "I think sendingone when not locked is enough"; "I'm more confident with 10ms default"). No handling of its own; the pacer's counts of missed tries and of passes will show in a board run whether it happens. Built by a coding agent 2026-12-07 and read by me (`pacer.transmit`, `Dispatcher._sender`, `Clock.locked`, the pacer's event `no lock`, `--retries` 3). The agent's own choices: the cut packets go in the same `D` frame as the guard's drops and count as dropped; a bucket whose first packet the guard drops is a guard drop, with no `no lock` event; the in-loop sender cuts without an event. Tests that sent a message of several packets before the lock now lock first (`lock_clocks` in `tests/harness.py`, `pacer_locked` in `tests/test_pacer.py`). The suite, three runs of mine: 257 pass in two; in one `test_pacer_processes_end_to_end` timed out after a stall of the pacer on the Mac dropped a whole bucket under the lock (the intermittent kind; alone it passes six times of six). **What to expect (written before the board run):** the lock lapses after `window` syncs without a sample, a quarter of a second at this bucket length, so a request of several packets sent by hand goes up to three times (the cold-path loss, the try, then whole), and its response the same from compute (`RESENDS`). A re-send is built at least `ahead` buckets on; by then the sync of the try's bucket is in as long as the trip back is under a bucket. On a longer path several re-sends go before the verdict on one try, and `--retries` can run out before the lock (the agent's note; not this board). Each try leaves its one accepted packet in the certificate and the logs: a request's first packet that gets no answer, or a response's first packet, which the export should take as the first of its response (read in `export.py`, not tried). **On the board, 2026-12-07 (run `tp1207a`: both ports, mock engine, no GPU; the counts read by me in the kept files):** 45 requests of three packets each way: 20 two seconds apart, 20 back to back, 5 after five idle seconds. All were answered, none timed out, every certificate matched the log (52 of 52), and the anchor before and the anchor after passed. Each request after a gap longer than the lock's lapse went twice from the frontend (the try: one packet sent, two cut and reported; then whole), 22 in all, and its response twice from compute (19; three early responses had nothing to cut, see 68). The sweep locked on its first try every time, with a path delay of 0.07 to 0.09 ms found; the requests sent back to back went once. So two sends where I expected up to three: the cold-path loss did not show on the frontend in 22 starts and showed once on compute in 19 (one late bucket). No send after a try was cut again. Each try left its one accepted packet in the certificates and the log (22 inbound, 19 outbound) and its two cut packets in the log's list of dropped ones (44); the export has not been run on them. What else the run showed is in 68. In `stack/docs/packet_scheduling.md` (The start-up sweep). |
+| 67 | On 2026-12-07 I listed six points to Peter as open between the spec and the code. Peter: "Please make sure we don't discuss stuff we already handled". Checked against his decisions and the reviewed docs, none needs a discussion now. | A point he has settled gets asked again. | **Settled by his own spec wording, mine to build (at the clean-up):** `anchor` as a process that anchors at a set rate (63 called it open with him; the spec's Verifier paragraph is the design, the loop is software), and the verifier on the Hetzner box (64; the spec's note under the machines). **The loop, built 2026-12-07 (a coding agent; the code read and its tests run by me):** `ilstack anchor --anchoring-interval SECONDS` stays up and makes an anchor at once and then one each anchoring interval, at fixed instants from its start, until TERM or INT; a round that gets no anchor prints why and the run goes on, with exit status 1 at its end; the anchor log is all a round hands to the next, so a restarted process numbers on from it. Without the option a run makes one anchor as before, so `stack/deploy/exchange.sh` is unchanged. Mine, decided: a signal during a round lets the round end first (a round takes up to `--http-timeout` a request); a frontend that does not answer the settings request is a round without an anchor, charged from the last anchor, where a one-anchor run used to end in a traceback. Not run against the board yet. In `stack/docs/verifier_draft.md` (The verifier). **Settled by his decision, built after the bring-up:** a lost response is the frontend's reschedule (`stack/docs/packet_scheduling.md`, Response direction; 57 to 59); compute's own re-send (`RESENDS`) stays until then. **His reviewed text, left as it is:** the spec's Drops paragraph of the frontend ("or by timeout"): the frontend does send a request again after a timeout, and the scheduling doc says what leaves the log. **Named (Peter, 2026-12-07):** "anchoring interval and anchored period seems to be the appropriate pick". My reading: the anchoring interval is the time from one anchor to the next (the rate `anchor` works at), an anchored period the stretch between two anchors that `verify` challenges. The spec's Verifier sentences now say "anchored periods" and "a selected anchored period" (were "anchored intervals", "a slected interval"); `stack/docs/verifier_draft.md` and `stack/docs/stack_milestones.md` (The verifier's schedule) use the terms; the code says "period" already. **Mine, kept (2026-12-07, under his rule that a confident proposal need not be raised):** `verify` may take two anchors of one stream that are not next to each other in the log (54); the verifier picks from its log, and nothing in the charge depends on the two being neighbours. |
+| 68 | The board run of 2026-12-07 (66) showed two things the one-packet rule does not explain. **A cap of one:** compute's builder put the responses to three early requests out one packet a bucket; its statistics read `landed_p90` 0.848 and `max_slots` 1, and ten seconds later 0.509 and 8. **A slow frontend:** from the eighth request on (16:13:30 UTC) the frontend's main process reacted late and stayed so to the end: a loss reported in bucket *b* went again in *b*+13 to *b*+17, against *b*+2 before, and the HTTP reply reached the client 24 to 43 ms after the exchange's log line (16 ms in two requests), against 5 to 6 ms before; a request took 0.05 to 0.07 s against 0.017 s. A send with no log line before it was not late: the first send of a back-to-back request left 1 to 2 ms after the client sent it, as before (about 15 ms in two of the twenty). Compute did not change. | The cap is the test setup's aid ([stack_specification.md](stack_specification.md)); it must not hold a sender to one packet a bucket for seconds. The slow frontend adds some 30 ms to every request; under load the same stall would hold up every send that waits behind a log line. | **The cap (mine; built 2026-12-07):** the landing figure counted every sync, also the landing of a try sent without a lock, which the sweep aims and which can land anywhere in the bucket; with fewer than ten samples its 90th percentile was the largest of them, and 1 − `GUARD` − 0.848 is below zero, so the cap fell to its minimum. Now only sends under the lock count, and the measured figure replaces the default `LANDING` only from `LANDED_SAMPLES` samples (`SyncClock`). On the board since (run `tp1207b`): the frontend's cap stayed at 34 to 40; compute's went to 2 to 4 once measured, its first packets under the lock landing at 0.63 to 0.67 of the bucket at the 90th percentile against the frontend's 0.32 (its late starts and its time per packet: **Compute's slow pacer** below). **The slow frontend (explained 2026-12-07): its log lines.** A node's log lines went to its Slurm job's output file on the cluster's CephFS home, one write a line, from the event loop. Between 16:13:26 and 16:13:29 UTC the test agent read both jobs' output files from the login node (a `grep`; the time from its own record of its commands), and from the next request on each line cost the frontend about 13 ms. A request's path has three: the line before the reissue, the exchange's, and the HTTP server's access line before the reply. Compute writes no line on a request's path. Measured apart on `fpga-net-1` ([stack_measurements.md](stack_measurements.md), Timing, 2026-12-07): a write to a job's output file took 0.05 ms until the login node read the file once, and about 20 ms from then to the job's end; a file nobody else read stayed fast. The log's own writes on the request's path, the test agent's first hypothesis, are not the cause: well under a millisecond each (what a reader does to them is finding 70). **The fix (mine; built 2026-12-07):** a node's log lines are written by a thread of their own, the HTTP server's among them (`cli._log_off_the_loop`); `/health` carries the log's file times and the event loop's lag (`log_io`, `event_loop_lag`), and the frontend logs its statistics as compute does. **Shown on the board (run `tp1207b`, 2026-12-07; the files read by me):** the login node read both jobs' output files once, on purpose, mid-run. A write to the frontend's output file from a second process on its node took 15 µs before the read and 20 ms after it, and the frontend did not change: a request took 0.017 s two seconds apart and 0.011 to 0.013 s back to back before the read and after it, the event loop was never more than 3 ms late and a record's write to the prover log took 0.34 ms at most ([stack_measurements.md](stack_measurements.md), Timing). `deploy/exchange.sh` reads the running jobs' output files by design and stays as it is (my judgment): with the lines written by their own thread the read no longer holds up a node; the engine's own lines, which the stack does not write, can still be slowed (not measured), and they are not on a packet's path. **Compute's slow pacer (2026-12-07; runs `tp1207c` to `tp1207f`, [stack_measurements.md](stack_measurements.md), Timing):** wherever its pacer sleeps between buckets, `fpga-net-2` is several times slower in all the pacer does, still a millisecond after its last sleep (a bucket of three took 213 µs against the frontend's 24); with a pacer that never sleeps it sends as the frontend does (4 to 5 µs a packet, slot cap 37 to 40, first packets at 0.26 to 0.30 of the bucket). A sleep itself wakes equally late on both nodes. The cause on the node's host was not looked for (my inference, unconfirmed: the host lets a core that idled run slow for a while). **Remedy (mine; built 2026-12-08):** on the board nodes the pacer never sleeps (`--spin-us inf` in `deploy/fe.sbatch` and `deploy/co.sbatch`); such a pacer runs at normal priority, since a real-time thread that never sleeps would keep the kernel's own threads off the core, and the main process's threads are kept off the pacer's core (`runtime`). **A message a bucket (found in `tp1207f`; built 2026-12-08):** the builder closed a bucket as it built it, so under load a bucket carried one message. Now a bucket takes later messages while it is still the pick; the pacer sends an addition with its bucket while the bucket is queued and refuses one that comes after the bucket left. On the board (run `tp1208a`, 2026-12-08): up to six requests and four responses a bucket with 32 clients, no refused addition, the pacer alone on its core. The 32-client figures of `tp1207f` and `tp1208a` were held down by the load driver's start on the login node, not by the stack (run `tp1208b`): without it 32 clients get 729 to 742 requests a second, which is about what one frontend process takes: its main process uses a whole core and its event loop falls behind (my inference from the job's CPU time and the lag probe). What a refusal costs a message: finding 71. **Not new:** compute's buckets began about 0.2 ms late, the frontend's about 0.03 ms; `fpga-net-2` is the slower node ([stack_measurements.md](stack_measurements.md), Timing, 2026-12-04). |
+| 69 | Why the board needs two PROGRAM runs to start again after its four hours (Peter, 2026-12-07: "can you spin a Fable agent to research why we need the two steps"). The agent's answer: each CoreTSE carries an evaluation timer (in the synthesis netlist a `CORETSE_SELF_DESTRUCT` module a MAC, with the 14,400 s in its name) that holds the core in reset once its seconds counter is full, and that marks "started" in 32 flip-flops without a reset; flip-flop contents survive a JTAG PROGRAM on this board; so the same image finds its mark and its full counter in place and starts with the core in reset, and another image helps where its logic overwrites those flip-flops. | The restart costs about twenty minutes of each four hours and rests on an image that was built for something else. If the answer holds, any other image is not sure to work, and a power cycle or the same design placed differently would start in one step. | **Checked by me:** the module and its reset-less flip-flops in the netlist on the build server; the sequencer image's scratch register, which has no reset, written `0x1DC0FFEE` and read back `0x1CC0FA26` at the image's next boot four times (the original ran in between; the same six bits changed), in the kept UART logs. **The agent's reading, not re-derived:** the gates of the timer's reset; that the register lost its value on 2026-12-04 through a power cycle at the admins' visit. **Inference, not yet seen on the timer:** that its own flip-flops survive. **Test, 2026-12-07 (the original image only, no traffic):** the original programmed again while it runs (first boot 16:08:52 UTC). The PROGRAM ran from 16:39:11 to 16:49:58 UTC and passed, and the design started again with both ports up and every sync seen on both nodes: before its four hours the same image alone does restart the board. **The stop (a job on `fpga-net-2` counting the syncs, its file read by me):** the syncs ended at 20:19:29 UTC (±1 s), four hours and 10 min 37 s after the first boot; the PROGRAM took 10 min 47 s, and four hours after the second boot would have been 20:49:58 UTC. So the timer went on from the count it had and only stood still while the design was down for the programming: **its flip-flops survive a PROGRAM, the inference is confirmed.** A same-image PROGRAM therefore never wins time, before the four hours or after. **A second image of the same design (Peter, 2026-12-08: "I'd be curious to see how a second bitstream with the same design (different seed) behaves"):** built on the build server with the placer's `RANDOM_SEED` set to 2 and nothing else changed (the agent's report: the synthesis netlist and the pin report equal the original's but for the date line, timing met in every corner; read by me: the `.job`'s sha256 `32f8031d…` and the seed in the placer's run file). Where the timer's flip-flops sit in the two images (the agent's listing from the two placements, the counts taken again by me in it): no mark or counter bit is on the same site in both; of the original's 32 mark sites the second image uses none in MAC 0 and 24 in MAC 1 (for buffer and pointer bits of the bridge); the original's seconds counters sit on sites the second image leaves free, in both MACs; of the second image's own mark sites the original uses 12 in MAC 0 and 8 in MAC 1. **Predictions, written before the test** (they rest on the agent's reading of the timer's gates and on one assumption of mine that nothing has shown yet: a flip-flop an image does not use keeps its value while that image runs): (1) the second image programmed alone after the original has stopped starts with both ports up and stops four hours later (its mark sites would have to hold the pattern by chance); (2) the original programmed alone after that comes up with MAC 1 running and MAC 0 still held in reset (MAC 0's mark and full seconds counter were never overwritten). Both ports up in (2) would mean the assumption is wrong (an image disturbs the flip-flops it does not use), and then any other image does as the first step. Not looked at: the one `tb_reg_st` flip-flop a MAC. Which port MAC 0 serves: not checked. No remote reset exists (checked 2026-12-07: the programmer has no such action, and after the four hours the same image programmed alone restarts the whole FPGA without bringing the ports up). |
+| 70 | A reader on another node slows the prover log's writes (measured 2026-12-07, after finding 68). `FileLog` writes a packet's record on the send path, from the event loop, and the log's directory is on the cluster's CephFS home. Files written its way, on `fpga-net-1`: after one read from the login node a record to a file opened as the packets' file is took about 22 ms against 0.04 ms, and a read back about 13 ms, for some five seconds after each read; a file opened for writing only, as the certificates', the keys' and the drops' files are, went to about 20 ms a write and stayed there to the job's end ([stack_measurements.md](stack_measurements.md), Timing, 2026-12-07). The log's own files were not read in the test: that they behave as these two is my inference from the same file calls. | With the log read from another node, a packet's record would hold up the event loop some 20 ms. The bucket is picked before the record is written, so the packet would reach the pacer after its bucket, and the sends behind it wait (my reading of the code; not run): what the output file did in `tp1207a` (68), on every packet and not only on a log line. No flow reads the log directory of a running frontend from another node today: openings and the prover command's entries are read by the frontend itself, and `ilstack export --log-dir` is run after the run. | **Open, with the prove node (after bring-up).** Until then the log directory of a running frontend is not read from another node. A prove node that builds proofs from the frontend's log (Peter, 2026-12-03: "a separate proove node can construct it based on the frontend's logs") would be such a reader: how the log reaches it is part of that design (the frontend hands entries over, as `zkp.Prover` does now; or the log on the node's own disk, and copied; or the log's writes off the event loop). |
+| 71 | A packet the sender refused uses up a try of its message (found 2026-12-08, with the open buckets of finding 68). A sender without a lock sends a bucket's first packet and refuses the rest (66); a late bucket and an addition that comes after its bucket left are refused too. Frontend and compute took a refusal for a loss: it counted against the frontend's `--retries` and compute's `RESENDS`. On the board (run `tp1208a`, [stack_measurements.md](stack_measurements.md), Timing): with a request every two seconds the lock lapses in between, and every request and every response lost one try and went twice. In the test harness (the coding agent's runs, not repeated by me): with the frontend's first lock six buckets late, a burst of concurrent requests ran out of tries in all five runs with open buckets and in none with a message a bucket, since a bucket full of them is refused at once. | A burst that meets a sender without a lock (a start, or the first traffic after a pause) can end in gateway timeouts although nothing was lost on the wire. | **Decided (mine, software; 2026-12-08): a refusal is not a loss.** A refused message goes again as before, without counting against `--retries` or `RESENDS`, for up to `REFUSALS` refusals a message. Built 2026-12-08 (`REFUSALS` in `dispatcher`; the counters `refused` on both nodes and `resent_refused` on compute). **Shown on the board (run `tp1208b`, 2026-12-08; the counters read by me):** with a request every two seconds every request and every response was refused once and went again with no retry and no counted resend; a bucket compute dropped after a late start went the same way; no loss, retry or timeout in the run. Not touched: the first packet that did go stays in the frontend's log and in the certificate as a head without its message; that belongs to the response suspects and the reschedule (after bring-up). |
+
+### 5. The scratch merge
+
+Main + PR 17 + our glue sits uncommitted in `~/VerInf-il` on the cluster. It
+can stay as it is, be committed there locally, or be offered to the ZKP people
+as a patch.
+
+Decision (2026-11-27): nothing goes to main. The integration lives on its own
+branch for the VCF integration (proposed name `vcf-integration`). It starts at
+main `91ff5ac` and holds PR 17 merged in with our glue, then the SHA-256 swap
+(point 3) as a commit of its own. Open: when to commit, and whether the branch
+is pushed anywhere.
+
+Decision on the commits (2026-11-30): once the GPU run of the branch's state
+passes, four commits on `vcf-integration`: the merge (git's merge plus the
+four conflict spots), the SHA-256 swap, and the driver's two changes (keeping
+the proof, the scale) one each. If the run fails on PR 17's two table widths,
+a fifth sets them back to main's values (5.2). Being a branch, it may be
+pushed. There is no write access to upstream (`JamesPetrie/VerInf`), so for
+now it goes to a fork, `peter-drotos/VerInf`.
+
+Status (2026-12-01): the run passed (job 7907, see 5.2) with the widths at
+main's values, so it is five commits. They are made in the clone and pushed
+to the fork, branch `vcf-integration`, tip `4e782d2`
+(https://github.com/peter-drotos/VerInf/tree/vcf-integration):
+
+1. `df1efe4` Merge PR 17 (7ce55c1) into main (91ff5ac)
+2. `25e0ede` Key commitment check back to SHA-256
+3. `5f0f212` interlock_challenge: --proof-out keeps the proof
+4. `6474f83` interlock_challenge: --ui-s-b sets the bound's scale
+5. `4e782d2` Table widths back to main's values
+
+The tip's files are the ones job 7907 ran. The merge commit was compared with
+a fresh merge of the two: the 813 files git merges by itself are identical,
+and the four conflicted files differ only in the settled spots (5.2). In
+`demo/demo_llama7b.py` the comment on PR 17's hook is reworded by us (5
+lines); the hook's code is PR 17's. The clone's `il-main` stays at `91ff5ac`.
+Upstream and the fork are both public.
+
+Besides the SHA-256 swap, the branch differs from a plain merge of main and
+PR 17 in the two points below (compared on 2026-11-27 against git's automatic
+merge of the two). Neither is new proof code.
+
+#### 5.1 The driver
+
+`analysis/interlock_challenge.py`, at first about 100 lines changed from
+PR 17's, which was written for PR 17's own older prover and the suitcase demo.
+After the cuts recorded below: 12 added lines, 6 removed. The key and
+ciphertext check still goes in through PR 17's hook (5.2). The changes as
+first made:
+
+- Key material read from a file. PR 17 derives it again from the demo's
+  pre-shared key, through the demo's wire code; an ilstack prover keeps the
+  key material itself.
+- Main's three steps passed through: enrol, write the statement, prove against
+  the enrolled weights. The bound's settings are fixed in advance, and the
+  verifier gets a weight hash and a statement digest fixed before the proof.
+- The proof can be kept. PR 17 verifies it on the spot and deletes it.
+
+Those three are needed: without them the driver cannot take an ilstack
+exchange or run main's steps. About a third of the changed lines are not:
+
+- A quick run on the first layer only, used as a check before the full model.
+  Without it a mistake in the sequence shows a few minutes into the full run
+  instead of after one.
+- Reading the two digests out of a large proof file without parsing it. Only
+  PR 17's demo mode uses it, in which the verifier takes the two values from
+  the proof itself. Our runs give both values in advance.
+- A setting for where the verifier binary is. The clone's verifier is where
+  PR 17 looks for it.
+- One table width read from the prover instead of repeated. With PR 17's
+  tuning left in (5.2) the repeated number is right again.
+- One reworded error message.
+
+2026-11-27: those five are taken out, following the aim in 5.2 (smallest
+change of our own). The driver now differs from PR 17's by 70 added lines and
+13 changed ones. Not run since; the next GPU run is its check.
+
+Decision (2026-11-27): the needed changes go in as separate commits, one per
+purpose: key material from a file (dropped since, see the decision on the key
+below), keeping the proof, the bound's settings passed through, and the model
+binding (enrol, statement, check against the two values fixed in advance). Whether the proof binds to the model is the ZKP
+team's task. Open: whether the model-binding commit stays on our branch as
+the last one, marked as theirs, or is left out. Left out, main's prover
+commits to the weights afresh in every proof and the check runs in PR 17's
+demo mode, where the verifier takes the weight hash from the proof itself;
+that mode is untested against main. PR 17's driver says the same of itself:
+there is no enrolled value of its proof's shape to check against yet.
+
+Decision on the model binding (2026-11-27): left out of the branch. It goes
+to the ZKP people as a separate patch
+(`~/verinf-setup/il-commits/handover-model-binding.patch`). Our runs check in
+PR 17's demo mode until they settle it: a passing run shows the computation
+matches the packets, not that it ran on the agreed model.
+
+Status (2026-11-27): the clone's driver is without it. The job script
+(`~/verinf-setup/il-int.sbatch`) proves and checks in demo mode; its variant
+with the model binding is kept beside the patch. Job 7709's results are moved
+to `~/verinf-setup/il-run/job-7709/`. Not run yet.
+
+Status (2026-11-30, job 7845: `h100-sxm-8-0`, 1 GPU, 11 min): the tests
+passed. The proof was made in 383 s (U = 4.37 bits over 32 tokens, 241 MB),
+and the verifier rejected it at one check (`lin_sum`). Against job 7709, which
+passed, this run is new in several things at once: the SHA-256 key check
+(point 3), PR 17's tuning in the merged file with its two table widths (5.2),
+the check in demo mode, and the key from the module. The cause is the first of
+the two table widths (5.2); the other three are not involved. The rejected
+proof is kept in `~/verinf-setup/il-run/job-7845/`. With the width set back
+the run passed (job 7907, 5.2) and the commits are made (point 5).
+
+The split is prepared outside the clone (`~/verinf-setup/il-commits/`),
+nothing committed, in the shape of the decisions here: keeping the proof (10
+added lines) and the scale (2) are the branch's two driver commits; the model
+binding with the range (42) is the patch for the ZKP people on top. Undoing
+all three gives PR 17's file exactly.
+
+Checked 2026-11-27 on the bound's two settings: only the scale is needed for
+a proof of the full model. At the default scale the full model's values do
+not fit a number range the prover checks before proving, and it stops (job
+4186). At the scale of job 7709 they fit, with U counted in steps of about
+0.02 bits and the largest value at 62% of the room. The range is needed only
+to fix the statement before the proof, so it belongs with the model binding;
+without it the prover takes the range from the run.
+
+Decision on the scale (2026-11-27): the commit carries the scale only (two
+lines), and the range moves to the model-binding stage.
+
+Neither side sets the scale for the full model. Main's README says the bound
+was proven on the full Llama-2-7b, but the script behind it
+(`analysis/ui_real_proof.py`, from July) leaves the scale at the default, the
+same settings as the quick-start check that stopped in job 4186; that script
+itself was not run here. Main added the scale option on 2026-11-18 and tests
+it at toy size only. PR 17's runs and tuning are on a 160M model, and its
+driver copies main's full-model settings, also without the scale. So the two
+lines work around a default of main's; the merge does not settle it.
+
+Checked 2026-11-27 on the key: PR 17's driver does not hold the key
+derivation. It loads it from a module outside VerInf (the suitcase demo's
+interlock app, from a directory named by the `ILK_APP` setting) and uses three
+things from it: load the shared secret, derive the 40 bytes from the secret
+and a per-request value, compute the commitment. That module is not in VerInf
+and not on the cluster. ilstack derives the same way, from a master secret
+and the request's counter, with a SHA-256 commitment.
+
+Decision on the key (2026-11-27): the key goes PR 17's way, with no key change
+in the driver. `ILK_APP` points at a small module on our side that offers the
+three functions with ilstack's derivation, and the "key material from a file"
+commit is dropped.
+
+Status (2026-11-27): done in the clone; the driver's key lines are PR 17's
+again. The module is `~/verinf-setup/ilk-app/ilk_crypto.py` for now, outside
+VerInf; its place in ilstack goes with the hook (1.4). On a test value it
+gives ilstack's key material and commitment. It reads the master secret from
+a file; whether the proof job gets the master secret or one request's key is
+the module's choice, not the driver's. The job's material script now makes a
+master secret and a counter instead of 40 random bytes. Not run in a proof
+yet: that needs the GPU job.
+
+Decision (Peter, 2026-12-02): the proof job gets the challenged pair's key, not
+the master secret: "the proof needs to tie to the key commitment anyway so it
+needs to be aware of the specific key used but does not need the master
+secret". The module takes that pair's key material from the exported entry
+(1.6) instead of deriving it;
+the driver still checks it against the certified KEY_COMMIT. The change is in
+the module only, not in VerInf. How a prover handles its keys is its own
+choice; this is how our prover does it.
+
+Decision (Peter, 2026-12-03): a master secret serves one session, and the
+frontend's log holds each pair's key material instead of its counter ("new key
+each session sounds good to me"; "the prover log should only store the packet
+keys, right? we don't need to store the master key").
+- The design, with its reason (a second start on the same master secret
+  derived the same keys and IVs again), is in `packets_draft.md` (Pair
+  keys) and `zkp_draft.md` (Keys).
+- The protocol leaves this to the prover. The paper: "The protocol only
+  requires that keys are committed so that a later recomputation has no
+  freedom in which key it uses." The protocol text has the frontend log "key
+  material".
+- VerInf does not need the counter. Its driver hands the `--nonce` argument to
+  the key module and uses it nowhere else (`analysis/interlock_challenge.py` at
+  `4e782d2`), and the key module is ours. The prover command passes a fixed
+  nonce and the module ignores it. No change in VerInf.
+
+Decision (Peter, 2026-12-02): the module and the two commands of 1.6 live in
+this repo, in `stack/deploy/verinf/`, outside the `ilstack` package: the prover
+command, the GPU job it submits, the key module (standard library only) and the
+verify command. They run in VerInf's own environment on the cluster. The
+scripts that made the synthetic material stay outside the repo.
+
+#### 5.2 Merge conflict fixes
+
+Both sides had changed the same place in four files. `prover/max_claim.py`,
+`prover/tape.py` and `.gitignore`: a few lines each. `demo/demo_llama7b.py`:
+main's version kept, with PR 17's hook put back in by hand (14 lines). The
+hook lets a caller add checks to the same proof as the model and hands over
+the model's own token list, so the key and ciphertext check can be tied to the
+tokens the model ran on. Its code is PR 17's, unchanged. It runs a little
+earlier than in PR 17, before main's enrolment and statement steps, so that
+the statement written out includes the check. One thing PR 17 did in that
+file is left out: its own cache of the weight commitment, which main's
+enrolment replaces. Its speed tuning of the proof's size settings, which it
+calls small-model tuning, was left out at first and is back in (decision on
+the tuning below).
+
+Decision (2026-11-27): fine where it is plain merging of changes both sides
+made. Checked hunk by hunk, that holds for `.gitignore` (both sides' lines
+kept), `prover/max_claim.py` (main's new function and PR 17's extra argument
+both kept) and `prover/tape.py` (main's added lines kept; one line that the
+two sides spell differently with the same values is in main's form). The aim
+is the smallest change of our own on top of git's merge, since the ZKP people
+are not expected to merge the branch as it is.
+
+`demo/demo_llama7b.py` against that aim:
+
+- The weight-commitment cache is a true conflict: it sits on the same lines
+  as main's prove step, so only one of the two can stay. Main's side is
+  taken, with PR 17's hook.
+- The speed tuning is not a conflict. Git merges it in, and the clone removes
+  it by hand. Left in, it has two parts. The three size settings become a
+  quarter of main's, which also cuts the column budget of an enrolment from
+  4096 to 1024 and no longer fits the enrolment kept from job 7709; they can
+  be set back from the job script, without a code change. Two table widths
+  (26 to 24, 24 to 20) are fixed in the code and were measured by PR 17 on a
+  small model only. Too narrow a table stops the prover or makes the verifier
+  reject, it cannot make a wrong proof pass, but whether the full model fits
+  is only seen on a GPU run.
+
+Decision on the tuning (2026-11-27): left in, as git merges it, so the file
+is git's merge with only the four conflict spots settled. The three size
+settings are set back to main's values in our job script. The two table
+widths stay at PR 17's values; if the full-model proof fails on them, the two
+numbers go back to main's as a small commit of their own.
+
+Status (2026-11-30): the full-model proof of job 7845 failed on the first of
+the two widths. Found on CPU from the kept proof: two values inside the model
+(the same activation in layers 1 and 30, about 2457 and −2311) lie outside the
+narrower table, which reaches ±2048; main's reaches ±8192. The prover does not
+notice such a value, and the verifier then rejects at a check that cannot name
+it. The difference in that check is explained exactly by these two values, so
+nothing else in the proof is off: the SHA-256 key check, the ciphertexts and
+the second width (which stops the prover when it is too narrow, and did not)
+all hold. A plain run of the model on the same tokens shows the same two
+values, and none outside main's width. The working files are in
+`~/verinf-setup/il-debug/`.
+
+Both numbers are back at main's values in the clone, together with the
+driver's copy of the first, and the clone's CPU checks pass (job 7848).
+
+Status (2026-12-01, job 7907): with both widths at main's values the
+full-model proof is accepted by the verifier, key and ciphertext checks
+included. Same tokens as job 7845, with a fresh key. U is 4.37 bits over 32
+response tokens. Proving took 388 s and the proof is 244 MB. The run is in
+PR 17's demo mode, without the model binding (5.1). So the fifth commit is
+needed. Job 7845's rejected proof is kept in `~/verinf-setup/il-run/job-7845/`.
+
+## For the ZKP people
+
+Gone through on 2026-11-30. Points 7 to 16 are requests to them; what was ours
+to settle in them is recorded under 6, 10 and 11. The asks are collected once
+the testing is done. Five things recorded above go to them as well:
+
+- PR 17's two table widths were measured on a small model only; the first
+  does not fit Llama-2-7b, and the prover gives no error for a value outside
+  it, so the failure shows only as a rejected proof with no claim named (5.2);
+- the model binding, as a patch on top of the branch (5.1);
+- main's default scale does not fit the full model, and its full-model script
+  does not set it (5.1, point 6);
+- PR 17's own callers that stop after the SHA-256 swap (point 3);
+- PR 17's driver needs a key module that is not in VerInf (5.1).
+
+Held back on a condition (4.1, finding 52): a proof for a response drawn from
+a seeded generator, which the proof would recompute. Peter, 2026-12-05: "only
+report to ZKP folks if this is actually something used in real inference
+serving at scale". The assistant's reading, from what it knows of serving
+stacks and not looked up for this: drawing is the usual mode there
+(OpenAI-style APIs default to temperature 1), the engines draw from a
+pseudo-random generator, and vLLM and the OpenAI API take a seed with the
+request. Put to Peter on 2026-12-05; no answer yet.
+
+### 6. Range of the bound
+
+The settings in the run are our pick (`s_c` = 2^18, `s_b` = 64, range 2^18).
+The largest value in the exchange was 163,143 of 262,144. An exchange above
+the range cannot be proven at all. Open: who fixes the settings, and what a
+challenge on an out-of-range exchange costs the prover. Main's default scale
+does not fit the full model, and main's own full-model script does not set it
+(5.1); our branch sets it from the driver.
+
+Decision (2026-11-30, left to the assistant by Peter): an exchange above the
+range counts as a failed challenge, like any other missing proof. Otherwise
+"out of range" would be a way to answer any challenge without a proof.
+(Since 2026-12-04 a challenge without a proof is charged the worst case and
+reported as not proven, this one with it: 4.1, finding 50.) The
+honest prover then carries a risk, and the request to the ZKP people is to
+fix the settings so that an honest exchange practically never exceeds the
+range, and to say how often it would.
+
+Job 9285 (2026-12-05, the exchange through the board, 364 positions): the
+log's largest gap was 231,587.
+
+Job 9384 (2026-12-05, the greedy exchange through the board, 364 positions):
+the log's largest gap was 178,230.
+
+Job 7913 (2026-12-01, 365 positions, point 11): the largest value was
+198,777 of 262,144. What the settings fix, from the header and line 71 of
+`prover/unexplained_info.py` and the assistant's arithmetic, not run:
+
+- Every token pays at least one unit of 1/`s_b` nat, 0.0225 bits at
+  `s_b` = 64. That is 8.09 of job 7913's 20.47 bits. The float model's figure
+  for the same tokens is 11.51 bits (point 10), so with the rounding at most
+  19.6.
+- A finer `s_b` at the same `s_c` lowers the range: four times finer halves
+  it. At `s_b` = 256 it would be 131,072, below what both runs reached.
+
+### 7. Input tokens → the model's input (Llama-2-7b)
+
+The input embedding table is outside the weight hash, so the proof does not
+tie the request tokens to what the model ran on. Until this exists, "from the
+input behind this hash" is not proven.
+
+### 8. What the enrolled weight hash means to the verifier
+
+Enrolment gives a hash that belongs to that enrolment and serves a limited
+number of proofs (4096 opened columns; the run used 10 per proof). Open: how
+the verifier links it to the agreed model (`R_W`), and what happens when the
+prover enrols again. From reading, to confirm.
+
+### 9. Statement built by the verifier
+
+Today the prover's code writes the statement and the verifier compares its
+digest. The verifier needs to build it itself from `H1_in`, `H1_out`,
+`KEY_COMMIT`, `R_W`, the positions and the limit on U.
+
+The scoring tables (Peter, 2026-12-02: "this is for the ZKP people"). U is
+computed with lookup tables that travel with the proof, and `verify_proof`
+takes them as they come; nothing ties them to the scale they are labelled
+with, so a prover could prove a lower U with other tables. The tables should be
+fixed public parameters set up in advance, like the weights' enrolment, with
+the verifier holding them or their commitment and accepting only a proof built
+on them. That needs `gap_max` fixed instead of following each run's data (the
+driver sets it from the run today, which changes a table), and `verify_proof`
+checking the proof's tables against the committed ones. Until then the
+bring-up assumes an honest prover here.
+
+Found while building the prover command (2026-12-02): the driver at `4e782d2`
+has no argument for `gap_max` (no `--ui-gap-max`), so the table cannot be
+fixed from outside the driver either. Not yet put to the ZKP people.
+
+Public values by name (found while building the verify command, 2026-12-02).
+`zkp-verify.py` finds what it checks (the ciphertexts and the key commitment
+the proof is bound to, the scored positions, the sum) by its place in the
+proof's claim layout, because the proof does not name these values. A change
+of layout makes the command reject, not accept wrongly. Named public values
+under the statement digest would be sturdier. Not yet put to the ZKP people.
+
+The structure of the computation (the model's layers, the key and ciphertext
+checks). Peter (2026-12-02): the architecture and the other details of the
+computation are public; only the weight values are hidden, "so the verifier
+would have a copy and cross-check that the proof maches". `verify_proof` is
+built for that check through the statement digest. What blocks it today is
+that the digest also covers U's sum and the table that follows each run's
+data, so the verifier cannot compute it from its copy without running the
+model. With the sum as a checked output outside the digest (point 4) and the
+tables fixed (above), the same digest also checks the structure; no separate
+ask. Until then the bring-up assumes an honest prover here too.
+
+### 10. Where the response stops
+
+There is no charge in U for the position where the response ends.
+
+Peter's design (2026-11-06): no pass or fail rule on the end; the end is
+charged like a token. The predictor gives the end of the message a
+probability at every position, and every token or end seen in the challenged
+packet pays its surprisal. So a packet that goes on after the message has
+ended pays a high charge for going on, and the tokens after that are scored
+as usual.
+
+Peter (2026-12-01): a check that the packet ends with EOS, or is full, is not
+enough. It would pass a packet with several EOS, one that continued after an
+end. The earlier one-line version of this point said just that check and was
+wrong.
+
+This sits inside the proof, because the tokens are hidden. No end, EOS or
+length claim was found in VerInf main in November; not looked for again on
+the branch. Outside the proof, our header shows the packet's length in
+plaintext (`PLD_LEN`, see 1.6), which the paper's header does not have.
+
+Peter's idea (2026-12-01; decided in the form given at the end of this
+point): get by without the proof charging the end. Compute generates a fixed number of tokens and does not stop at EOS; the
+frontend, which is after the interlock, cuts what the user gets at the first
+EOS.
+
+The assistant's reading of it then (the choices as decided, with their
+reasons and costs, are in `zkp_draft.md`, Where a response stops):
+
+- Every response packet then has the same length, so the length says
+  nothing. As a charge: the verifier expects that length and charges a packet
+  of any other length on its plaintext `PLD_LEN` (replaced the same day,
+  below). Nothing is needed from VerInf.
+- The frontend already cuts for a caller's smaller limit
+  (`Frontend.complete` in `frontend.py`); compute stops at EOS today
+  (`Format.response_payloads` in `messages.py`, the engines).
+- A proof covers one response packet, so the fixed number has to fit one
+  packet. Job 7907 proved 32 tokens.
+- What the tokens after an end cost in U: not proven. No run so far had an
+  EOS before the limit; job 7913's 359 greedy tokens had none.
+- U's measure is not the softmax surprisal (read in the header of
+  `prover/unexplained_info.py`; `zkp_draft.md`, What a proof says):
+  for job 7913's response the softmax surprisal is 109.02 bits and the
+  proof's U 20.47 bits.
+- Float figures in U's measure instead (CPU job 7914, 2026-12-01, the
+  float32 model, no proof behind them; `il-after-eos.py` in
+  `~/verinf-setup/il-long-gpu/`): with an EOS put by hand at position 8, 64,
+  200 or 320 of job 7913's response, the next 32 greedy tokens cost 7.31,
+  6.57, 5.87 and 5.78 bits, about 0.2 bits per token. The response's own
+  tokens cost 0.032 bits per token by the same figure (11.51 bits over 359).
+  After the EOS the model starts a new text, beginning with the
+  start-of-text token. The EOS's own cost is not in these figures.
+
+Peter (2026-12-01): instead of the verifier charging another length, the
+interlock drops it. The assistant's reading:
+
+- It is one more validity rule for outbound packets: `PLD_LEN` equals the
+  fixed size, where the rule today is `PLD_LEN ≤ S_max` (protocol text line
+  134). No packet of another length leaves then, challenged or not, and the
+  verifier needs no length charge. This is the paper's format: a fixed
+  payload size and no length information.
+- A dropped packet leaves its slot empty, which the slot charge covers.
+- Software interlock: the size check in its `check` (then `interlock.py`, now
+  `SoftwareInterlock` in the tests' stand-in).
+  Gateware: the same check is at `canon_proc.sv:197`; changing it needs a
+  build, and the FPGA is under test. The fixed size has to be a setting
+  there, since the proof's 32 tokens are far below a full packet.
+
+Peter (2026-12-01): a real model's output limit is far above 1000 tokens, and
+real outputs have to be handled eventually. The assistant's reading:
+
+- The fixed size is then per packet, not per response: every response packet
+  is full, and the model goes on to the end of the packet in which the EOS
+  falls. A response wastes less than one packet, not the rest of the limit.
+  (A smaller size for the bring-up was dropped on 2026-12-02, see the end of
+  this point.)
+- Whether another packet follows is a slot filled or left empty, which the
+  slot charge covers (1.6), and the schedule later: the frontend stops
+  scheduling once it has seen the end.
+- What then limits real outputs is the proof: one challenged packet given
+  everything before it (point 11), and its cost at a context of thousands of
+  tokens, which is not measured.
+
+Decision (2026-12-01), until the proof charges the end: full response
+packets, the interlock drops an outbound packet of any other length, and the
+frontend cuts what the user gets at the first EOS (`zkp_draft.md`,
+Where a response stops).
+
+- The size is a setting for now. (No small size since 2026-12-02, below: the
+  full packet.)
+- The interlock's rule goes into the gateware, after the FPGA tests. Peter
+  (2026-12-01): "we don't need a software model anymore as we have the HW
+  one, let's just remove the SW so we don't bump into it later". The software
+  interlock was removed from `ilstack` the same day (command, deploy script,
+  README steps); the rule goes into the gateware only. Its model stays as
+  `stack/tests/interlock_standin.py`, a stand-in for the tests of
+  frontend, compute, verifier and export; Peter (2026-12-01): "if it's
+  useful to keep as part of testing then it's up to you to maintain it". It
+  gets no interlock rules of its own, and live checks go through the FPGA.
+- A challenged packet that is not the first of its response takes two proofs
+  and their difference, a first packet one (point 11, with its BIG TODO), an
+  empty slot none.
+
+Built on 2026-12-01 in the working tree, not committed, the software parts
+only: a setting `--packet-tokens` on frontend, compute and engine, off by
+default, so traffic without it is unchanged.
+
+- What it does is in `packets_draft.md` (Payload, Full response
+  packets). An engine that stops before the packet's end gets no response
+  sent, like any incomplete output.
+- 130 tests pass, on the mock engine and a fake of vLLM's. Not run: the real
+  vLLM path (it stops on no token and is ended at the packet's end), which
+  is not installed locally; nothing on the cluster.
+- The gateware's length rule, built on 2026-12-01 on a local branch
+  (`feature/outbound-fixed-length`, one commit on `feature/mpf200-esb`, not
+  pushed): `canon_proc` takes a fixed payload size as a parameter, off by
+  default, and `fabric_bridge` passes it to the response side only; a
+  response of another PLD_LEN fails the header checks like today's length
+  drop. Simulated (a response of the fixed size passes, shorter and longer
+  ones are dropped, requests of any legal size pass, rule off unchanged).
+  An image for the MPF200 board was built with the size set to 64 tokens (the
+  assistant's slip in the brief; the reading above named 32). It never ran on
+  the board and was deleted on 2026-12-02.
+- Peter (2026-12-02): no small fixed size. A packet holds about 400 tokens
+  (359 with today's header), and the check is to be for a full packet, as a
+  design of its own, "only after bring-up as it adds no significant value".
+  The bring-up runs on the original image, which has no length rule, with
+  `--packet-tokens` off. The branch above is kept as the starting point and
+  now fixes the response payload at the full size, taken from the design's
+  own largest payload (1436 bytes, equal to the stack's `S_MAX`); simulated
+  with the rule off and on, no image built (still one local commit).
+
+How long requests and responses fare as things stand was tested on
+2026-12-01; the results are at the end of point 11.
+
+### 11. Multi-packet messages
+
+VerInf has no packets. PR 17 takes one token stream and one ciphertext per
+direction, each from its first byte, under one key, and charges U for every
+token of the response stream.
+
+Decision on the meaning (2026-11-27): only the challenged response packet is
+charged. Every other packet of its chain is context, including earlier packets
+of the same response.
+
+A request of several packets fits PR 17 as it is: the verifier joins the
+request packets' ciphertext itself (point 2). A challenged packet that is not
+the first of its response does not fit. The earlier response packets are
+encrypted in the response direction, so PR 17 can take them only as part of
+the response stream, and then it charges for them too. From reading, not run.
+
+To sort out later (2026-11-27; no change to VerInf now): a proof should
+recompute one response packet, the challenged one, with everything before it
+as context. Recomputing several response packets in one proof makes the
+estimate of U more complex. What stands in the way is the format, not the
+proof:
+
+- Each exchange has two IVs, one per direction, so the earlier response
+  packets cannot be taken as part of the request. The two IVs only keep the
+  directions' keystreams apart (`analysis/token-binding.md` in VerInf, marked
+  "flag for review" there). One IV with one stream per exchange would do the
+  same and make the context everything before the challenged packet.
+- The cipher check always starts at a stream's first block. A start offset
+  would let it begin at the challenged packet. VerInf's reference code lists
+  the counter-offset rule as open.
+- The driver charges the whole response stream. The charged positions are
+  already a separate setting of the proof.
+
+A chain that spans more than one key (multi-turn) is not covered either;
+ilstack does not produce one today.
+
+Long messages as things stand (test of 2026-12-01, by a background agent):
+
+- ilstack, run locally with the stub engine and the software interlock:
+  requests and responses of 1 to 279 packets each way pass with nothing
+  dropped and no certificate mismatch (up to 100,000 tokens, with
+  `--max-new-tokens` raised; its default is 256). A response that would pass
+  the limit is cut at it and reported as `length`. A request has no length
+  limit. Openings verify for the first, a middle and the last packet of a
+  12-packet response, for an empty slot and for an empty bucket. Not tested:
+  a short request with a long response (the stub's response is as long as
+  its request), and a real engine.
+- Export and the proof values exist only for one packet each way
+  (`export.py:55,58,64`, `verifier.py:434–447`, `cli.py:355`). Nothing is
+  exported for a long message: the packet lists of point 2 are not built.
+  (Built since: 1.6.)
+- The prover runs on a GPU only (CPU job 7912 failed at CUDA start-up), so
+  no proof was run in this test.
+- Read from older logs, Llama-2-7b on one H100: 38 tokens, prove 387.6 s,
+  GPU 8.54 GB, proof 244 MB (job 7907); 1000 tokens, prove 849.5 s, GPU
+  30.47 GB, proof 1.39 GB, verify 738 s on 20 threads (jobs 4193/4194, an
+  older main without the bound and the key part).
+- Inferred from those two runs, as ranges, because attention grows with the
+  square of the length: about 400 tokens, prove 8–10 min, GPU 12–17 GB,
+  proof 0.4–0.7 GB; 4096 tokens, prove 40 min to 2.3 h, GPU 100–380 GB,
+  proof 5–20 GB, verify 50 min to 3.4 h. The second does not fit one 80 GB
+  H100 as things stand.
+- Read in VerInf's code (tip `4e782d2`), not run: the length is not fixed
+  (`analysis/interlock_challenge.py:146–152`). The largest logit gap over all
+  positions must stay below 2^18 at the driver's scale
+  (`prover/unexplained_info.py:71`, `prover/ui_claim.py:46`); job 7907
+  reached 163,143 over its 38 positions, and past the limit the prover
+  stops. The table widths passed at 1000 tokens and are not checked beyond.
+- GPU run of one full packet (job 7913, 2026-12-01, one H100 on
+  `h100-sxm-8-0`, branch tip `4e782d2`; files in
+  `~/verinf-setup/il-long-gpu/` on the cluster; times and sizes in
+  `stack_measurements.md`, Proofs): 6 request and 359 response tokens, the
+  model's own greedy response. It passed:
+  `CHALLENGE_RESULT verdict=PASS U=0.0570 verify=ACCEPT out_bind=OK … keybind=OK`,
+  U = 20.4682 bits over the 359 tokens. The Rust verifier's own time is not
+  printed. The largest logit gap was 198,777 against the limit of 262,144
+  (job 7907: 163,143).
+- Against the ranges inferred above: prove time and proof size fell inside,
+  GPU memory did not (26.28 GB against 12–17 GB). The 4096-token ranges rest
+  on the same inference.
+- No EOS came up in the 359 tokens, so the run did not prove a packet that
+  goes on after an end (point 10).
+
+Until then (2026-11-27): a challenged packet that is not the first of its
+response is proven with two proofs, one over the response up to and including
+the challenged packet and one over the response before it. Its U is the
+difference of the two. A first packet takes one proof.
+
+**BIG TODO, must be fixed: the difference is sound only if the prover does not
+overstate the U of the second proof, and for now we simply assume it does
+not.** VerInf's U is an upper bound by design: the proof stops the prover from
+understating it, and overstating normally only costs the prover. In a
+subtraction it lowers the result. The proof leaves that room: one term of each
+token's cost is a value the prover commits and the proof checks from below
+only (`prover/ui_claim.py`, `a <= POW[b]`). The fix is one proof that charges
+only the challenged packet's positions (above), or that term checked from both
+sides. `ilstack verify` labels such a U as resting on this assumption.
+
+Why not one proof over the response up to the hit packet, and why not the
+whole response as the unit: `zkp_draft.md` (A later packet of a
+response). The unit stays the packet, with the backward chain as its context.
+At the default settings the case does not arise: a packet holds 359 tokens and
+the response limit (`--max-new-tokens`) is 256, so every response is one
+packet.
+
+James has an argument that the average stays unbiased when the packet size
+changes (reported 2026-11-27). It is not clear yet which case it covers.
+
+### 12. Hidden input tokens
+
+The request tokens are shown to the verifier.
+
+### 13. Security level
+
+10 opened columns is upstream's test setting. Open: the number for a real
+level, and what it does to proof time, proof size and the number of proofs per
+enrolment.
+
+### 14. Enrolment on CephFS (minor)
+
+Saving the enrolment handle fails on the cluster home, and five upstream CPU
+tests fail when their temporary files live there. Worth reporting upstream.
+
+### 15. Payload hash inside the proof
+
+The proof takes the ciphertext as public and leaves the hashing to the
+verifier (point 2). With the hash proven inside, the verifier would need only
+the digests, as the protocol says.
+
+### 16. Weight hiding is not secured yet
+
+A proof is meant to say nothing about the weights. What it opens are columns
+of an encoded form of them in which every row carries random padding, and the
+column budget of an enrolment (point 8) comes from the amount of that padding.
+VerInf's architecture note says the hiding is not secured in the current code:
+the seed behind its blinding rows is a fixed placeholder, "safe for
+correctness tests but not for confidential proofs". Until that is fixed, a
+proof should not go to a party that must not learn the weights.

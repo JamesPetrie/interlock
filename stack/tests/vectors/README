@@ -1,0 +1,4 @@
+token_binding_v0.json is copied verbatim (data only) from VerInf,
+github.com/JamesPetrie/VerInf at commit 7947bb9,
+prover/tests/vectors/token_binding_v0.json. test_crypto.py checks ilstack's
+cipher and KEY_COMMIT against it.

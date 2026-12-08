@@ -1,6 +1,7 @@
 """Shared test plumbing: a hand-driven interlock clock, and two dispatchers
 linked through a software interlock over memory wires."""
 import asyncio
+import time
 from dataclasses import dataclass
 
 from ilstack import packet as P
@@ -10,12 +11,32 @@ from ilstack.crypto import PairKeys
 from ilstack.dispatcher import Dispatcher
 from ilstack.engines import MockEngine
 from ilstack.frontend import Frontend
-from ilstack.interlock import RealTicker, SoftwareInterlock, Ticker
+from interlock_standin import RealTicker, SoftwareInterlock, Ticker
 from ilstack.log import MemoryLog
-from ilstack.wire import MemoryWire
+from ilstack.tokenizers import MockTokenizer
+from ilstack.wire import MemoryWire, Wire
 
 MAC = b"m" * 32
 MASTER = bytes(range(32))
+FORMAT = MockTokenizer().format(4096)       # the mock tokenizer's completion markers, room for long answers
+SUFFIX = list(FORMAT.suffix)                # the generation prompt: ends every request
+EOS = MockTokenizer.EOS
+
+
+def prompt(tokens):
+    """A request: `tokens`, then the generation prompt."""
+    return list(tokens) + SUFFIX
+
+
+def stream_of(log):
+    """The stream as `log` holds it, for `Verifier.check` and `check_chain`:
+    the log's certificate covering a bucket."""
+    return lambda bucket: next((c for c in log.certificates if c.covers(bucket)), None)
+
+
+def answer(tokens, fmt=FORMAT):
+    """What the mock engine answers to `prompt(tokens)`."""
+    return (list(tokens)[::-1] + [EOS])[:fmt.max_new_tokens]
 
 
 class ManualTicker(Ticker):
@@ -38,6 +59,35 @@ class ManualTicker(Ticker):
         self._bucket += 1
         self._event.set()
         self._event = asyncio.Event()
+
+
+class DelayedWire(Wire):
+    """The interlock's end of a long path: what it sends (syncs among it)
+    arrives `delay` seconds later, in order."""
+
+    def __init__(self, wire: Wire, delay: float):
+        self.wire, self.delay = wire, delay
+        self._queue: asyncio.Queue = asyncio.Queue()
+        self._task: asyncio.Task | None = None
+
+    async def send(self, packet: bytes) -> None:
+        if self._task is None:
+            self._task = asyncio.create_task(self._deliver())
+        self._queue.put_nowait((time.monotonic() + self.delay, packet))
+
+    async def _deliver(self) -> None:
+        while True:
+            due, packet = await self._queue.get()
+            await asyncio.sleep(due - time.monotonic())
+            await self.wire.send(packet)
+
+    async def recv(self) -> bytes:
+        return await self.wire.recv()
+
+    async def close(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+        await self.wire.close()
 
 
 async def settle(n: int = 8):
@@ -96,19 +146,22 @@ class Stack:
     """Frontend and compute through a software interlock on memory wires."""
 
     def __init__(self, params=P.Params(num_slot=8, bkt_num=20, bucket_ms=20), real=True, timeout=2.0, retries=1,
-                 engine=None):
+                 engine=None, fmt=FORMAT, co_wires=None, fe_log=None, ticker=None):
+        """`co_wires`: (compute's end, the interlock's end) of compute's wire, memory by default.
+        `fe_log`: the frontend's log, in memory by default. `ticker`: the interlock's clock, by `real` by default."""
         self.params = params
         self.fe_wire, il_fe = MemoryWire.pair()
-        self.co_wire, il_co = MemoryWire.pair()
-        self.ticker = RealTicker(params.bucket_ms) if real else ManualTicker()
+        self.co_wire, il_co = co_wires or MemoryWire.pair()
+        self.ticker = ticker or (RealTicker(params.bucket_ms) if real else ManualTicker())
         clocks = [SyncClock(params.bucket_ms) for _ in range(2)]
         self.il = SoftwareInterlock(params, il_fe, il_co, MAC, self.ticker)
-        self.fe_log = MemoryLog()
+        self.fe_log = MemoryLog() if fe_log is None else fe_log
+        self.fmt = fmt
         self.fe = Frontend(params, Dispatcher(params, self.fe_wire, clocks[0], self.fe_log, P.INBOUND),
-                           PairKeys(MASTER), self.fe_log, timeout=timeout, retries=retries)
-        self.engine = engine or MockEngine()
+                           PairKeys(MASTER), self.fe_log, fmt, timeout=timeout, retries=retries)
+        self.engine = engine or MockEngine(fmt)
         self.co = ComputeNode(params, Dispatcher(params, self.co_wire, clocks[1], MemoryLog(), P.OUTBOUND),
-                              PairKeys(MASTER), self.engine)
+                              PairKeys(MASTER), self.engine, fmt)
 
     async def __aenter__(self):
         await self.il.start()
@@ -120,3 +173,14 @@ class Stack:
         await self.fe.stop()
         await self.co.stop()
         await self.il.stop()
+
+
+async def lock_clocks(s: Stack) -> int:
+    """One completion, then both clocks locked: a bucket goes whole after
+    that (an unlocked sender sends only its first packet), and a packet
+    dropped is a loss only (an unlocked clock reads a drop as a miss and
+    steps its delay). The first bucket after what the frontend's log holds."""
+    await s.fe.complete(prompt([9]))
+    while not (s.fe.dispatcher.clock.locked and s.co.dispatcher.clock.locked):
+        await asyncio.sleep(0.01)
+    return 1 + max(b for d in P.DIRECTIONS for b in s.fe_log.buckets(d))

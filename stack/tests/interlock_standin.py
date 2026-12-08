@@ -1,5 +1,8 @@
 """The software interlock: stands in for the device on the link.
 
+A test stand-in for the FPGA interlock, used by the harness; not a
+deployable part of `ilstack`.
+
 One wire toward the frontend (the inbound port) and one toward compute (the
 outbound port). Every packet is checked against the validity rules of
 docs/verification-protocol.md as it arrives; what passes is forwarded at
@@ -11,9 +14,12 @@ Buckets tick on the interlock's own clock. When a bucket closes, each
 direction's records become its `bkt_digest` and each direction's sender gets
 a sync packet: the closed bucket, the slot of the first packet accepted in it
 and the timer value at that header. Every BKT_NUM buckets the two runs of
-bucket digests become a certificate, chained to the previous one by its tag
-and carrying the latched nonce, signed with the MAC key and sent toward the
-frontend. Nothing else is stored.
+bucket digests become a certificate, chained to the previous one by its tag,
+signed with the MAC key and sent toward the frontend. As on the device, the
+interval is closed one bucket after its end (its last bucket drains in the
+next one), and the certificate carries the nonce latched last by then: one
+latched in the first bucket after the interval still goes into it. Nothing
+else is stored.
 """
 from __future__ import annotations
 
@@ -22,11 +28,11 @@ import logging
 import os
 import sys
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 from dataclasses import dataclass, field
 
-from . import packet as P
-from .wire import Wire, WireClosed
+from ilstack import packet as P
+from ilstack.wire import Wire, WireClosed
 
 log = logging.getLogger(__name__)
 
@@ -102,7 +108,9 @@ class SoftwareInterlock:
         self.mac_key = mac_key
         self.ticker = ticker or RealTicker(params.bucket_ms)
         self.counters = {d: Counters() for d in P.DIRECTIONS}
-        self.nonce = bytes(16)
+        self.nonce = bytes(16)                                    # the nonce latched last
+        self._latched: deque[tuple[int, bytes]] = deque()         # (bucket, nonce): latched, not yet sampled
+        self._carried = bytes(16)                                 # NONCE of the last certificate: carried on
         self.closed = -1                                          # the last bucket closed
         self.last_tag = bytes(32)                                 # CHAIN for the next certificate
         self.certificates_built = 0
@@ -152,6 +160,7 @@ class SoftwareInterlock:
             if direction != P.INBOUND:
                 return self._drop(c, "type", direction, "nonce on the outbound port")
             self.nonce = pkt.nonce
+            self._latched.append((now, pkt.nonce))                 # sampled by the first interval closed after `now`
             c.nonces += 1
             return None                                            # latched, never forwarded
         if not isinstance(pkt, P.Traffic):
@@ -183,7 +192,8 @@ class SoftwareInterlock:
     def _drop(self, c: Counters, rule: str, direction: int, detail: str) -> None:
         c.dropped[rule] += 1
         if self._trace:
-            print(f"TRACE drop {rule} {'inbound' if direction == P.INBOUND else 'outbound'}: {detail}", file=self._trace)
+            print(f"TRACE drop {rule} {'inbound' if direction == P.INBOUND else 'outbound'}: {detail} at {time.monotonic():.6f}",
+                  file=self._trace)
         return None
 
     # --- buckets and certificates --------------------------------------------
@@ -195,6 +205,10 @@ class SoftwareInterlock:
                 await self.close_bucket(self.closed + 1)
 
     async def close_bucket(self, bucket: int) -> None:
+        """Syncs for `bucket`, once it is over; first the certificate for the
+        interval that ended where `bucket` started, if one did."""
+        if bucket >= self.params.bkt_num and bucket % self.params.bkt_num == 0:
+            await self._certify(bucket - self.params.bkt_num)
         self.closed = bucket
         for d in P.DIRECTIONS:
             b = self._buckets.pop((d, bucket), _Bucket())
@@ -202,11 +216,15 @@ class SoftwareInterlock:
             if self._trace and os.environ.get("ILSTACK_TRACE_SYNCS"):
                 print(f"TRACE sync {d} {bucket} {time.monotonic():.6f}", file=self._trace)
             await self.wires[d].send(P.Sync(d, bucket, b.first_slot, b.delta).pack())
-        if (bucket + 1) % self.params.bkt_num == 0:
-            await self._certify(bucket + 1 - self.params.bkt_num)
 
     async def _certify(self, bkt_start: int) -> None:
-        cert = P.Certificate(P.VERSION, self.params.device, bkt_start, self.params.bkt_num, self.nonce,
+        """The certificate for the interval from `bkt_start`, built once the
+        bucket after its end is over: it samples the nonce latched last in a
+        bucket up to that one, so a nonce checked later waits for the next
+        interval however late the ticks run."""
+        while self._latched and self._latched[0][0] <= bkt_start + self.params.bkt_num:
+            self._carried = self._latched.popleft()[1]
+        cert = P.Certificate(P.VERSION, self.params.device, bkt_start, self.params.bkt_num, self._carried,
                              P.cert_digest(self._digests[P.INBOUND]), P.cert_digest(self._digests[P.OUTBOUND]),
                              self.last_tag).signed(self.mac_key)
         self._digests = {d: [] for d in P.DIRECTIONS}

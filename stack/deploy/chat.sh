@@ -6,6 +6,7 @@
 LOGIN=${LOGIN:-peter_drotos@vcf.lucidcomputing.ai}
 URL=${URL:-https://static.144.148.104.178.clients.your-server.de}
 MODEL=${MODEL:-mock}
+MAX_TOKENS=${MAX_TOKENS:-}      # empty: the deployment's --max-new-tokens; more than that is refused (400)
 
 say() { printf '%s\n' "$*" >&2; }
 health() { curl -s -m 10 "$URL/health" 2>/dev/null | python3 -c '
@@ -16,22 +17,28 @@ except Exception:
     sys.exit(1)
 f, c = h["frontend"], h["clock"]
 lock = "locked" if c.get("locked") else "not locked"
-print("completions %d, retries %d, lost %d, timeouts %d, certificates ok %d mismatched %d, clock %s" % (
-    f["completions"], f["retries"], f["lost"], f["timeouts"], f["certificates_ok"], f["certificates_mismatched"], lock))
+print("completions %d, retries %d, lost %d, refused %d, timeouts %d, certificates ok %d mismatched %d, clock %s" % (
+    f["completions"], f["retries"], f["lost"], f["refused"], f["timeouts"], f["certificates_ok"],
+    f["certificates_mismatched"], lock))
 sys.exit(0 if h.get("status") == "ok" else 1)'; }
 
 say "fetching the API key from the cluster"
-KEY=$(ssh -o BatchMode=yes -o ConnectTimeout=20 "$LOGIN" 'cat ilstack/keys/api.key' 2>/dev/null)
+KEY=$(ssh -n -o BatchMode=yes -o ConnectTimeout=20 "$LOGIN" 'cat ilstack/keys/api.key' 2>/dev/null)
 [ -n "$KEY" ] || { say "ERROR: could not read the API key over ssh"; exit 1; }
 
 H=$(health)
-if [ -n "$H" ]; then say "OK: $H"; else say "ERROR: the stack is not answering at $URL (start it on the cluster: cd ilstack; IL=\$(sbatch --parsable il.sbatch); sbatch --dependency=after:\$IL fe.sbatch; sbatch --gpus=0 --dependency=after:\$IL co.sbatch)"; exit 1; fi
+if [ -n "$H" ]; then say "OK: $H"; else say "ERROR: the stack is not answering at $URL (stack/README.md has how to start it)"; exit 1; fi
 
 say "type a message and press return (empty line ends):"
 while IFS= read -r -p '> ' MSG; do
   [ -z "$MSG" ] && break
   T0=$(python3 -c 'import time; print(time.time())')
-  RESP=$(python3 -c 'import json, sys; print(json.dumps({"model": sys.argv[1], "messages": [{"role": "user", "content": sys.argv[2]}], "max_tokens": 256}))' "$MODEL" "$MSG" |
+  RESP=$(python3 -c '
+import json, sys
+r = {"model": sys.argv[1], "messages": [{"role": "user", "content": sys.argv[2]}]}
+if sys.argv[3]:
+    r["max_tokens"] = int(sys.argv[3])
+print(json.dumps(r))' "$MODEL" "$MSG" "$MAX_TOKENS" |
     curl -s -m 60 -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d @- "$URL/v1/chat/completions")
   T1=$(python3 -c 'import time; print(time.time())')
   python3 -c '

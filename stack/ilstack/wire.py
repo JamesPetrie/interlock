@@ -3,8 +3,8 @@
 A wire carries whole packets, in order, both ways: `send(packet)` and
 `recv() -> packet`. `MemoryWire.pair()` gives two connected ends for tests.
 `TcpWire` is the TCP tunnel of the first phases, each packet framed by its
-own length field (`packet.frame_length`). A tap wire comes later with the
-same interface.
+own length field (`packet.frame_length`). `TapWire` carries the FPGA's
+802.3 LENGTH frames through a tap device.
 """
 from __future__ import annotations
 
@@ -171,17 +171,16 @@ class TcpServerWire(Wire):
             self._server.close()
 
 
-class RawWire(Wire):
-    """The FPGA's wire inside the event loop: raw 802.3 frames on an
-    interface (see `pacer.RawLink`), received through the loop's reader,
-    and whole buckets sent in one call with departure times for the
-    interface's queue to honour (`send_bucket`)."""
+class TapWire(Wire):
+    """The FPGA's frames through a tap device inside the event loop (see
+    `links.TapLink`): `spec` is `tap:<tap>,dst=<peer NIC>,src=<own NIC>`.
+    Received through the loop's reader; sent one frame per write. There is
+    no connection: a frame sent while the peer's tap is
+    detached is lost, like one sent into a dead link."""
 
-    def __init__(self, iface: str, direction: int, clockid: int | None = None):
-        from .links import RawLink
-        self.link = RawLink(iface, direction)
-        if clockid is not None:
-            self.link.departure_times(clockid)
+    def __init__(self, spec: str, fd: int | None = None):
+        from .links import TapLink
+        self.link = TapLink.from_spec(spec, fd)
         self._queue: asyncio.Queue[bytes | None] = asyncio.Queue()
         self._loop = asyncio.get_event_loop()
         self._loop.add_reader(self.link.fileno(), self._readable)
@@ -189,18 +188,18 @@ class RawWire(Wire):
     def _readable(self) -> None:
         packets = self.link.recv_packets()
         if packets is None:
+            self._loop.remove_reader(self.link.fileno())
             self._queue.put_nowait(None)
             return
         for raw in packets:
             self._queue.put_nowait(raw)
 
+    @property
+    def skipped(self) -> int:
+        return self.link.skipped
+
     async def send(self, packet: bytes) -> None:
         self.link.send(packet)
-
-    def send_bucket(self, frames: list[bytes], when: float | list[float] | None) -> None:
-        """One call for the bucket; `when`: its departure time (monotonic
-        seconds, or the clock given at construction), or one per frame."""
-        self.link.send_many(frames, when)
 
     async def recv(self) -> bytes:
         raw = await self._queue.get()
@@ -209,5 +208,6 @@ class RawWire(Wire):
         return raw
 
     async def close(self) -> None:
-        self._loop.remove_reader(self.link.fileno())
-        self.link.sock.close()
+        if self.link.fd >= 0:
+            self._loop.remove_reader(self.link.fileno())
+            self.link.close()

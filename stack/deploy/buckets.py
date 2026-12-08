@@ -1,5 +1,6 @@
-"""Per-bucket occupancy and landing from the interlock's trace (ILSTACK_TRACE=1):
-packets per bucket, where the first and the last slot of a bucket landed, and drops."""
+"""Per-bucket occupancy and landing from the trace of the interlock stand-in
+(tests/interlock_standin.py, ILSTACK_TRACE): packets per bucket, where the first and
+the last slot of a bucket landed, and drops."""
 import re
 import sys
 from collections import defaultdict
