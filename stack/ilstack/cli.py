@@ -390,6 +390,11 @@ async def compute(a) -> None:
     node = ComputeNode(params, await _dispatcher(a, params, MemoryLog(), P.OUTBOUND),
                        pair, engine, fmt)
     stop = _Stop("compute", node.dispatcher.pacer_gone)
+
+    def statistics() -> None:
+        """The statistics line: each `STATS_PERIOD`, and once more after the stop."""
+        log.info("compute %s dispatcher %s clock %s builder %s", vars(node.stats), vars(node.dispatcher.stats),
+                 node.dispatcher.clock_stats(), node.dispatcher.builder_stats())
     await node.start()
     try:
         from .runtime import gc_watch
@@ -411,10 +416,10 @@ async def compute(a) -> None:
             try:
                 await asyncio.wait_for(stop.asked.wait(), STATS_PERIOD)
             except asyncio.TimeoutError:
-                log.info("compute %s dispatcher %s clock %s builder %s", vars(node.stats), vars(node.dispatcher.stats),
-                         node.dispatcher.clock_stats(), node.dispatcher.builder_stats())
+                statistics()
     finally:
         await node.stop()
+        statistics()                                # the last window, up to the stop
     stop.done()
 
 
@@ -446,6 +451,11 @@ async def frontend(a) -> None:
     fe = Frontend(params, await _dispatcher(a, params, store, P.INBOUND),
                   PairKeys(master), store, fmt, timeout=a.timeout, retries=a.retries)
     stop = _Stop("frontend", fe.dispatcher.pacer_gone)
+
+    def statistics() -> None:
+        """What `/health` shows, each `STATS_PERIOD` and once more after the
+        stop; each line starts the next window of the measures."""
+        log.info("%s", " ".join(f"{k} {v}" for k, v in fe.statistics(reset=True).items()))
     await fe.start()
     prover = watch = report = None
     try:
@@ -467,13 +477,12 @@ async def frontend(a) -> None:
             await stop.asked.wait()
             server.should_exit = True
 
-        async def statistics() -> None:
-            """What `/health` shows, each `STATS_PERIOD`; each line starts the next window of the measures."""
+        async def periodic_statistics() -> None:
             while True:
                 await asyncio.sleep(STATS_PERIOD)
-                log.info("%s", " ".join(f"{k} {v}" for k, v in fe.statistics(reset=True).items()))
+                statistics()
         watch = asyncio.create_task(stop_serving())
-        report = asyncio.create_task(statistics())
+        report = asyncio.create_task(periodic_statistics())
         await server.serve()
     finally:
         for task in (watch, report):
@@ -482,6 +491,7 @@ async def frontend(a) -> None:
         if prover is not None:
             prover.close()
         await fe.stop()
+        statistics()                                # the last window, up to the stop
     stop.done()
 
 
@@ -642,8 +652,9 @@ def _failure(e: Exception) -> str:
 
 
 def _rate(certifier: float, low: float, high: float) -> str:
-    """How far the bucket counter's time between two anchors lies outside
-    what the verifier's clock allows (`Verifier.elapsed`)."""
+    """How far the bucket counter's time over the anchoring interval, from
+    the last anchor to the new one, lies outside what the verifier's clock
+    allows (`Verifier.elapsed`)."""
     from .verifier import DRIFT, NONCE_LAG
     off = f"{low - certifier:.6f} s behind" if certifier < low else f"{certifier - high:.6f} s ahead"
     return (f"{certifier:.6f} s by the buckets from the last anchor's interval to this one's, {low:.6f} to {high:.6f} s "
@@ -896,13 +907,14 @@ def _standing(interval: float, one) -> int:
 
 
 def verify(a) -> int:
-    """Challenges over a period between two anchors of one stream from the
-    anchor log (`ilstack anchor` makes them): by default the log's last two,
-    or the two --between names; the buckets after the first one's interval
-    up to the end of the second one's. It sends no nonce and writes nothing,
-    so a period can be challenged by any number of runs. Each finding a
-    line. Every packet opened (the challenged one, the one it references,
-    those of a proof's lists) counts only under the stream's own certificate
+    """Challenges over an anchored period, between two anchors of one
+    stream from the anchor log (`ilstack anchor` makes them): by default the
+    log's last two, or the two --between names; the buckets after the first
+    one's interval up to the end of the second one's. It sends no nonce and
+    writes nothing, so an anchored period can be challenged by any number of
+    runs. Each finding a line. Every packet opened (the challenged one, the
+    one it references, those of a proof's lists) counts only under the
+    stream's own certificate
     for its bucket, found by CHAIN from the stream's anchors, outside the
     period too, back to the stream's first anchor; a packet opened in a
     bucket without one fails the challenge. The draw covers every bucket of
@@ -926,16 +938,17 @@ def verify(a) -> int:
     waited for; the replies are collected in order and their proofs checked
     by up to --zkp-jobs runs of the verify command at once, and the lines
     come in the challenges' order. A verify command that gives no verdict
-    (`zkp.NoVerdict`) ends the run with an error at that challenge's turn:
-    no line and no charge for it, none for those after it, and no check
-    started after that one.
+    (`zkp.NoVerdict`) ends the run with an error at that challenge's turn,
+    a line on standard error and exit status `zkp.NO_VERDICT`: no line and
+    no charge for it, none for those after it, and no check started after
+    that one.
 
     A test aid: with --position the challenges are the positions named, in
     the order given, in place of drawn ones. Each must be one a draw could
     give, a bucket of the period; the first that is not is refused, with the
     period's buckets, before any challenge is sent."""
     from .verifier import Chain, Charge, NotOpened, Opening, StreamCertificates, Verifier
-    from .zkp import NoVerdict
+    from .zkp import NO_VERDICT, NoVerdict
     zkp = shlex.split(a.zkp_verify) if a.zkp_verify else None
     if zkp is not None and not a.model_hash:
         raise SystemExit("--zkp-verify needs --model-hash")
@@ -953,11 +966,12 @@ def verify(a) -> int:
     v = Verifier(_key(a.keys, "mac.key"), params, list(book.anchors), list(book.nonces), fill_chance=a.fill_chance)
     n = params.bkt_num
 
-    # 1. the period: two anchors of one stream, the first before the second
+    # 1. the anchored period: two anchors of one stream, the first before the second
     count = len(v.anchors)
     if count < 2:
-        raise SystemExit(f"verify: the anchor log holds {count} anchor{'' if count == 1 else 's'}; a period lies "
-                         f"between two anchors of one stream (ilstack anchor makes them); nothing challenged")
+        raise SystemExit(f"verify: the anchor log holds {count} anchor{'' if count == 1 else 's'}; an anchored "
+                         f"period lies between two anchors of one stream (ilstack anchor makes them); nothing "
+                         f"challenged")
     first, second = a.between or (count - 1, count)
     if not (1 <= first <= count and 1 <= second <= count):
         raise SystemExit(f"verify: --between {first} {second}: the anchor log holds anchors 1..{count}; nothing "
@@ -969,8 +983,9 @@ def verify(a) -> int:
     if before.stream != after.stream:
         named = (f"--between {first} {second}: anchors {first} and {second}" if a.between else
                  f"the anchor log's last two anchors, {first} and {second},")
-        raise SystemExit(f"verify: {named} are of streams {before.stream} and {after.stream}; a period lies within "
-                         f"one stream" + ("" if a.between else ", --between names one") + "; nothing challenged")
+        raise SystemExit(f"verify: {named} are of streams {before.stream} and {after.stream}; an anchored period "
+                         f"lies within one stream" + ("" if a.between else ", --between names one")
+                         + "; nothing challenged")
 
     # 2. the range: every bucket of the period, with the stream's certificates for it, by CHAIN between the two
     try:
@@ -978,7 +993,7 @@ def verify(a) -> int:
     except (OSError, KeyError, TypeError, ValueError) as e:
         raise SystemExit(f"verify: no certificates from the frontend ({_failure(e)}); nothing challenged")
     cov = v.coverage(before, after, held)
-    print(f"period: anchors {first} and {second} of the anchor log, stream {after.stream}")
+    print(f"anchored period: anchors {first} and {second} of the anchor log, stream {after.stream}")
     print(f"range: buckets {cov.low}..{cov.top}, {cov.covered} of them with a certificate of the stream")
     for lo, hi in cov.missing:
         print(f"no certificate for buckets {lo}..{hi}: in the draw, a challenge there is charged the most its slot "
@@ -1018,14 +1033,16 @@ def verify(a) -> int:
             del unsent[0]
 
     def wait(reply, since):
-        """A challenge's reply (opening, and proof or error), polled for up
-        to --zkp-timeout from `since`. None: no reply in time."""
+        """A challenge's reply (opening, and proof or error): the one sent
+        back when it is whole, else polled for at once and then every --poll
+        seconds, up to --zkp-timeout from `since`. None: no reply in time."""
         deadline = since + a.zkp_timeout
         while reply["status"] != "done":
-            if time.monotonic() >= deadline:
-                return None
-            time.sleep(a.poll)
             reply = call(f"/verifier/challenge/{reply['id']}")
+            if reply["status"] != "done":
+                if time.monotonic() >= deadline:
+                    return None
+                time.sleep(a.poll)
         return reply
 
     def fetch(i, reply) -> dict[str, object]:
@@ -1222,8 +1239,10 @@ def verify(a) -> int:
         try:
             line, how, asked, cause, charge = challenged(i, d, bucket, slot) if zkp is None else done[i].result()
         except NoVerdict as e:
-            raise SystemExit(f"verify: challenge {i + 1}: bucket {bucket} slot {slot}: NO VERDICT, nothing charged: {e}; "
-                             f"the run ends here (fix the verify command, then challenge again)") from None
+            sys.stdout.flush()                                  # the lines before it come first
+            print(f"verify: challenge {i + 1}: bucket {bucket} slot {slot}: NO VERDICT, nothing charged: {e}; "
+                  f"the run ends here (fix the verify command, then challenge again)", file=sys.stderr)
+            return NO_VERDICT
         except (OSError, KeyError, TypeError, ValueError) as e:    # OSError: HTTP errors, a frontend gone, timeouts
             cause = _failure(e)                                 # once: it reads an HTTP error's body
             line, how, asked, charge = f"FAILED ({cause})", "failed", 0, None
@@ -1263,6 +1282,8 @@ def timing_stub(a) -> None:
 
 async def timing_send(a) -> None:
     from .timing import run_send
+    if a.slots > a.num_slot:
+        raise SystemExit(f"--slots must be at most --num-slot ({a.num_slot}): a bucket has no more slots")
     host, port = _hostport(a.stub)
     core = pacer_core(a.core)
     params = P.Params(num_slot=a.num_slot, bkt_num=a.bkt_num, bucket_ms=a.bucket_ms)
@@ -1388,11 +1409,12 @@ def main(argv=None) -> None:
                     "INT; a round without an anchor says why and the run goes on, to end with exit status 1 "
                     "(default: one anchor a run)")
 
-    v = sub.add_parser("verify", help="challenge and verify a period between two anchors against a frontend")
+    v = sub.add_parser("verify", help="challenge and verify an anchored period, between two anchors, against a "
+                       "frontend")
     _add_verifier(v, "the anchors `ilstack anchor` wrote; read, never written")
-    v.add_argument("--between", type=int, nargs=2, default=None, metavar=("A", "B"), help="the period challenged: the "
-                   "buckets after anchor A's interval up to the end of anchor B's, two anchors of one stream numbered "
-                   "as `ilstack anchor` prints them, A before B (default: the anchor log's last two)")
+    v.add_argument("--between", type=int, nargs=2, default=None, metavar=("A", "B"), help="the anchored period "
+                   "challenged: the buckets after anchor A's interval up to the end of anchor B's, two anchors of one "
+                   "stream numbered as `ilstack anchor` prints them, A before B (default: the anchor log's last two)")
     named = v.add_mutually_exclusive_group()
     named.add_argument("-n", type=int, default=None, help="challenges, at positions drawn at random (default 8)")
     named.add_argument("--position", type=_position, action="append", default=None, metavar="BUCKET:SLOT",
@@ -1442,7 +1464,7 @@ def main(argv=None) -> None:
     tx.add_argument("--bucket-ms", type=float, default=1.0)
     tx.add_argument("--bkt-num", type=int, default=1000)
     tx.add_argument("--num-slot", type=int, default=64)
-    tx.add_argument("--slots", type=int, default=32, help="packets per bucket")
+    tx.add_argument("--slots", type=int, default=32, help="packets per bucket, at most --num-slot")
     tx.add_argument("--buckets", type=int, default=1000, help="how many buckets to send")
     tx.add_argument("--target", type=float, default=0.1)
     tx.add_argument("--release", choices=["process"], default="process",

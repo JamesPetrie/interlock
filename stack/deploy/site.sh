@@ -11,8 +11,8 @@
 #   IL_VERINF_ENV  the virtualenv the proof jobs run in (default ~/VerInf/venv)
 #   IL_FPE         FlashPro Express, the board's programming tool, on the programmer node (default ~/fpe/Libero)
 # Everything it sets is exported, IL_SITE too (a relative path as an absolute one), so that jobs submitted from here
-# find the same. Returns 1 with one
-# line on standard error when IL_SITE is unset or names no site file, or a line of the file is no NAME=value.
+# find the same. Returns 1 with one line on standard error when IL_SITE is unset or names no site file, or a line of
+# the file is no NAME=value.
 _site_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sites"
 case "${IL_SITE:-}" in
   /*)  _site_file=$IL_SITE ;;

@@ -12,7 +12,7 @@ cluster holds of it. The commands are in [`stack/README.md`](../README.md).
 | Stack code | This repo. | A copy synced for the run. Nothing is edited there: a fix is made in the repo and the copy is synced again. |
 | VerInf | The fork's `vcf-integration` branch, cloned beside this repo wherever the repo is worked on. | A checkout of the commit the stack is tested with, set up as VerInf's README says. |
 | Model weights | Hugging Face, as VerInf's README says. | A download. `IL_MODEL` names its path. |
-| FPGA image | Built on the Hetzner box from the board's gateware branch, kept there with its checksum and build log. | A copy for programming. |
+| FPGA image | Built on the Hetzner box from the board's gateware branch, kept there with its checksum and build log. Beside it the second image that a restart of the board programs first. | A copy of each for programming. |
 | Programming tool | The FlashPro Express of the Hetzner box's Libero install. | A copy of it. |
 | Python environment | `pyproject.toml`, unpinned as in VerInf: torch and vLLM have to match the location's GPUs. | Installed from it. `deploy/sites/<site>.freeze.txt` is the set a location was tested with, for reference. |
 | Keys | None. | The start scripts generate the keys that are missing. The MAC key is the image's and comes with the board's settings in `deploy/tap.sh`. |

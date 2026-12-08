@@ -16,12 +16,15 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import logging
 import os
 import socket
 import struct
 import time
 
 from . import packet as P
+
+log = logging.getLogger(__name__)
 
 WIRE_BYTES = 1538              # one full packet on an Ethernet wire: frame, preamble, gap
 SO_SNDBUFFORCE = 32            # Linux: a send buffer beyond wmem_max, for a privileged socket
@@ -382,13 +385,18 @@ def open_link(host: str, port: int, direction: int):
 
 
 def _connect(host: str, port: int, retries: int = 300, delay: float = 0.2) -> socket.socket:
+    """The TCP link, tried every `delay` seconds up to `retries` times; a
+    first try that fails is logged once, with what it waits for."""
     for attempt in range(retries):
         try:
             s = socket.create_connection((host, port))
             s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             return s
-        except OSError:
+        except OSError as e:
             if attempt == retries - 1:
                 raise
+            if not attempt:
+                log.warning("no link to %s:%d yet (%s): waiting for it to take the connection, a try every %g s for up "
+                            "to %g s", host, port, e, delay, retries * delay)
             time.sleep(delay)
     raise AssertionError("unreachable")

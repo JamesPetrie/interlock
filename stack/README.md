@@ -66,7 +66,7 @@ ilstack anchor $V --link-mbps 1000     # the first anchor, before the first requ
 curl localhost:8000/v1/chat/completions -H "Authorization: Bearer $(cat keys/api.key)" \
   -H 'Content-Type: application/json' -d '{"messages":[{"role":"user","content":"hi"}],"max_tokens":8}'
 ilstack anchor $V --link-mbps 1000     # a second anchor, after the answer
-ilstack verify $V -n 8                 # challenges in the period between the two
+ilstack verify $V -n 8                 # challenges in the anchored period between the two
 ```
 
 `anchor` makes one anchor a run and writes it to the file named by
@@ -75,7 +75,7 @@ stays up and makes one each anchoring interval until it is stopped. It prints th
 charge for time outside an anchored stream, at the link's full rate
 (`--link-mbps`). Its exit status is 1 when it makes no anchor or a new
 stream fails its start check, in any round of a standing run. `verify` challenges `-n` random positions in
-the period between two anchors of that file, the last two unless
+an anchored period, the one between two anchors of that file, the last two unless
 `--between` names two by their numbers, and prints each slot's charge in
 bits (response slots only: `--direction inbound` checks request slots,
 which carry no charge). Its exit status is 0 when every check passed: only
@@ -128,8 +128,8 @@ sweep: the round trip it is trying (`assumed_delay_ms`), the one it found
 also reports how long the log's file operations took (`log_io`) and how late
 the event loop woke a task (`event_loop_lag`): in the window since the
 frontend's last statistics line and, as `all_*`, since the start. The
-frontend logs what `/health` shows every `STATS_PERIOD`, as compute logs its
-own statistics.
+frontend logs what `/health` shows every `STATS_PERIOD` and once more when
+it stops, as compute logs its own statistics.
 
 A node's log lines are written by a thread of their own, the HTTP server's
 among them: the output is a file on a network filesystem, where a write can
@@ -206,8 +206,8 @@ ilstack verify   ... --zkp-verify 'CMD' --model-hash HASH [--proof-dir DIR] [--z
   both have to be accepted. Verdict and U are printed per challenge.
   One status is neither: 75 says the command could not make its check. That
   is no verdict, as is a command that cannot be started, is ended by a
-  signal or runs out of time (`--zkp-timeout`). `verify` then ends with an
-  error and charges nothing for that challenge.
+  signal or runs out of time (`--zkp-timeout`). `verify` then ends with
+  status 75 itself and charges nothing for that challenge.
 
 A later packet's U is the difference of its two proofs' U and rests on an
 assumption about the prover. **TODO, must be fixed** (`docs/zkp_draft.md`,
@@ -293,7 +293,9 @@ bash ~/ilstack/stack/deploy/board/check.sh
 `program.sh` runs one programming job on the programmer node and prints its
 verdict and the board's UART lines. The interlock's evaluation IP stops
 about 4 h after the board is programmed. Programming the same image again
-does not bring it back, so `--restart` programs another image first.
+does not bring it back, so `--restart` programs another image first. The
+one known to work is the design with the reset sequencer; the same design
+built with another seed does not.
 `check.sh` sends nothing: it listens on both nodes at the board and reads
 the UART, and says for each side whether syncs and certificates arrive and
 whether the certificates' tags hold under `MAC_KEY`.
@@ -301,7 +303,7 @@ whether the certificates' tags hold under `MAC_KEY`.
 The rehearsal is the first run at a new location and after a new image. It
 needs no GPU: `deploy/rehearse.sh` starts the pair with the mock engine,
 makes an anchor, puts load on the pair, makes a second anchor, challenges
-random positions in the period between the two and stops the pair. It
+random positions in the anchored period between the two and stops the pair. It
 detaches from the session that starts it and writes one line per milestone
 to a progress file; its header lists the settings. `ANCHOR_LOG` is the
 anchor log of the board session: a new file only right after the board is
@@ -377,7 +379,9 @@ anchor, challenges one packet of the response (`PACKET`, the first by
 default) with its proof, or with its two proofs for a later packet, and
 stops the pair. Each proof is checked in a CPU job of its own
 (`deploy/verinf/zkp-verify-job.sh`). It detaches and reports like the
-rehearsal; its header lists the settings.
+rehearsal; its header lists the settings. When a check could not be made,
+its last line says `NO VERDICT` instead of `FAILED` and its exit status is
+75.
 
 ```
 ANCHOR_LOG=<file> bash ~/ilstack/stack/deploy/exchange.sh

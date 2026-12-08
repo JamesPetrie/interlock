@@ -406,7 +406,13 @@ def test_a_response_is_given_up_after_the_bound():
 def test_the_rest_of_a_superseded_send_is_harmless_at_the_frontend():
     """The resend completes the request. The superseded send's packets before
     the lost one stay an open message in the frontend's assembler until its
-    bound pushes it out; the one after it has no key there."""
+    bound pushes it out; the one after it has no key there. An exchange in
+    which compute's sender refused a packet (its event loop woke too late for
+    a bucket) does not show this: the refusal sends the response again for
+    free before the loss counts, or the third packet never goes. It is
+    repeated on a new stack."""
+    shown = []
+
     async def main():
         async with Stack() as s:
             s.co.dispatcher.builder.max_slots = 1
@@ -421,8 +427,11 @@ def test_the_rest_of_a_superseded_send_is_harmless_at_the_frontend():
                 return False
             s.co_wire.drop = drop_the_middle
             asm = s.fe.assembler
+            refused = s.co.dispatcher.stats.refused
             open_before, unknown_before = len(asm._open), asm.stats.unknown_key
             assert await s.fe.complete(prompt(long)) == M.Response(answer(long), "stop")
+            if s.co.dispatcher.stats.refused > refused:
+                return
             assert s.co.stats.resent >= 1 and s.fe.stats.timeouts == 0 and s.fe.stats.unknown_responses == 0
             assert asm.stats.unknown_key > unknown_before                # the third packet: its chain is broken
             assert len(asm._open) > open_before                          # the first packet's open message stays
@@ -430,7 +439,12 @@ def test_the_rest_of_a_superseded_send_is_harmless_at_the_frontend():
             expired = asm.stats.expired
             assert await s.fe.complete(prompt(long)) == M.Response(answer(long), "stop")
             assert asm.stats.expired > expired and len(asm._open) <= 1   # pushed out by the next response
-    run(main())
+            shown.append(True)
+    for _ in range(5):
+        run(main())
+        if shown:
+            break
+    assert shown, "compute's sender refused a packet in each of 5 exchanges"
 
 
 def test_a_second_whole_copy_of_a_response_is_harmless_at_the_frontend():

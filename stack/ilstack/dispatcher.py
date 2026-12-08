@@ -651,6 +651,9 @@ class ProcessDispatcher(Dispatcher):
             self._apply_sync(P.parse(body[:P.HEADER_SIZE]))      # built after the read (`_receiver`)
         elif kind == b"C":
             st = json.loads(body)
+            if "pacer" in st:                                   # its first, sent once its link is open
+                host, port = self._connect
+                log.info("pacer: link to %s up (%s)", f"{host}:{port}" if port else host, st["pacer"])
             events = st.pop("events", ())
             for what, n in st.pop("event_counts", {}).items():  # all of them: the list holds the latest only
                 self.stats.pacer_events += n

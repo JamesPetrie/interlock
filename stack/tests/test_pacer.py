@@ -593,13 +593,55 @@ def test_a_target_at_the_guard_is_refused_at_start_up(cmd):
     cli._check_target(1 - GUARD - 1e-6)                                # just below it: accepted
 
 
+def test_a_link_whose_port_refuses_at_first_is_waited_for_with_one_line(caplog):
+    """The pacer's TCP link: the first try that fails says what it waits for,
+    the tries after it say nothing, and the link opens once the port takes
+    it."""
+    from ilstack import links
+    free = socket.socket()
+    free.bind(("127.0.0.1", 0))
+    port = free.getsockname()[1]
+    free.close()                                                       # nothing there: refused
+    sk = socket.socket()
+    sk.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+
+    def listen_later():
+        time.sleep(0.3)
+        sk.bind(("127.0.0.1", port))
+        sk.listen()
+    threading.Thread(target=listen_later, daemon=True).start()
+    try:
+        with caplog.at_level(logging.WARNING, logger="ilstack.links"):
+            link = links._connect("127.0.0.1", port, retries=100, delay=0.05)
+        link.close()
+    finally:
+        sk.close()
+    msgs = [r.getMessage() for r in caplog.records if r.name == "ilstack.links"]
+    assert len(msgs) == 1 and msgs[0].startswith(f"no link to 127.0.0.1:{port} yet (") and msgs[0].endswith(
+        "): waiting for it to take the connection, a try every 0.05 s for up to 5 s"), msgs
+
+
+def test_timing_send_refuses_more_packets_per_bucket_than_it_has_slots():
+    """Refused before anything starts, in one line: the pacer would send
+    fewer packets per bucket than asked. Without --slots, or with as many as
+    there are, it goes on (here to a stub address it cannot read)."""
+    from ilstack import cli
+    with pytest.raises(SystemExit) as e:
+        cli.main(["timing-send", "--num-slot", "64", "--slots", "65"])
+    assert e.value.code == "--slots must be at most --num-slot (64): a bucket has no more slots"
+    for slots in ([], ["--slots", "64"]):
+        with pytest.raises(ValueError, match="invalid literal for int"):
+            cli.main(["timing-send", "--num-slot", "64", *slots, "--stub", "127.0.0.1:no-port"])
+
+
 @pytest.mark.parametrize("cmd,sig", [("frontend", signal.SIGTERM), ("frontend", signal.SIGINT), ("compute", signal.SIGTERM)])
 def test_a_node_stopped_by_a_signal_shuts_down_and_exits_0(cmd, sig, tmp_path):
     """TERM or INT (Ctrl+C), sent to the node's whole process group, which
-    reaches its pacer too: the node runs its own shutdown to the end and
-    exits with status 0, and its pacer leaves when the main process closes
-    the pipe, its trace written out (the frontend has sent a nonce, so its
-    pacer's trace has lines to lose)."""
+    reaches its pacer too: the node runs its own shutdown to the end, logs
+    its statistics line for the time since the last one (here: since the
+    start, shorter than a period) and exits with status 0, and its pacer
+    leaves when the main process closes the pipe, its trace written out (the
+    frontend has sent a nonce, so its pacer's trace has lines to lose)."""
     from ilstack import cli
     params = P.Params(num_slot=8, bkt_num=20, bucket_ms=10)
     cli.main(["keygen", str(tmp_path)])
@@ -619,7 +661,7 @@ def test_a_node_stopped_by_a_signal_shuts_down_and_exits_0(cmd, sig, tmp_path):
         co_port = await TcpServerWire.listen("127.0.0.1", 0)
         il = SoftwareInterlock(params, fe_port, co_port, MAC, RealTicker(params.bucket_ms))
         await il.start()
-        port = (fe_port if cmd == "frontend" else co_port).port
+        port = out["port"] = (fe_port if cmd == "frontend" else co_port).port
         extra = ["--http", "127.0.0.1:0", "--api-keys", "k"] if cmd == "frontend" else []
         proc = await asyncio.create_subprocess_exec(
             sys.executable, "-m", "ilstack.cli", cmd, "--keys", str(tmp_path), "--interlock", f"127.0.0.1:{port}",
@@ -649,6 +691,11 @@ def test_a_node_stopped_by_a_signal_shuts_down_and_exits_0(cmd, sig, tmp_path):
     assert out["code"] == 0, log
     assert f"{cmd}: {sig.name}, stopping" in log and f"{cmd}: stopped" in log, log
     assert "the pacer process is gone" not in log and "Traceback" not in log, log
+    if cmd == "frontend":                                               # its nonce went: the link was up
+        assert f"pacer: link to 127.0.0.1:{out['port']} up (" in log, log
+    stats = [i for i, line in enumerate(log.splitlines()) if f" {cmd} {{'" in line and " dispatcher {'" in line]
+    assert len(stats) == 1, log                                         # the last one, between the two
+    assert log.index(f"{cmd}: {sig.name}, stopping") < log.index(log.splitlines()[stats[0]]) < log.index(f"{cmd}: stopped")
     traces = list(tmp_path.glob("trace.*"))
     assert len(traces) == 1, traces
     if cmd == "frontend":

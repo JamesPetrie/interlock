@@ -6,20 +6,20 @@ that text draws a byte:
 
 1. Anchor. The verifier sends a fresh nonce; the prover returns the next
    certificate echoing it. The verifier keeps its anchors, made apart from
-   the challenges, and challenges a period between two of them later.
-   Against the previous one, a new anchor is in the same stream when the
-   bucket counter moved forward, at the bucket rate by the verifier's clock,
-   and every CHAIN link the prover holds both ends of holds (`counter`,
-   `links`). The first anchor of a stream is checked against the stream's
-   start: every certificate from bucket zero up to and including its own is
-   empty (`start`).
-2. Select. A period between two anchors of one stream: the buckets after
-   the first one's interval up to the end of the second one's. Uniform
-   (bucket y, slot s) over its buckets, with or without a certificate of
-   the stream, and [0, NUM_SLOT) (`coverage`, `select`). Between two
-   anchors of a stream the device kept running, so nothing passed except in
-   its slots: a y without a certificate of the stream is not opened, and
-   the challenge is charged the worst case (step 6).
+   the challenges, and later challenges an anchored period, between two of
+   them. Against the previous one, a new anchor is in the same stream when
+   the bucket counter moved forward, at the bucket rate by the verifier's
+   clock, and every CHAIN link the prover holds both ends of holds
+   (`counter`, `links`). The first anchor of a stream is checked against the
+   stream's start: every certificate from bucket zero up to and including its
+   own is empty (`start`).
+2. Select. An anchored period, between two anchors of one stream: the buckets
+   after the first one's interval up to the end of the second one's. Uniform
+   (bucket y, slot s) over its buckets, with or without a certificate of the
+   stream, and [0, NUM_SLOT) (`coverage`, `select`). Between two anchors of a
+   stream the device kept running, so nothing passed except in its slots: a y
+   without a certificate of the stream is not opened, and the challenge is
+   charged the worst case (step 6).
 3. Open. The prover sends the certificate covering y, that direction's
    BKT_NUM bucket digests and bucket y's records (PLD_LEN and pkt_digest per
    packet). A filled slot: the header and pld_digest of the packet in slot
@@ -571,9 +571,10 @@ class Coverage:
 class StreamCertificates:
     """Stream `stream`'s certificate for a bucket, called with the bucket:
     what `Verifier.check` and `check_chain` compare every opened certificate
-    with. In the period challenged, the coverage's (`Verifier.coverage`);
-    elsewhere, after the stream's first anchor up to its newest,
-    `Verifier.stretch` between the stream's two anchors around the bucket,
+    with. In the anchored period challenged, the coverage's
+    (`Verifier.coverage`); elsewhere, after the stream's first anchor up to
+    its newest, `Verifier.stretch` between the stream's two anchors around
+    the bucket,
     over the certificates `fetch(lo, hi)` returns with BKT_START in lo..hi,
     fetched once for each such pair. An anchor's interval has the anchor's
     certificate. None for a bucket at or before the stream's first anchor,
@@ -597,7 +598,7 @@ class StreamCertificates:
         before = self.anchors[i]
         if before.certificate.bkt_start == k:
             return before.certificate
-        if i not in self.stretches:                             # outside the period: its two anchors' stretch
+        if i not in self.stretches:                             # outside the period challenged: its two anchors' stretch
             after = self.anchors[i + 1]
             held = self.fetch(before.certificate.bkt_start, after.certificate.bkt_start)
             self.stretches[i] = self.verifier.stretch(before, after, held)
@@ -789,7 +790,7 @@ class Verifier:
 
     # 2. select
     def coverage(self, before: Anchor, after: Anchor, held: list[P.Certificate]) -> Coverage:
-        """The period between two anchors of one stream, `before` the
+        """The anchored period between two anchors of one stream, `before` the
         earlier: the buckets after `before`'s interval up to the end of
         `after`'s, and the stream's certificate for each interval of them,
         `after`'s interval with `after`'s certificate and the others by

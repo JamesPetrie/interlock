@@ -10,8 +10,10 @@
 # pair (stop.sh).
 # It detaches itself from the session that starts it (setsid, no terminal) and prints where it writes:
 #   $IL_RUN/exchange-<UTC time>.progress   one line per milestone with the UTC time it was seen; the last line
-#                                           says done, or which step failed and why ($IL_RUN/exchange.progress
-#                                           points to the newest)
+#                                           says done, NO VERDICT when verify's check of the proof gave none
+#                                           (nothing charged; the run's exit status is then 75, verify's), or
+#                                           which step failed and why ($IL_RUN/exchange.progress points to the
+#                                           newest)
 #   $IL_RUN/exchange-<UTC time>.log        everything else: each step's output
 # verify says nothing between its challenge ("positions:") and its verdict; what it waits for meanwhile is read
 # from outside, for each proof: its job's line in the frontend's log (which names the proof's entry), the job's
@@ -82,6 +84,7 @@ STEM="$EXCHANGE_STEM"; unset EXCHANGE_STEM
 export USER="${USER:-$(id -un)}"
 PROG="$STEM.progress" LOG="$STEM.log"
 set -m                          # each step in a process group of its own, so that ending it ends all of it
+NO_VERDICT=75                   # ilstack/zkp.py's NO_VERDICT: verify's exit status when a check gave no verdict
 STEP=settings RESULT= CUR= TICK=: MARK=0 STATUS= TMPD=
 PAIR= FE= CO= FOUT= COUT= CO_UP= ENG= ENG_OFF=
 PROOFS=2 PROOF_NEXT=0 SENT= CHECKED=" "    # PROOFS: how many proofs the challenge takes (set with PACKET)
@@ -525,6 +528,7 @@ watch_proof
 CH=$(step_grep '^challenge 1: ' | cut -c1-500) LAST=$(step_last)
 [ -z "$CH" ] || note "verify: $CH"
 note "verify (exit $STATUS): $LAST"
+if [ "$STATUS" = "$NO_VERDICT" ]; then RESULT="NO VERDICT at $STEP: verify exit $STATUS: $LAST"; exit "$NO_VERDICT"; fi
 [ "$STATUS" = 0 ] || fail "verify exit $STATUS: $LAST"
 for ((i = 0; i < PROOFS; i++)); do
   [ -n "${PU[i]}" ] || note "$(proof_name "$i") U: no 'unexplained-information bound' line in" \

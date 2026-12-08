@@ -53,9 +53,12 @@ both directions (Timing, run `vf1208a`). A proof is checked in a CPU job of
 its own, in minutes; on the login node the check took hours. The scripts in
 `stack/deploy/` name no host: a location's settings are one file under
 `deploy/sites/`, and programming the board, checking it and a rehearsal
-without a GPU are scripts in the repo (`stack_locations.md`). The cluster
-shuts down on 2026-12-09 and moves. The first step at the new location is
-the set-up from the repo in an empty directory, then that rehearsal.
+without a GPU are scripts in the repo (`stack_locations.md`). The board
+runs the image rebuilt from the gateware branch's tip, the same bitstream
+bit for bit, and the rehearsal ran on it (Timing, run `rb1208`). The
+cluster shuts down on 2026-12-09 and moves. The first step at the new
+location is the set-up from the repo in an empty directory, then that
+rehearsal.
 
 ## Not built yet
 

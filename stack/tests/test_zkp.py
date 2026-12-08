@@ -636,6 +636,38 @@ def test_ilstack_verify_with_proofs(tmp_path, monkeypatch, capsys):
     run(main(), timeout=60)
 
 
+def test_ilstack_verify_polls_for_a_reply_before_it_waits(tmp_path, monkeypatch, capsys):
+    """A reply that is finished at the first poll is taken then, not a
+    --poll later."""
+    check = " ".join(stub(tmp_path, "check.py", CHECK))
+    real = Prover.submit
+
+    def submit(self, bucket, slot):                             # sent back once the reply is finished
+        r = real(self, bucket, slot)
+        while r["status"] == "pending" and self.reply(r["id"])["status"] != "done":
+            time.sleep(0.01)
+        return r
+
+    async def main():
+        async with Stack(PARAMS) as s:
+            prover = Prover(s.params, s.fe_log, stub(tmp_path, "prove.py", PROVE), str(tmp_path / "proofs"))
+            app = create_app(s.fe, MockTokenizer(), "mock-model", {"k1"}, prover=prover)
+            async with serving(app) as url:
+                await anchored(url, tmp_path)
+                _, short, _, _, _ = await traffic(s)
+                await anchored(url, tmp_path)
+                choose(monkeypatch, short)
+                monkeypatch.setattr(Prover, "submit", submit)
+                capsys.readouterr()
+                start = time.monotonic()
+                assert await verify(url, tmp_path, "-n", "1", "--zkp-verify", check, "--model-hash", "model-1",
+                                    "--poll", "60") == 0
+                assert time.monotonic() - start < 30
+                assert capsys.readouterr().out.splitlines()[-1] == "1/1 verified; 1 of 1 packets proven"
+            prover.close()
+    run(main(), timeout=120)
+
+
 def test_ilstack_verify_checks_side_by_side(tmp_path, monkeypatch, capsys):
     """--zkp-jobs: how many runs of the verify command go at once. Every
     challenge is sent before a reply is waited for; with two, a later
@@ -731,8 +763,9 @@ NO_VERDICT_CHECK = f"""
 
 def test_ilstack_verify_without_a_verdict(tmp_path, monkeypatch, capsys):
     """A verify command that gives no verdict ends the run with an error at
-    that challenge's turn: the lines before it stay, it and those after it
-    get no line and no charge, and no check starts after it."""
+    that challenge's turn, a line on standard error and exit status
+    NO_VERDICT: the lines before it stay, it and those after it get no line
+    and no charge, and no check starts after it."""
     import threading
     check = " ".join(stub(tmp_path, "check.py", NO_VERDICT_CHECK))
     why = "the verify command gave no verdict (exit status 75; its standard error says why)"
@@ -751,9 +784,12 @@ def test_ilstack_verify_without_a_verdict(tmp_path, monkeypatch, capsys):
                 choose(monkeypatch, empty, short, long_)
                 capsys.readouterr()
                 ours = set(threading.enumerate())
-                said = await verify(url, tmp_path, "-n", "3", "--zkp-verify", check, "--model-hash", "model-1")
-                assert said == f"verify: challenge 2: bucket {short[0]} slot {short[1]}: NO VERDICT, nothing charged: {why}{end}"
-                out = [line for line in capsys.readouterr().out.splitlines() if line.startswith("challenge ")]
+                assert await verify(url, tmp_path, "-n", "3", "--zkp-verify", check,
+                                    "--model-hash", "model-1") == zkp.NO_VERDICT
+                said = capsys.readouterr()
+                assert said.err == (f"verify: challenge 2: bucket {short[0]} slot {short[1]}: NO VERDICT, nothing charged: "
+                                    f"{why}{end}\n")
+                out = [line for line in said.out.splitlines() if line.startswith("challenge ")]
                 assert out == [f"challenge 1: bucket {empty[0]} slot {empty[1]}: empty: VERIFIED; {EMPTY}"]
                 for t in set(threading.enumerate()) - ours:                     # verify's threads, to their end
                     if t.name in ("collect", "check"):
@@ -770,12 +806,12 @@ def test_ilstack_verify_without_a_verdict(tmp_path, monkeypatch, capsys):
                 for jobs in ("1", "2"):
                     choose(monkeypatch, later)
                     capsys.readouterr()
-                    said = await verify(url, tmp_path, "-n", "1", "--zkp-verify", before, "--model-hash", "model-1",
-                                        "--zkp-jobs", jobs)
-                    assert said == (f"verify: challenge 1: bucket {later[0]} slot {later[1]}: NO VERDICT, nothing charged: "
-                                    f"the proof of the response before the packet: {why}{end}")
-                    assert not [line for line in capsys.readouterr().out.splitlines()
-                                if line.startswith("challenge ") or " verified" in line]
+                    assert await verify(url, tmp_path, "-n", "1", "--zkp-verify", before, "--model-hash", "model-1",
+                                        "--zkp-jobs", jobs) == zkp.NO_VERDICT
+                    said = capsys.readouterr()
+                    assert said.err == (f"verify: challenge 1: bucket {later[0]} slot {later[1]}: NO VERDICT, nothing "
+                                        f"charged: the proof of the response before the packet: {why}{end}\n")
+                    assert not [line for line in said.out.splitlines() if line.startswith("challenge ") or " verified" in line]
             prover.close()
     run(main(), timeout=120)
 

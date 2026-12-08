@@ -53,7 +53,8 @@ for side in client server; do
   node=${NODE[$side]}
   echo "== $side side, $node (exit $rc)"
   cat "$D/$side"
-  last=$(grep -av '^[[:space:]]*$' "$D/$side" | tail -n 1)
+  last=$(grep -aE "^$side side (OK|FAILED)" "$D/$side" | tail -n 1)   # listen.py's verdict; srun's own line follows a failed one
+  [ -n "$last" ] || last=$(grep -av '^[[:space:]]*$' "$D/$side" | tail -n 1)
   SUMMARY+=("$side side ($node): ${last:-no output} $([ "$rc" = 0 ] || echo "(exit $rc)")")
   [ "$rc" = 0 ] || RC=1
 done

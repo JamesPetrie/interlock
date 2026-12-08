@@ -1,6 +1,6 @@
-"""The board's scripts (deploy/board/: prog.sbatch, program.sh, check.sh, listen.py) and the CPU-only rehearsal
-(deploy/rehearse.sh, deploy/load.py), each against stand-ins for Slurm, FlashPro Express, the UART, the tap and the
-frontend."""
+"""The board's scripts (deploy/board/: prog.sbatch, program.sh, check.sh, listen.py), the CPU-only rehearsal
+(deploy/rehearse.sh, deploy/load.py) and the exchange with its proof (deploy/exchange.sh), each against stand-ins for
+Slurm, FlashPro Express, the UART, the tap and the frontend."""
 import errno
 import http.server
 import json
@@ -15,6 +15,7 @@ import types
 import pytest
 
 from ilstack import packet as P
+from ilstack.zkp import NO_VERDICT
 
 STACK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEPLOY = os.path.join(STACK, "deploy")
@@ -311,11 +312,18 @@ def test_check_sh_listens_on_both_sides_and_reads_the_uart(tmp_path):
                           "--partition=board-part", "--reservation=board-res", "-w", "net-client",
                           str(tmp_path / "env" / "bin" / "python")]
     assert srun[14:] == [os.path.join(BOARD, "listen.py"), "client", "5"]
-    # a failed side fails the check
-    env["STANDIN_NET_SERVER"] = "host tap0, server side: 0 frames\nserver side FAILED: silent, no frame in 5 s"
+    # a failed side fails the check; its summary line is listen.py's verdict, not srun's line after it
+    env["STANDIN_NET_SERVER"] = ("host tap0, server side: 0 frames\nserver side FAILED: silent, no frame in 5 s\n"
+                                 "srun: error: net-server: task 0: Exited with exit code 1")
     done = bash(os.path.join(BOARD, "check.sh"), env=env)
     assert done.returncode == 1
     assert "  server side (net-server): server side FAILED: silent, no frame in 5 s (exit 1)" in done.stdout
+    # a side that ended without a verdict shows its last line
+    env["STANDIN_NET_SERVER"] = "srun: error: Unable to allocate resources: Requested node configuration is not available"
+    done = bash(os.path.join(BOARD, "check.sh"), env=env)
+    assert done.returncode == 1
+    assert ("  server side (net-server): srun: error: Unable to allocate resources: Requested node configuration "
+            "is not available (exit 1)") in done.stdout
 
 
 def test_check_sh_refuses_while_the_pair_or_a_programming_job_is_queued(tmp_path):
@@ -569,7 +577,7 @@ ILSTACK = NOTE + textwrap.dedent("""\
         print("anchor: bucket 5000 at ...")
         sys.exit(int(os.environ.get("STANDIN_ANCHOR_EXIT", "0")))
     if cmd == "verify":
-        print("period: ...")
+        print("anchored period: ...")
         print("range: buckets 5000..9000, 4 of them with a certificate of the stream")
         print("2/2 verified")
     if cmd == "keygen":
@@ -685,3 +693,87 @@ def test_rehearse_sh_refuses_settings_that_do_not_fit(tmp_path):
     last = (tmp_path / "run" / "rehearse-test.progress").read_text().splitlines()[-1].split(" ", 1)[1]
     assert last.startswith("FAILED at settings: WAIT + 2 * ANCHOR_WAIT") and last.endswith("(5 min)")
     assert calls(tmp_path) == []
+
+
+# --- exchange.sh -------------------------------------------------------------------------------------------------
+
+EXCHANGE_ILSTACK = NOTE + textwrap.dedent(f"""\
+    # ilstack: keygen and anchor answer; verify ends as STANDIN_VERIFY says: pass, fail or none (no verdict)
+    cmd = sys.argv[1]
+    if cmd == "keygen":
+        print("mac.key written")
+    if cmd == "anchor":
+        print("anchor: bucket 5000 at ...")
+    if cmd == "verify":
+        how = os.environ["STANDIN_VERIFY"]
+        print("positions: the 1 named with --position, not drawn")
+        if how == "none":
+            print("verify: challenge 1: bucket 5000 slot 3: NO VERDICT, nothing charged: ...", file=sys.stderr)
+            sys.exit({NO_VERDICT})
+        print("challenge 1: bucket 5000 slot 3: packet ...: VERIFIED; proof " + ("ACCEPTED" if how == "pass" else "REJECTED"))
+        print("1/1 verified; 1 of 1 packets proven" if how == "pass" else "0/1 verified; 0 of 1 packets proven")
+        sys.exit(0 if how == "pass" else 1)
+    """)
+EXCHANGE_CURL = NOTE + textwrap.dedent("""\
+    # curl: the frontend's answer, and its exchange line in the frontend's log
+    a = sys.argv[1:]
+    with open(a[a.index("-o") + 1], "w") as f:
+        json.dump({"choices": [{"text": " Hello", "finish_reason": "stop"}], "usage": {"completion_tokens": 2}}, f)
+    with open(os.path.join(os.environ["IL_RUN"], "fe-101.out"), "a") as f:
+        f.write("frontend: exchange under pair 0: request at 4990:1 (inbound), response at 5000:3 5001:0 (outbound)\\n")
+    print("HTTP 200 after 0.5 s")
+    """)
+EXCHANGE_SUBMIT = NOTE + textwrap.dedent("""\
+    # submit.sh eng.sbatch: the engine's job, its line with the sampling settings in its output at once
+    with open(os.path.join(os.environ["IL_RUN"], "eng-4243.out"), "w") as f:
+        f.write("engine: model m, temperature 0.0 top_p 1.0 seed 0\\n")
+    print("4243")
+    """)
+EXCHANGE_START = """\
+# start.sh: the pair's jobs; compute's start line in its output at once
+echo "101 102" > "$IL_RUN/pair.jobs"
+: > "$IL_RUN/fe-101.out"
+echo "compute: remote engine at gpu-0:8100 (sampling is set there), interlock at ..." > "$IL_RUN/co-102.out"
+echo "frontend job 101 on $TAP_CLIENT_NODE, compute job 102 on $TAP_SERVER_NODE; waiting for http://..."
+echo "frontend up after ~1 s; clock: {}"
+"""
+
+
+@pytest.mark.parametrize("how, status, last", [
+    ("pass", 0, "done: 1/1 verified; 1 of 1 packets proven"),
+    ("fail", 1, "FAILED at verify: verify exit 1: 0/1 verified; 0 of 1 packets proven"),
+    ("none", NO_VERDICT, f"NO VERDICT at verify: verify exit {NO_VERDICT}: verify: challenge 1: bucket 5000 slot 3: NO "
+                         f"VERDICT, nothing charged: ..."),
+])
+def test_exchange_sh_tells_a_verify_without_a_verdict_from_a_failed_one(tmp_path, how, status, last):
+    """exchange.sh's run part (as its detached half: EXCHANGE_STEM set, the output into its log), with stand-ins for
+    start.sh, stop.sh, submit.sh, Slurm, curl and ilstack: verify's end is the run's last progress line, and its
+    exit status that of the run, but for a failure (1)."""
+    env = standins(tmp_path, squeue=NOTE, sacct=SACCT, scancel=OK, ilstack=EXCHANGE_ILSTACK, curl=EXCHANGE_CURL,
+                   python=f"import os, sys\nos.execv({sys.executable!r}, [{sys.executable!r}] + sys.argv[1:])\n")
+    stack = tmp_path / "stack"
+    (stack / "deploy").mkdir(parents=True)
+    for name in ("dirs.sh", "site.sh", "tap.sh"):
+        (stack / "deploy" / name).symlink_to(os.path.join(DEPLOY, name))
+    (stack / "deploy" / "start.sh").write_text(EXCHANGE_START)
+    (stack / "deploy" / "stop.sh").write_text(STOP)
+    (stack / "deploy" / "submit.sh").write_text(f"#!{sys.executable}\n" + EXCHANGE_SUBMIT)
+    (stack / "deploy" / "submit.sh").chmod(0o755)
+    (tmp_path / "env" / "bin").mkdir(parents=True)
+    (tmp_path / "env" / "bin" / "activate").write_text("")
+    (tmp_path / "keys").mkdir()
+    (tmp_path / "keys" / "api.key").write_text("apikey\n")
+    stem = tmp_path / "run" / "exchange-test"
+    env.update(IL_STACK=str(stack), IL_ENV=str(tmp_path / "env"), ANCHOR_LOG=str(tmp_path / "anchors.log"),
+               EXCHANGE_STEM=str(stem), STANDIN_VERIFY=how)
+    with open(f"{stem}.log", "w") as log:
+        done = subprocess.run(["bash", os.path.join(DEPLOY, "exchange.sh")], env=env, stdout=log,
+                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=120)
+    progress = [line.split(" ", 1)[1] for line in open(f"{stem}.progress").read().splitlines()]
+    said = open(f"{stem}.log").read() + "\n".join(progress)
+    assert KEY.hex() not in said and "apikey" not in said                              # the keys: never said
+    assert done.returncode == status, progress
+    assert [line for line in progress[:-2] if line.startswith(f"verify (exit {status}): ")]
+    assert progress[-2:] == ["pair stopped: stop.sh exit 0", last]
+    assert [c[1] for c in calls(tmp_path, "ilstack")] == ["keygen", "anchor", "anchor", "verify"]
+    assert (tmp_path / "calls.sh").read_text() == "stop.sh\n"

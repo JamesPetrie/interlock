@@ -48,9 +48,10 @@ def uncovered(lo: int, hi: int) -> str:
 
 
 def period(first: int, second: int, x: Anchor, y: Anchor, without: int = 0) -> list[str]:
-    """How `verify` states the period between anchors `first` and `second`
-    of the log, `x` and `y`, with `without` buckets lacking a certificate."""
-    return [f"period: anchors {first} and {second} of the anchor log, stream {y.stream}",
+    """How `verify` states the anchored period between anchors `first` and
+    `second` of the log, `x` and `y`, with `without` buckets lacking a
+    certificate."""
+    return [f"anchored period: anchors {first} and {second} of the anchor log, stream {y.stream}",
             f"range: buckets {x.end + 1}..{y.end}, {y.end - x.end - without} of them with a certificate of the stream"]
 
 
@@ -275,10 +276,10 @@ def test_a_restarted_device_is_a_new_stream(tmp_path, capsys):
     assert out[1] == f"stream 1 ended: from its last anchor to this one, {full_rate(b.t_received - a.t_sent)}"
     assert out[2].startswith("start check: ") and out[2].endswith("the anchor's certificate is empty: OK")
     assert len(out) == 3
-    assert last_two == ("verify: the anchor log's last two anchors, 1 and 2, are of streams 1 and 2; a period lies "
-                        "within one stream, --between names one; nothing challenged")
-    assert named == ("verify: --between 1 2: anchors 1 and 2 are of streams 1 and 2; a period lies within one stream; "
-                     "nothing challenged")
+    assert last_two == ("verify: the anchor log's last two anchors, 1 and 2, are of streams 1 and 2; an anchored "
+                        "period lies within one stream, --between names one; nothing challenged")
+    assert named == ("verify: --between 1 2: anchors 1 and 2 are of streams 1 and 2; an anchored period lies within "
+                     "one stream; nothing challenged")
 
 
 def test_links_counter_and_range_over_the_stand_ins_certificates():
@@ -657,8 +658,8 @@ def test_a_period_is_two_anchors_of_one_stream_the_first_before_the_second(tmp_p
                     refused.append(await verify(url, tmp_path, "--between", *between))
                 return refused, asked
     refused, asked = run(main())
-    holds = ("verify: the anchor log holds {}; a period lies between two anchors of one stream (ilstack anchor makes "
-             "them); nothing challenged")
+    holds = ("verify: the anchor log holds {}; an anchored period lies between two anchors of one stream (ilstack "
+             "anchor makes them); nothing challenged")
     assert refused == [holds.format("0 anchors"), holds.format("1 anchor"),
                        "verify: --between 0 2: the anchor log holds anchors 1..2; nothing challenged",
                        "verify: --between 1 3: the anchor log holds anchors 1..2; nothing challenged",
