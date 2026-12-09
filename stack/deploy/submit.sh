@@ -7,14 +7,14 @@
 #
 # The job file is a name in deploy/ or a path; a relative path not there from the caller's directory is taken from
 # deploy/. The job files: co.sbatch, fe.sbatch (start.sh submits both), eng.sbatch
-# (exchange.sh), timing-send.sbatch, timing-stub.sbatch, verinf/zkp-prove.sbatch (zkp-prove.py), board/prog.sbatch
-# (board/program.sh). Each of them
+# (exchange.sh), timing-send.sbatch, timing-stub.sbatch, verinf/zkp-prove.sbatch (zkp-prove.py),
+# verinf/zkp-positions.sbatch (zkp-positions.py), board/prog.sbatch (board/program.sh). Each of them
 # refuses to run unless submitted here (IL_SUBMITTED, the job file's name): a plain `sbatch <job file>` lacks the
 # site's options. The job takes this command's environment: IL_STACK (default the tree this file is in), the site's
 # settings and the layout; an --export of the caller's must keep ALL.
 # The board's jobs (co, fe, timing-send) go to IL_BOARD_PARTITION and IL_BOARD_RESERVATION, never to
 # IL_PROGRAMMER_NODE, compute on TAP_SERVER_NODE, the frontend and the timing sender on TAP_CLIENT_NODE; the GPU's
-# (eng, timing-stub, zkp-prove) to IL_GPU_PARTITION on IL_GPU_NODE; the board's programming job (prog) to the
+# (eng, timing-stub, zkp-prove, zkp-positions) to IL_GPU_PARTITION on IL_GPU_NODE; the board's programming job (prog) to the
 # board's partition and reservation on IL_PROGRAMMER_NODE. An empty setting adds no option.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ $# -lt 1 ]; then echo "usage: submit.sh <job file> [sbatch options]" >&2; exit 1; fi
@@ -36,6 +36,7 @@ case "$NAME" in
   eng.sbatch)         CLASS=gpu OUT=eng ;;
   timing-stub.sbatch) CLASS=gpu OUT=tstub ;;
   zkp-prove.sbatch)   CLASS=gpu ;;                          # zkp-prove.py names its output
+  zkp-positions.sbatch) CLASS=gpu ;;                        # zkp-positions.py names its output
   prog.sbatch)        CLASS=prog NODE=${IL_PROGRAMMER_NODE:-} OUT=prog ;;
   *) echo "submit.sh: $NAME is not one of the stack's job files" >&2; exit 1 ;;
 esac

@@ -216,7 +216,16 @@ can be addressed without the rest.
 | Choice | Reason | Cost or assumption |
 |---|---|---|
 | This cipher and this key layout. | They are what the ZK prover's token-binding circuit proves: the same key material, counter layout and commitment. | The paper describes another cipher ([Differences](#differences-from-the-protocol-text-and-the-paper)). |
-| No authentication tag. | The certificate already binds the exact ciphertext, and a tag would be payload bytes no proof explains. | A receiver cannot tell a forged payload by its key. It is not exposed to one: what reaches it came through the interlock from the other half, and what a payload decrypts to is checked by the message rules. |
+| No authentication tag. | The certificate already binds the exact ciphertext, and a tag would be payload bytes no proof explains. | A receiver cannot tell a changed payload from the one sent. Outsiders do not reach it: what arrives came through the interlock from the other half, and what a payload decrypts to is checked by the message rules. The interlock itself is the open question below. |
+
+**Open: how the prover knows that a payload was not changed on the way.** A
+payload changed between the two halves decrypts to changed text, and
+nothing in the packet shows it. The interlock is the one device on that
+path, and it is the verifier's. A tag would show a change, but its bytes are
+payload that the proof has to account for. VerInf's design note
+(`analysis/token-binding.md`) names two ways and defers both: the tag
+charged at its full size as bytes no proof explains, or computed inside the
+proof.
 
 ## The prover log
 

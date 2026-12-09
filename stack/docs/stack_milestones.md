@@ -122,6 +122,17 @@ challenge that ends in a proof.
   hidden request tokens.
 - **Proof workers.** A pool that keeps the model loaded and picks up proof
   requests, in place of a job per proof.
+- **Proofs outside the frontend.** Today the frontend starts the prover
+  command for each challenge and the verifier fetches the proof from the
+  frontend, whose event loop stalls meanwhile (`verinf_open_points.md`,
+  finding 79). The frontend keeps the log and answers challenges with the
+  opening and the packet lists. A process of the prover's own, which needs
+  no board and can run where jobs are submitted from, takes the frontend's
+  export, submits the proof jobs and hands the proofs to the verifier.
+  After the bring-up at the new location.
+- **`verify` and the load driver in CPU jobs.** Both run on the login node
+  today. A `verify` that draws many challenges and a load driver are too
+  heavy for it; at the new location each runs in a CPU job.
 - **The verifier off the cluster.** `ilstack anchor` and `ilstack verify`
   run on the login node, and a proof's check in a CPU job of the cluster.
   On a machine of the verifier's own they need the frontend's API in reach

@@ -937,23 +937,25 @@ def verify(a) -> int:
     alone. With --zkp-verify, every challenge is sent before any reply is
     waited for; the replies are collected in order and their proofs checked
     by up to --zkp-jobs runs of the verify command at once, and the lines
-    come in the challenges' order. A verify command that gives no verdict
-    (`zkp.NoVerdict`) ends the run with an error at that challenge's turn,
-    a line on standard error and exit status `zkp.NO_VERDICT`: no line and
-    no charge for it, none for those after it, and no check started after
-    that one.
+    come in the challenges' order. Any end of a check but an accept rejects
+    the proof (`zkp.check_proof`), a verify command that cannot be started,
+    is ended by a signal or runs out of time included, and the line says
+    why. A verify command whose program is not found is refused before any
+    challenge is sent.
 
     A test aid: with --position the challenges are the positions named, in
     the order given, in place of drawn ones. Each must be one a draw could
     give, a bucket of the period; the first that is not is refused, with the
     period's buckets, before any challenge is sent."""
     from .verifier import Chain, Charge, NotOpened, Opening, StreamCertificates, Verifier
-    from .zkp import NO_VERDICT, NoVerdict
     zkp = shlex.split(a.zkp_verify) if a.zkp_verify else None
     if zkp is not None and not a.model_hash:
         raise SystemExit("--zkp-verify needs --model-hash")
     if zkp is not None and a.direction != "outbound":
         raise SystemExit("--zkp-verify challenges the output direction")
+    if zkp is not None and (not zkp or shutil.which(zkp[0]) is None):     # the operator's own command line
+        raise SystemExit(f"--zkp-verify {a.zkp_verify!r}: {(zkp or [''])[0]!r} is not found or not executable; "
+                         f"nothing challenged")
     if not 0 < a.fill_chance < 1:
         raise SystemExit("--fill-chance must be between 0 and 1")
     for bucket, slot in a.position or ():
@@ -1009,7 +1011,6 @@ def verify(a) -> int:
     collected: dict[int, object] = {}                           # -> (its reply or None, its proofs), or what collecting raised
     todo: queue.Queue[int | None] = queue.Queue()               # challenges collected, in order, for the checks
     jobs = threading.BoundedSemaphore(a.zkp_jobs)               # a run of the verify command holds one
-    no_verdict: list[int] = []                                  # challenges whose check gave none: the run ends at the first
 
     def send(i, busy_ok=True) -> bool:
         """Challenge i sent to the frontend, its pending reply or what sending
@@ -1101,14 +1102,9 @@ def verify(a) -> int:
         """Challenges as they are collected, each to its end, its outcome in
         `done`; its downloaded proofs go then, unless kept."""
         while (i := todo.get()) is not None:
-            if no_verdict and i > min(no_verdict):              # the run ends at an earlier challenge's turn
-                done[i].cancel()
-                continue
             try:
                 done[i].set_result(challenged(i, *positions[i]))
             except BaseException as e:
-                if isinstance(e, NoVerdict):
-                    no_verdict.append(i)
                 done[i].set_exception(e)
             finally:
                 if scratch is not None:
@@ -1121,8 +1117,7 @@ def verify(a) -> int:
         packet lists of the reply are checked first; they say how many
         proofs there have to be and what each is checked against. With
         --zkp-jobs above one, two proofs are checked side by side, and what
-        is reported is what checking them one after the other would give.
-        A verify command that gives no verdict raises NoVerdict."""
+        is reported is what checking them one after the other would give."""
         from .zkp import Verdict, check_proof, difference
         if reply.get("error") or reply.get("proof_bytes") is None:
             return None, reply.get("error") or "no proof in the reply", None
@@ -1143,12 +1138,7 @@ def verify(a) -> int:
             if os.path.getsize(path) != reply[size]:
                 return False, f"proof download cut short ({os.path.getsize(path)} of {reply[size]} bytes)", None
             with jobs:
-                try:
-                    return check_proof(zkp, path, dict(values, model_hash=a.model_hash), a.zkp_timeout)
-                except NoVerdict as e:
-                    if which:
-                        raise NoVerdict(f"the proof of the response before the packet: {e}") from None
-                    raise
+                return check_proof(zkp, path, dict(values, model_hash=a.model_hash), a.zkp_timeout)
         steps = [functools.partial(one, values, which, size) for values, (which, size) in zip(lists["values"], proofs)]
         if a.zkp_jobs > 1 and len(steps) > 1:                   # side by side, both to their end before either counts
             running = [_in_thread(step) for step in steps]
@@ -1238,11 +1228,6 @@ def verify(a) -> int:
         d, bucket, slot = positions[i]
         try:
             line, how, asked, cause, charge = challenged(i, d, bucket, slot) if zkp is None else done[i].result()
-        except NoVerdict as e:
-            sys.stdout.flush()                                  # the lines before it come first
-            print(f"verify: challenge {i + 1}: bucket {bucket} slot {slot}: NO VERDICT, nothing charged: {e}; "
-                  f"the run ends here (fix the verify command, then challenge again)", file=sys.stderr)
-            return NO_VERDICT
         except (OSError, KeyError, TypeError, ValueError) as e:    # OSError: HTTP errors, a frontend gone, timeouts
             cause = _failure(e)                                 # once: it reads an HTTP error's body
             line, how, asked, charge = f"FAILED ({cause})", "failed", 0, None
@@ -1427,9 +1412,10 @@ def main(argv=None) -> None:
                    "charged against: log2 1/q bits for a filled slot, log2 1/(1-q) for an empty one, the larger of the two "
                    "for a challenge that does not pass (default 1/64)")
     v.add_argument("--zkp-verify", default=None, help="the ZK verifier: each challenge is submitted for a proof, checked by "
-                   "`<cmd> <proof> <values.json>`; exit status 0 with a U=<bits> line in its output accepts, 75 is no "
-                   "verdict and ends the run with an error, any other rejects. A later packet of a response has two proofs "
-                   "and U is their difference (zkp.py)")
+                   "`<cmd> <proof> <values.json>`; exit status 0 with a U=<bits> line in its output accepts, any other "
+                   "end rejects (a command that cannot be started, is ended by a signal or runs past --zkp-timeout too). "
+                   "Its program must be found when verify starts. A later packet of a response has two proofs and U is "
+                   "their difference (zkp.py)")
     v.add_argument("--model-hash", default=None, help="with --zkp-verify: the model hash handed to the verify command")
     v.add_argument("--proof-dir", default=None, help="with --zkp-verify: keep the downloaded proofs here (default: deleted once checked)")
     v.add_argument("--zkp-timeout", type=float, default=3600.0, help="with --zkp-verify: seconds to wait for each reply, "

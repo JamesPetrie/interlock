@@ -6,7 +6,8 @@
 # response packet (0: none); both must match compute's and the engine's. The board's settings are tap.sh's.
 # PROVER_CMD, PROOF_DIR and PROVER_WORKERS, when set, become --prover-cmd, --proof-dir and --prover-workers (the
 # ZK prover, as one argument each).
-# EXTRA holds further flags and comes last, so it overrides. The prover log is fresh per job (LOG_ID overrides).
+# EXTRA holds further flags and comes last, so it overrides; FE_EXTRA, flags for the frontend only (start.sh's
+# environment reaches both jobs), comes after it. The prover log is fresh per job (LOG_ID overrides).
 # INGRESS=user@host opens the reverse tunnel that puts the HTTP port on the ingress box; without it the API is
 # at http://<this node>:8000 on the cluster network (from the login node).
 # The pacer process takes a core of its own.
@@ -40,4 +41,5 @@ if [ -n "${PROVER_WORKERS:-}" ]; then PROVER+=(--prover-workers "$PROVER_WORKERS
 exec ilstack frontend --keys "$IL_KEYS" --interlock "$TAP" $IL_BOARD --release process --core auto \
   --tokenizer "${TOKENIZER:-mock}" --model-name "${MODEL_NAME:-mock}" --http 0.0.0.0:8000 \
   --log-dir "$IL_RUN/prover-log-${LOG_ID:-$SLURM_JOB_ID}" \
-  --max-new-tokens "${MAX_NEW_TOKENS:-256}" --packet-tokens "${PACKET_TOKENS:-0}" "${PROVER[@]}" --spin-us inf ${EXTRA:-}
+  --max-new-tokens "${MAX_NEW_TOKENS:-256}" --packet-tokens "${PACKET_TOKENS:-0}" "${PROVER[@]}" --spin-us inf ${EXTRA:-} \
+  ${FE_EXTRA:-}

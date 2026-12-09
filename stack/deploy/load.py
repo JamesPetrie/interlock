@@ -5,6 +5,9 @@ against the mock's answer, which is the prompt as the mock tokenizer frames it (
     load.py [options] conc PHASE CLIENTS SECONDS  CLIENTS processes from the same moment, each sending its requests
                                                   one after the other for SECONDS (none started after)
     load.py [options] health LABEL                the frontend's /health, its counters
+    load.py [options] once PHASE CLIENTS PROMPT   CLIENTS processes from the same moment, each sending one completions
+                                                  request (body {"prompt": ...}), request i (1 to CLIENTS) with PROMPT
+                                                  where {i} is i and a literal \n a newline; for the real engine
 
 Each request is a new connection with a 1000-character prompt naming the phase and the request. The mock's answer
 is 1007 tokens with its EOS: the pair's MAX_NEW_TOKENS must be at least that, or every answer is cut and mismatches.
@@ -14,15 +17,18 @@ error: "phase P: N requests, ok K, status {...}, text mismatches M, R ok/s over 
 max ..", in conc mode also "; client CPU C s in W s, U cores", the clients' own CPU time against the phase's wall
 time (a client starved of CPU makes a fast stack look slow). Exit status 0 when every request was answered with 200
 and the expected text, 1 otherwise.
+once does not check the text: its records have i, the request's number, and no client, and sha256 (of the text) in
+place of text_ok; a 200 counts as ok, in its line and its exit status.
 health writes /health's answer as one JSON line (with "health": LABEL) and prints "health LABEL: " with the
 frontend's counters (completions, retries, lost, refused, timeouts, failures, the certificates' and not_opened) and
 the clock's (locked, syncs, landed_mean/p90/max: where in the bucket packets were checked, as a fraction of it;
 send_err_us_mean/max, dropped); exit status 1 when it gets no answer or a certificate mismatched
 (certificates_mismatched).
-Options: --url (default http://$TAP_CLIENT_NODE:8000/v1/chat/completions), --keys (the directory with api.key,
-default $IL_KEYS), --timeout (seconds per request, default 60), --out.
+Options: --url (default http://$TAP_CLIENT_NODE:8000/v1/chat/completions; once: .../v1/completions), --keys (the
+directory with api.key, default $IL_KEYS), --timeout (seconds per request, default 60), --out.
 """
 import argparse
+import hashlib
 import http.client
 import json
 import multiprocessing
@@ -68,6 +74,44 @@ def request(url: str, key: str, timeout: float, phase: str, client: int, i: int)
     return rec
 
 
+def completion(args: tuple) -> dict:
+    """One completions request of once, sent at `start` (epoch); its record."""
+    url, key, timeout, phase, i, prompt, start = args
+    body = json.dumps({"prompt": prompt.replace("{i}", str(i)).replace("\\n", "\n")}).encode()
+    u = urllib.parse.urlsplit(url)
+    time.sleep(max(0.0, start - time.time()))
+    rec = {"phase": phase, "i": i, "t0": round(time.time(), 3)}
+    t = time.monotonic()
+    try:
+        conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
+        try:
+            conn.request("POST", u.path or "/", body, {"Content-Type": "application/json",
+                                                        "Authorization": f"Bearer {key}"})
+            r = conn.getresponse()
+            data = r.read()
+        finally:
+            conn.close()
+        rec["status"] = r.status
+        if r.status == 200:
+            out = json.loads(data)
+            ch = out["choices"][0]
+            rec["sha256"] = hashlib.sha256(ch["text"].encode()).hexdigest()
+            rec["finish_reason"] = ch.get("finish_reason")
+            rec["tokens"] = (out.get("usage") or {}).get("completion_tokens")
+        else:
+            rec["error"] = data[:200].decode("utf-8", "replace")
+    except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError) as e:
+        rec["status"] = type(e).__name__
+        rec["error"] = str(e)[:200]
+    rec["seconds"] = round(time.monotonic() - t, 4)
+    return rec
+
+
+def ok(r: dict) -> bool:
+    """A request answered as it should: with 200, and the expected text where it is checked."""
+    return r["status"] == 200 and r.get("text_ok", True)
+
+
 def client(args: tuple) -> tuple[list[dict], float]:
     """One concurrent client: requests back to back from `start` until `end` (epoch); its records and CPU time."""
     url, key, timeout, phase, c, start, end = args
@@ -83,15 +127,15 @@ def summary(phase: str, recs: list[dict]) -> str:
     st: dict = {}
     for r in recs:
         st[r["status"]] = st.get(r["status"], 0) + 1
-    ok = sum(1 for r in recs if r["status"] == 200 and r["text_ok"])
-    bad = sum(1 for r in recs if r["status"] == 200 and not r["text_ok"])
+    good = sum(1 for r in recs if ok(r))
+    bad = sum(1 for r in recs if r["status"] == 200 and not ok(r))
     secs = sorted(r["seconds"] for r in recs)
     span = (max(r["t0"] + r["seconds"] for r in recs) - min(r["t0"] for r in recs)) if recs else 0.0
 
     def q(p: float) -> str:
         return f"{secs[min(len(secs) - 1, int(p * len(secs)))]:.3f}" if secs else "-"
-    return (f"phase {phase}: {len(recs)} requests, ok {ok}, status {json.dumps(st, sort_keys=True, default=str)}, "
-            f"text mismatches {bad}, {ok / span if span else 0:.1f} ok/s over {span:.2f} s; seconds p10 {q(.1)} "
+    return (f"phase {phase}: {len(recs)} requests, ok {good}, status {json.dumps(st, sort_keys=True, default=str)}, "
+            f"text mismatches {bad}, {good / span if span else 0:.1f} ok/s over {span:.2f} s; seconds p10 {q(.1)} "
             f"median {q(.5)} p90 {q(.9)} max {q(1.0)}")
 
 
@@ -138,13 +182,17 @@ def main(argv: list[str]) -> int:
     c.add_argument("clients", type=int)
     c.add_argument("seconds", type=float)
     sub.add_parser("health").add_argument("label")
+    o = sub.add_parser("once")
+    o.add_argument("phase")
+    o.add_argument("clients", type=int)
+    o.add_argument("prompt")
     a = ap.parse_args(argv)
     url = a.url
     if not url:
         if not os.environ.get("TAP_CLIENT_NODE"):
             print("load.py: no --url and no TAP_CLIENT_NODE (the site file) for the frontend's", file=sys.stderr)
             return 1
-        url = f"http://{os.environ['TAP_CLIENT_NODE']}:8000/v1/chat/completions"
+        url = f"http://{os.environ['TAP_CLIENT_NODE']}:8000/v1/{'' if a.mode == 'once' else 'chat/'}completions"
     out = open(a.out, "a") if a.out else sys.stdout
     if a.mode == "health":
         return health(url, a.timeout, a.label, out)
@@ -166,6 +214,14 @@ def main(argv: list[str]) -> int:
                 time.sleep(a.pause)
             recs.append(request(url, key, a.timeout, a.phase, 0, i))
             print(json.dumps(recs[-1]), file=out, flush=True)
+    elif a.mode == "once":
+        start = time.time() + 1.0
+        jobs = [(url, key, a.timeout, a.phase, i, a.prompt, start) for i in range(1, a.clients + 1)]
+        with multiprocessing.get_context("fork").Pool(a.clients) as pool:
+            recs = pool.map(completion, jobs)
+        for r in recs:
+            print(json.dumps(r), file=out)
+        out.flush()
     else:
         start = time.time() + 1.0
         jobs = [(url, key, a.timeout, a.phase, k, start, start + a.seconds) for k in range(a.clients)]
@@ -181,7 +237,7 @@ def main(argv: list[str]) -> int:
         wall = time.monotonic() - t - 1.0                   # less the second before the clients' common start
         line += f"; client CPU {cpu:.2f} s in {wall:.2f} s, {cpu / wall if wall > 0 else 0:.2f} cores"
     print(line, file=sys.stderr, flush=True)
-    return 0 if recs and all(r["status"] == 200 and r["text_ok"] for r in recs) else 1
+    return 0 if recs and all(ok(r) for r in recs) else 1
 
 
 if __name__ == "__main__":

@@ -44,12 +44,10 @@ output, the last line of the form
     U=<bits> tokens=<n>
 
 with the bits summed over the n tokens charged; `tokens=` may be left out.
-Exit status 0 without U is a rejection, like any other status but one:
-NO_VERDICT says the command could not check the proof (a tool it needs is
-missing, the job it runs the check in ended without one), and neither
-accepts nor rejects. Nor does a command that cannot be started, ends by a
-signal or runs out of time. `check_proof` raises `NoVerdict` then, and
-`ilstack verify` ends with an error and charges nothing for that packet.
+Any other end of the command rejects the proof: exit status 0 without U,
+any other exit status, and a command that cannot be started, ends by a
+signal or runs out of time. `check_proof` returns the rejection with its
+reason, and `ilstack verify` charges it as it charges any rejected proof.
 With two proofs the command runs on each, and the challenged packet's U is
 the first proof's less the second's (`difference`, with what that assumes).
 """
@@ -350,17 +348,12 @@ def _remove(path: str | None) -> None:
 # --- verifier side -----------------------------------------------------------
 
 _U = re.compile(r"U=(\S+)(?:\s+tokens=(\d+))?\s*")
-NO_VERDICT = 75                         # the verify command's exit status for no verdict (sysexits' EX_TEMPFAIL)
-
-
-class NoVerdict(Exception):
-    """The verify command did not check the proof; the message says why."""
 
 
 @dataclass
 class Verdict:
     accepted: bool
-    status: int | None = None           # the verify command's exit status
+    status: int | None = None           # the verify command's exit status; None when it did not exit
     u_bits: float | None = None         # U, summed over `tokens`; there whenever the proof is accepted
     tokens: int | None = None
     problem: str = ""                   # why it is rejected, when not by the exit status
@@ -382,8 +375,8 @@ class Verdict:
 
 def check_proof(command: list[str], proof: str, values: dict, timeout: float | None = None) -> Verdict:
     """Run the verify command on a proof file with the verifier's values,
-    written next to the proof as <proof>.values.json. NoVerdict when the
-    command gives none."""
+    written next to the proof as <proof>.values.json. Any end of the
+    command but an accept is a rejection, with its reason."""
     values_path = proof + ".values.json"
     with open(values_path, "w") as f:
         json.dump(values, f)
@@ -391,13 +384,11 @@ def check_proof(command: list[str], proof: str, values: dict, timeout: float | N
         done = subprocess.run(command + [proof, values_path], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               text=True, errors="replace", timeout=timeout)
     except OSError as e:
-        raise NoVerdict(f"the verify command could not be run: {e}") from None
+        return Verdict(False, problem=f"the verify command could not be run: {e}")
     except subprocess.TimeoutExpired:
-        raise NoVerdict(f"the verify command did not end in {timeout:g} s") from None
-    if done.returncode == NO_VERDICT:
-        raise NoVerdict(f"the verify command gave no verdict (exit status {NO_VERDICT}; its standard error says why)")
+        return Verdict(False, problem=f"the verify command did not end in {timeout:g} s")
     if done.returncode < 0:
-        raise NoVerdict(f"the verify command was ended by signal {-done.returncode}")
+        return Verdict(False, problem=f"the verify command was ended by signal {-done.returncode}")
     if done.returncode != 0:
         return Verdict(False, done.returncode)
     u_bits, tokens = _read_u(done.stdout)

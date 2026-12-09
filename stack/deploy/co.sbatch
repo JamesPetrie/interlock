@@ -6,7 +6,8 @@
 # engine of another format. The key directory's engine.key must be the engine's. Sampling is set where the
 # engine runs (eng.sbatch).
 # MAX_NEW_TOKENS and PACKET_TOKENS must match the frontend's and the engine's. The board's settings are tap.sh's.
-# EXTRA holds further flags and comes last, so it overrides. The pacer process takes a core of its own.
+# EXTRA holds further flags and comes last, so it overrides; CO_EXTRA, flags for compute only (start.sh's
+# environment reaches both jobs), comes after it. The pacer process takes a core of its own.
 # The time limit stays well inside the board's lifetime: its evaluation IP stops about 4 h after the board
 # starts (is programmed), whenever the job starts.
 #SBATCH --job-name=ilstack-co
@@ -35,4 +36,5 @@ if [ -n "${IL_RTPRIO:-}" ]; then        # the site's command for real-time prior
 fi
 # on these VMs a pacer that sleeps sends late and slowly: it polls all the time and keeps one of the job's cores busy
 exec ilstack compute --keys "$IL_KEYS" --interlock "$TAP" $IL_BOARD --release process --core auto \
-  "${ENGINE_FLAGS[@]}" --max-new-tokens "${MAX_NEW_TOKENS:-256}" --packet-tokens "${PACKET_TOKENS:-0}" --spin-us inf ${EXTRA:-}
+  "${ENGINE_FLAGS[@]}" --max-new-tokens "${MAX_NEW_TOKENS:-256}" --packet-tokens "${PACKET_TOKENS:-0}" --spin-us inf ${EXTRA:-} \
+  ${CO_EXTRA:-}

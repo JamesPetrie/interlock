@@ -204,10 +204,9 @@ ilstack verify   ... --zkp-verify 'CMD' --model-hash HASH [--proof-dir DIR] [--z
   `U=<bits> tokens=<n>`, where `tokens=<n>` may be left out. Any other exit
   status is a rejection, and so is status 0 without that line. Of two proofs
   both have to be accepted. Verdict and U are printed per challenge.
-  One status is neither: 75 says the command could not make its check. That
-  is no verdict, as is a command that cannot be started, is ended by a
-  signal or runs out of time (`--zkp-timeout`). `verify` then ends with
-  status 75 itself and charges nothing for that challenge.
+  A command that cannot be started, is ended by a signal or runs out of
+  time (`--zkp-timeout`) rejects the proof as well. A command whose program
+  is not found is refused when `verify` starts, before any challenge.
 
 A later packet's U is the difference of its two proofs' U and rests on an
 assumption about the prover. **TODO, must be fixed** (`docs/zkp_draft.md`,
@@ -379,9 +378,7 @@ anchor, challenges one packet of the response (`PACKET`, the first by
 default) with its proof, or with its two proofs for a later packet, and
 stops the pair. Each proof is checked in a CPU job of its own
 (`deploy/verinf/zkp-verify-job.sh`). It detaches and reports like the
-rehearsal; its header lists the settings. When a check could not be made,
-its last line says `NO VERDICT` instead of `FAILED` and its exit status is
-75.
+rehearsal; its header lists the settings.
 
 ```
 ANCHOR_LOG=<file> bash ~/ilstack/stack/deploy/exchange.sh

@@ -454,17 +454,14 @@ def test_verify_command_verdict_and_u(tmp_path):
         assert not v.accepted and v.u_bits is None and str(v) == "proof REJECTED (the verify command reported no U)"
     v = check("import sys\nprint('U=7 tokens=4')\nsys.exit(3)")                # the exit status decides, whatever is printed
     assert not v.accepted and v.u_bits is None and str(v) == "proof REJECTED (exit status 3)"
-    # no verdict, neither accepted nor rejected: NO_VERDICT, a command that cannot be run, is ended by a signal or
-    # runs out of time
-    with pytest.raises(zkp.NoVerdict, match=r"^the verify command gave no verdict \(exit status 75; "):
-        check(f"import sys\nprint('U=7 tokens=4')\nsys.exit({zkp.NO_VERDICT})")
-    with pytest.raises(zkp.NoVerdict, match="^the verify command could not be run: "):
-        check_proof([str(tmp_path / "no-such-command")], str(proof), values)
-    with pytest.raises(zkp.NoVerdict, match="^the verify command was ended by signal 9$"):
-        check("import os, signal\nos.kill(os.getpid(), signal.SIGKILL)")
+    # a command that cannot be run, is ended by a signal or runs out of time: rejected too, with the reason
+    v = check_proof([str(tmp_path / "no-such-command")], str(proof), values)
+    assert not v.accepted and v.status is None and str(v).startswith("proof REJECTED (the verify command could not be run: ")
+    v = check("import os, signal\nos.kill(os.getpid(), signal.SIGKILL)")
+    assert not v.accepted and v.status is None and str(v) == "proof REJECTED (the verify command was ended by signal 9)"
     start = time.monotonic()
-    with pytest.raises(zkp.NoVerdict, match="^the verify command did not end in 0.5 s$"):
-        check_proof(stub(tmp_path, "slow.py", "import time\ntime.sleep(30)"), str(proof), values, timeout=0.5)
+    v = check_proof(stub(tmp_path, "slow.py", "import time\ntime.sleep(30)"), str(proof), values, timeout=0.5)
+    assert not v.accepted and v.status is None and str(v) == "proof REJECTED (the verify command did not end in 0.5 s)"
     assert time.monotonic() - start < 10
 
 
@@ -751,88 +748,95 @@ def test_ilstack_verify_checks_side_by_side(tmp_path, monkeypatch, capsys):
     run(main(), timeout=120)
 
 
-NO_VERDICT_CHECK = f"""
-    import json, os, sys, time
+KILLED_CHECK = """
+    import json, os, signal, sys
     with open(os.path.join(os.path.dirname(__file__), "checked.jsonl"), "a") as f:
         f.write(json.dumps(sys.argv[1]) + "\\n")
-    time.sleep(0.3)
-    print("zkp-verify: no verdict: verify_proof is not known", file=sys.stderr)
-    sys.exit({zkp.NO_VERDICT})
+    os.kill(os.getpid(), signal.SIGKILL)
 """
 
 
-def test_ilstack_verify_without_a_verdict(tmp_path, monkeypatch, capsys):
-    """A verify command that gives no verdict ends the run with an error at
-    that challenge's turn, a line on standard error and exit status
-    NO_VERDICT: the lines before it stay, it and those after it get no line
-    and no charge, and no check starts after it."""
-    import threading
-    check = " ".join(stub(tmp_path, "check.py", NO_VERDICT_CHECK))
-    why = "the verify command gave no verdict (exit status 75; its standard error says why)"
-    end = "; the run ends here (fix the verify command, then challenge again)"
+def test_ilstack_verify_rejects_a_proof_its_check_does_not_accept(tmp_path, monkeypatch, capsys):
+    """A check that ends without an accept, here a verify command ended by a
+    signal, rejects the proof: the line says why, the charge is a rejected
+    proof's, and the run goes on. A verify command whose program is not
+    found is refused before any challenge is sent."""
+    check = " ".join(stub(tmp_path, "check.py", KILLED_CHECK))
+    why = "the verify command was ended by signal 9"
 
     async def main():
         async with Stack(PARAMS) as s:
             prover = Prover(s.params, s.fe_log, stub(tmp_path, "prove.py", PROVE), str(tmp_path / "proofs"))
             app = create_app(s.fe, MockTokenizer(), "mock-model", {"k1"}, prover=prover)
+            sent = []
+
+            @app.middleware("http")
+            async def record(request, call_next):
+                if request.method == "POST" and request.url.path.startswith("/verifier/"):
+                    sent.append(request.url.path)
+                return await call_next(request)
+
             async with serving(app) as url:
                 await anchored(url, tmp_path)
                 _, short, long_, later, empty = await traffic(s)
                 await anchored(url, tmp_path)
                 first = len(s.fe_log.bucket(P.OUTBOUND, long_[0])[long_[1]][P.HEADER_SIZE:]) // M.UNIT
-                # the second challenge has none: the first's line stays, the third is not checked
-                choose(monkeypatch, empty, short, long_)
+                # both packets' checks are ended by a signal: each rejected and charged so, every challenge checked
+                choose(monkeypatch, empty, short, later)
                 capsys.readouterr()
-                ours = set(threading.enumerate())
-                assert await verify(url, tmp_path, "-n", "3", "--zkp-verify", check,
-                                    "--model-hash", "model-1") == zkp.NO_VERDICT
-                said = capsys.readouterr()
-                assert said.err == (f"verify: challenge 2: bucket {short[0]} slot {short[1]}: NO VERDICT, nothing charged: "
-                                    f"{why}{end}\n")
-                out = [line for line in said.out.splitlines() if line.startswith("challenge ")]
-                assert out == [f"challenge 1: bucket {empty[0]} slot {empty[1]}: empty: VERIFIED; {EMPTY}"]
-                for t in set(threading.enumerate()) - ours:                     # verify's threads, to their end
-                    if t.name in ("collect", "check"):
-                        await asyncio.to_thread(t.join, 30)
-                        assert not t.is_alive()
-                assert len((tmp_path / "checked.jsonl").read_text().splitlines()) == 1
-                # the proof of the response before the packet has none: the same, one after the other or side by side
+                assert await verify(url, tmp_path, "-n", "3", "--zkp-verify", check, "--model-hash", "model-1") == 1
+                out = [line for line in capsys.readouterr().out.splitlines()
+                       if line.startswith("challenge ") or " verified" in line]
+                assert out[0] == f"challenge 1: bucket {empty[0]} slot {empty[1]}: empty: VERIFIED; {EMPTY}"
+                for k, (b, sl) in ((2, short), (3, later)):
+                    assert out[k - 1].startswith(f"challenge {k}: bucket {b} slot {sl}: packet ")
+                    assert out[k - 1].endswith(f": VERIFIED; proof REJECTED ({why}); " + NO_PROOF)
+                assert out[3] == "1/3 verified; 0 of 2 packets proven"
+                assert len((tmp_path / "checked.jsonl").read_text().splitlines()) == 2
+                # the proof of the response before the packet: the same, one after the other or side by side
                 before = " ".join(stub(tmp_path, "before.py", f"""
-                    import sys
+                    import os, signal, sys
                     if open(sys.argv[1], "rb").read().split(b"\\n")[1] == b"{first}":
-                        sys.exit({zkp.NO_VERDICT})
+                        os.kill(os.getpid(), signal.SIGKILL)
                     print("U=7 tokens=2")
                 """))
                 for jobs in ("1", "2"):
                     choose(monkeypatch, later)
                     capsys.readouterr()
                     assert await verify(url, tmp_path, "-n", "1", "--zkp-verify", before, "--model-hash", "model-1",
-                                        "--zkp-jobs", jobs) == zkp.NO_VERDICT
-                    said = capsys.readouterr()
-                    assert said.err == (f"verify: challenge 1: bucket {later[0]} slot {later[1]}: NO VERDICT, nothing "
-                                        f"charged: the proof of the response before the packet: {why}{end}\n")
-                    assert not [line for line in said.out.splitlines() if line.startswith("challenge ") or " verified" in line]
+                                        "--zkp-jobs", jobs) == 1
+                    out = capsys.readouterr().out.splitlines()
+                    assert out[-3].endswith(f": VERIFIED; proof REJECTED (the proof of the response before the packet: "
+                                            f"{why}); " + NO_PROOF)
+                    assert out[-2].endswith(f": 1 challenge, proof REJECTED (the proof of the response before the "
+                                            f"packet: {why})")
+                    assert out[-1] == "0/1 verified; 0 of 1 packets proven"
+                # a program that is not found: refused at the start, nothing challenged
+                del sent[:]
+                missing = str(tmp_path / "no-such-check")
+                said = await verify(url, tmp_path, "-n", "1", "--zkp-verify", f"{missing} --flag", "--model-hash", "m")
+                assert isinstance(said, str) and repr(missing) in said and said.endswith("; nothing challenged")
+                assert "is not found or not executable" in await verify(url, tmp_path, "--zkp-verify", " ",
+                                                                        "--model-hash", "m")
+                assert sent == []
             prover.close()
     run(main(), timeout=120)
 
 
-def test_the_verinf_verify_command_without_a_verdict(tmp_path, monkeypatch, capsys):
-    """zkp-verify.py: what keeps it from checking the proof is no verdict
-    (zkp.NO_VERDICT, which zkp-verify-job.sh gives too); what verify_proof
-    says of the proof is the verdict."""
+def test_the_verinf_verify_command_rejects_what_it_does_not_accept(tmp_path, monkeypatch, capsys):
+    """zkp-verify.py: exit status 1 and one line saying why, both when
+    verify_proof does not accept the proof and when the proof could not be
+    checked."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("zkp_verify", os.path.join(VERINF, "zkp-verify.py"))
     zv = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(zv)
-    assert zv.NO_VERDICT == zkp.NO_VERDICT
-    with open(os.path.join(VERINF, "zkp-verify-job.sh")) as f:
-        assert f"\nNO_VERDICT={zkp.NO_VERDICT} " in f.read()
     for k in ("LIGERO_VERIFY_PROOF", "IL_VERINF"):
         monkeypatch.delenv(k, raising=False)
-    with pytest.raises(zv.NoVerdict, match="^verify_proof is not known: "):
+    with pytest.raises(zv.Reject, match="^verify_proof is not known: "):
         zv.verify_proof("p", None, "d")
     monkeypatch.setenv("LIGERO_VERIFY_PROOF", str(tmp_path / "no-such-command"))
-    with pytest.raises(zv.NoVerdict, match="^verify_proof could not be run: "):
+    with pytest.raises(zv.Reject, match="^verify_proof could not be run: "):
         zv.verify_proof("p", None, "d")
     exe = tmp_path / "verify_proof"
     monkeypatch.setenv("LIGERO_VERIFY_PROOF", str(exe))
@@ -845,22 +849,23 @@ def test_the_verinf_verify_command_without_a_verdict(tmp_path, monkeypatch, caps
         if outcome is None:
             assert zv.verify_proof("p", None, "d") is None
         else:
-            with pytest.raises(zv.Reject if "accept" in outcome else zv.NoVerdict, match=outcome):
+            with pytest.raises(zv.Reject, match=outcome):
                 zv.verify_proof("p", None, "d")
     # the command: its exit status and its one line
     def main(*argv):
         status = zv.main(list(argv))
         return status, capsys.readouterr().err
-    assert main("a") == (75, "zkp-verify: no verdict: usage: zkp-verify.py <proof> <values.json>\n")
+    assert main("a") == (1, "zkp-verify: REJECT: the command line is not two files (usage: zkp-verify.py <proof> "
+                            "<values.json>)\n")
     status, err = main(str(tmp_path / "none.proof"), str(tmp_path / "none.json"))
-    assert status == 75 and err.startswith("zkp-verify: no verdict: the files cannot be read (") and err.count("\n") == 1
+    assert status == 1 and err.startswith("zkp-verify: REJECT: the files cannot be read (") and err.count("\n") == 1
     (tmp_path / "v.json").write_text("[]")
     assert main("p", str(tmp_path / "v.json")) == (1, "zkp-verify: REJECT: the values are not an object\n")
 
     def broken(*_):
         raise RuntimeError("a bug")
     monkeypatch.setattr(zv, "check", broken)
-    assert main("p", "v") == (75, "zkp-verify: no verdict: an error of zkp-verify.py's own (RuntimeError: a bug)\n")
+    assert main("p", "v") == (1, "zkp-verify: REJECT: an error of zkp-verify.py's own (RuntimeError: a bug)\n")
 
 
 def test_ilstack_verify_with_replies_that_do_not_hold(tmp_path, monkeypatch, capsys):
@@ -1356,16 +1361,13 @@ JOB_CHECK = """\
     if os.environ.get("FAKE_REJECT"):
         print("zkp-verify: REJECT: the proof does not verify", file=sys.stderr)
         sys.exit(1)
-    if os.environ.get("FAKE_NO_VERDICT"):
-        print("zkp-verify: no verdict: verify_proof is not known", file=sys.stderr)
-        sys.exit(75)
     print("U=12.5 tokens=3")
     """
 
 
 def test_the_check_in_a_slurm_job(tmp_path):
-    """zkp-verify-job.sh: zkp-verify.py in a job of its own with zkp-verify.py's verdict, a job without one, and a
-    stop of the command that cancels the job."""
+    """zkp-verify-job.sh: zkp-verify.py in a job of its own with zkp-verify.py's verdict, a job that ends without
+    zkp-verify.py's line, which is a reject, and a stop of the command that cancels the job."""
     import shutil
     import signal
     import subprocess
@@ -1430,7 +1432,7 @@ def test_the_check_in_a_slurm_job(tmp_path):
     assert (opts["--cpus-per-task"], opts["--mem"], opts["--time"], opts["--nodelist"]) == ("4", "8G", "30", "cpu-7")
     assert "--partition" not in opts and srun["slurm"] == ["SLURM_ACCOUNT"]
     assert opts["--job-name"].startswith("zkp-check-x-") and opts["--chdir"] == str(proofs)
-    # no job and no verdict for a usage error, a setting that is not a whole number, or without a site (the line
+    # no job, and a reject, for a usage error, a setting that is not a whole number, or without a site (the line
     # lists the sites)
     runs = len((jobs / "srun.jsonl").read_text().splitlines())
     for args, extra, why in ((["c.proof"], {}, "usage: "), (["a", "b", "c"], {}, "usage: "),
@@ -1439,23 +1441,20 @@ def test_the_check_in_a_slurm_job(tmp_path):
                              (["a", "b"], {"IL_SITE": ""}, "site.sh: IL_SITE is not set; "),
                              (["a", "b"], {"IL_SITE": "elsewhere"}, "site.sh: IL_SITE=elsewhere names no site file; ")):
         done = check(*args, **extra)
-        assert done.returncode == zkp.NO_VERDICT and done.stdout == "" and why in done.stderr
+        assert done.returncode == 1 and done.stdout == "" and why in done.stderr
         assert done.stderr.splitlines() == [done.stderr.strip()]
-        assert done.stderr.startswith("site.sh: " if "IL_SITE" in why else "zkp-verify-job: no verdict: ")
+        assert done.stderr.startswith("site.sh: " if "IL_SITE" in why else "zkp-verify-job: REJECT: ")
         assert "IL_SITE" not in why or "(test-site)" in done.stderr
     assert len((jobs / "srun.jsonl").read_text().splitlines()) == runs
-    # a reject, and zkp-verify.py's own no verdict: its exit status and its one line, without srun's own
+    # a reject: zkp-verify.py's exit status and its one line, without srun's own
     done = check(str(proofs / "c.proof"), str(proofs / "c.proof.values.json"), FAKE_REJECT="1")
     assert (done.returncode, done.stdout, done.stderr) == (1, "", "zkp-verify: REJECT: the proof does not verify\n")
-    done = check(str(proofs / "c.proof"), str(proofs / "c.proof.values.json"), FAKE_NO_VERDICT="1")
-    assert (done.returncode, done.stdout, done.stderr) == (
-        zkp.NO_VERDICT, "", "zkp-verify: no verdict: verify_proof is not known\n")
-    # a job without a verdict: srun's lines and one that says so, and no verdict
+    # a job that ends without zkp-verify.py's line: srun's lines and one that says so, and a reject
     done = check(str(proofs / "c.proof"), str(proofs / "c.proof.values.json"), FAKE_NO_JOB="1")
-    assert done.returncode == zkp.NO_VERDICT and done.stdout == ""
+    assert done.returncode == 1 and done.stdout == ""
     first, last = done.stderr.splitlines()
     assert first.startswith("srun: error: Unable to allocate")
-    assert last.startswith("zkp-verify-job: no verdict: job zkp-check-") and last.endswith("(srun exit status 1)")
+    assert last.startswith("zkp-verify-job: REJECT: job zkp-check-") and last.endswith("(srun exit status 1)")
     # TERM while the job runs: the job cancelled, the check stopped, nothing left behind
     p = subprocess.Popen(wrapper + [str(proofs / "c.proof"), str(proofs / "c.proof.values.json")],
                          env=dict(env, FAKE_CHECK="30"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -1464,8 +1463,8 @@ def test_the_check_in_a_slurm_job(tmp_path):
     job = int((jobs / name).read_text())
     p.send_signal(signal.SIGTERM)
     out, err = p.communicate(timeout=10)
-    assert (p.returncode, out) == (zkp.NO_VERDICT, "")
-    assert err.splitlines()[-1] == f"zkp-verify-job: no verdict: stopped by TERM, job {name} cancelled"
+    assert (p.returncode, out) == (1, "")
+    assert err.splitlines()[-1] == f"zkp-verify-job: REJECT: stopped by TERM, job {name} cancelled"
     assert f"--name={name}" in (jobs / "scancel.log").read_text().splitlines()
     soon(lambda: gone(job))
     assert os.listdir(tmp) == []

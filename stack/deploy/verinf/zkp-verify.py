@@ -15,11 +15,10 @@ Exit status 0, with `U=<bits> tokens=<n>` as its only output, only when all hold
   DEMO_SELF_POLICY): an honest prover is assumed and the model is not bound.
 
 Otherwise exit status 1 and one line on standard error saying why: a reject.
-Exit status 75 (ilstack/zkp.py's NO_VERDICT) is no verdict, with one line on
-standard error saying why: the proof was not checked, because verify_proof
-is not known, cannot be run or was ended by a signal (out of memory, say),
-the files cannot be read, the command line is not two files, or an error
-of this command's own.
+A proof that was not checked is rejected the same way, the line saying why:
+verify_proof is not known, cannot be run or was ended by a signal (out of
+memory, say), the files cannot be read, the command line is not two files,
+or an error of this command's own.
 
 U and n come from the proof: n is the number of positions, U = Sz / (s_b ln 2),
 with Sz the one value the proof reveals (the sum of the surprisals) and s_b
@@ -29,7 +28,7 @@ checked: nothing in the proof corresponds to it.
 
 LIGERO_VERIFY_PROOF names verify_proof (default
 $IL_VERINF/verifier/target/release/verify_proof, IL_VERINF the VerInf
-clone of deploy/site.sh; with neither set, no verdict).
+clone of deploy/site.sh; with neither set, a reject).
 Standard library only.
 """
 import hashlib
@@ -47,14 +46,9 @@ SHA256_H0 = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b056
 AES_RCON = [1, 2, 4, 8, 16, 32, 64, 128, 27, 54]
 CTR_START = 2                                       # ilstack/crypto.py: a stream's first block counter
 HEX32 = re.compile(r"[0-9a-f]{64}\Z")
-NO_VERDICT = 75                                     # ilstack/zkp.py's NO_VERDICT
 
 
 class Reject(Exception):
-    pass
-
-
-class NoVerdict(Exception):
     pass
 
 
@@ -254,16 +248,16 @@ def verify_proof(path, root_w, digest):
     if not exe and os.environ.get("IL_VERINF"):
         exe = os.path.join(os.environ["IL_VERINF"], "verifier", "target", "release", "verify_proof")
     if not exe:
-        raise NoVerdict("verify_proof is not known: set LIGERO_VERIFY_PROOF, or IL_VERINF (deploy/site.sh)")
+        raise Reject("verify_proof is not known: set LIGERO_VERIFY_PROOF, or IL_VERINF (deploy/site.sh)")
     try:
         done = subprocess.run([exe, path, root_w or "-", digest], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True, errors="replace", preexec_fn=_die_with_parent)
     except OSError as e:
-        raise NoVerdict("verify_proof could not be run: %s" % e)
+        raise Reject("verify_proof could not be run: %s" % e)
     if done.returncode == 0 and "rust_verify: ACCEPT" in done.stdout:   # the driver's rule
         return
     if done.returncode < 0:
-        raise NoVerdict("verify_proof was ended by signal %d" % -done.returncode)
+        raise Reject("verify_proof was ended by signal %d" % -done.returncode)
     failed = [l.strip()[6:].strip() for l in done.stdout.splitlines() if l.strip().startswith("[XX ]")]
     raise Reject("verify_proof does not accept the proof (exit status %d%s)"
                  % (done.returncode, "; failed: " + failed[0] if failed else ""))
@@ -313,27 +307,25 @@ def _span(positions):
 
 def main(argv):
     if len(argv) != 2:
-        print("zkp-verify: no verdict: usage: zkp-verify.py <proof> <values.json>", file=sys.stderr)
-        return NO_VERDICT
+        print("zkp-verify: REJECT: the command line is not two files (usage: zkp-verify.py <proof> <values.json>)",
+              file=sys.stderr)
+        return 1
     try:
         u_bits, tokens = check(*argv)
     except Reject as e:
         print("zkp-verify: REJECT: %s" % e, file=sys.stderr)
         return 1
-    except NoVerdict as e:
-        print("zkp-verify: no verdict: %s" % e, file=sys.stderr)
-        return NO_VERDICT
     except OSError as e:
-        print("zkp-verify: no verdict: the files cannot be read (%s)" % e, file=sys.stderr)
-        return NO_VERDICT
+        print("zkp-verify: REJECT: the files cannot be read (%s)" % e, file=sys.stderr)
+        return 1
     except (ValueError, KeyError, TypeError, IndexError, AttributeError) as e:
         print("zkp-verify: REJECT: the proof or the values are not as expected (%s: %s)" % (type(e).__name__, e),
               file=sys.stderr)
         return 1
     except Exception as e:
-        print("zkp-verify: no verdict: an error of zkp-verify.py's own (%s: %s)" % (type(e).__name__, e),
+        print("zkp-verify: REJECT: an error of zkp-verify.py's own (%s: %s)" % (type(e).__name__, e),
               file=sys.stderr)
-        return NO_VERDICT
+        return 1
     print("U=%r tokens=%d" % (u_bits, tokens))
     return 0
 

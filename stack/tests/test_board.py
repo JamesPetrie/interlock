@@ -2,6 +2,7 @@
 (deploy/rehearse.sh, deploy/load.py) and the exchange with its proof (deploy/exchange.sh), each against stand-ins for
 Slurm, FlashPro Express, the UART, the tap and the frontend."""
 import errno
+import hashlib
 import http.server
 import json
 import os
@@ -15,7 +16,6 @@ import types
 import pytest
 
 from ilstack import packet as P
-from ilstack.zkp import NO_VERDICT
 
 STACK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEPLOY = os.path.join(STACK, "deploy")
@@ -454,13 +454,13 @@ def test_listen_main_says_what_is_missing(monkeypatch, capsys):
 # --- load.py, rehearse.sh ----------------------------------------------------------------------------------------
 
 class Frontend(http.server.ThreadingHTTPServer):
-    """A stand-in for the frontend's API with the mock engine: the mock's answer, /health's counters. `wrong`: a
-    prompt prefix it answers with another text."""
+    """A stand-in for the frontend's API with the mock engine: the mock's answer, /health's counters; a completion's
+    prompt reversed (`prompts`: those it got). `wrong`: a prompt prefix it answers with another text."""
     daemon_threads = True
 
     def __init__(self, port: int = 0, key: str = "apikey"):
         super().__init__(("127.0.0.1", port), FrontendHandler)
-        self.key, self.wrong, self.requests = key, None, 0
+        self.key, self.wrong, self.requests, self.prompts = key, None, 0, []
         self.health = {"status": "ok", "frontend": {"completions": 3, "lost": 0, "certificates_mismatched": 0},
                        "clock": {"locked": True, "syncs": 1000}}
         threading.Thread(target=self.serve_forever, daemon=True).start()
@@ -494,6 +494,10 @@ class FrontendHandler(http.server.BaseHTTPRequestHandler):
         if self.headers.get("Authorization") != f"Bearer {self.server.key}":
             return self.reply(401, {"error": "no key"})
         self.server.requests += 1
+        if "prompt" in req:                                 # completions
+            self.server.prompts.append(req["prompt"])
+            return self.reply(200, {"choices": [{"text": req["prompt"][::-1], "finish_reason": "length"}],
+                                    "usage": {"completion_tokens": 400}})
         content = req["messages"][0]["content"]
         text = ("<user>" + content)[::-1]
         if self.server.wrong and content.startswith(self.server.wrong):
@@ -513,6 +517,27 @@ def load(tmp_path, *args, **extra):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("IL_", "TAP_"))}
     return subprocess.run([sys.executable, os.path.join(DEPLOY, "load.py"), *args], env=dict(env, **extra),
                           capture_output=True, text=True, timeout=60)
+
+
+def test_load_py_once_sends_its_requests_at_once_unchecked(tmp_path, frontend):
+    """once: one completions request per process, from the same moment, {i} its number and a literal \\n a newline;
+    the text not checked, its sha256 recorded; a 200 is ok, anything else not."""
+    (tmp_path / "api.key").write_text("apikey\n")
+    out = tmp_path / "load.jsonl"
+    common = ["--url", frontend.url.replace("/chat/", "/"), "--keys", str(tmp_path), "--out", str(out)]
+    done = load(tmp_path, *common, "once", "R", "3", "Q{i}\\nA:")
+    assert done.returncode == 0, done.stderr
+    assert done.stderr.startswith("phase R: 3 requests, ok 3, status {\"200\": 3}, text mismatches 0, ")
+    assert sorted(frontend.prompts) == ["Q1\nA:", "Q2\nA:", "Q3\nA:"]
+    recs = [json.loads(line) for line in out.read_text().splitlines()]
+    assert [r["i"] for r in recs] == [1, 2, 3] and max(r["t0"] for r in recs) - min(r["t0"] for r in recs) < 0.5
+    for r in recs:
+        assert "text_ok" not in r and "client" not in r
+        assert (r["phase"], r["status"], r["finish_reason"], r["tokens"]) == ("R", 200, "length", 400)
+        assert r["sha256"] == hashlib.sha256(f"Q{r['i']}\nA:"[::-1].encode()).hexdigest()
+    frontend.key = "other"
+    done = load(tmp_path, *common, "once", "S", "1", "x")
+    assert done.returncode == 1 and done.stderr.startswith("phase S: 1 requests, ok 0, status {\"401\": 1}, ")
 
 
 def test_load_py_sends_checks_and_summarises(tmp_path, frontend):
@@ -697,8 +722,8 @@ def test_rehearse_sh_refuses_settings_that_do_not_fit(tmp_path):
 
 # --- exchange.sh -------------------------------------------------------------------------------------------------
 
-EXCHANGE_ILSTACK = NOTE + textwrap.dedent(f"""\
-    # ilstack: keygen and anchor answer; verify ends as STANDIN_VERIFY says: pass, fail or none (no verdict)
+EXCHANGE_ILSTACK = NOTE + textwrap.dedent("""\
+    # ilstack: keygen and anchor answer; verify ends as STANDIN_VERIFY says: pass or fail
     cmd = sys.argv[1]
     if cmd == "keygen":
         print("mac.key written")
@@ -707,9 +732,6 @@ EXCHANGE_ILSTACK = NOTE + textwrap.dedent(f"""\
     if cmd == "verify":
         how = os.environ["STANDIN_VERIFY"]
         print("positions: the 1 named with --position, not drawn")
-        if how == "none":
-            print("verify: challenge 1: bucket 5000 slot 3: NO VERDICT, nothing charged: ...", file=sys.stderr)
-            sys.exit({NO_VERDICT})
         print("challenge 1: bucket 5000 slot 3: packet ...: VERIFIED; proof " + ("ACCEPTED" if how == "pass" else "REJECTED"))
         print("1/1 verified; 1 of 1 packets proven" if how == "pass" else "0/1 verified; 0 of 1 packets proven")
         sys.exit(0 if how == "pass" else 1)
@@ -742,13 +764,11 @@ echo "frontend up after ~1 s; clock: {}"
 @pytest.mark.parametrize("how, status, last", [
     ("pass", 0, "done: 1/1 verified; 1 of 1 packets proven"),
     ("fail", 1, "FAILED at verify: verify exit 1: 0/1 verified; 0 of 1 packets proven"),
-    ("none", NO_VERDICT, f"NO VERDICT at verify: verify exit {NO_VERDICT}: verify: challenge 1: bucket 5000 slot 3: NO "
-                         f"VERDICT, nothing charged: ..."),
 ])
-def test_exchange_sh_tells_a_verify_without_a_verdict_from_a_failed_one(tmp_path, how, status, last):
+def test_exchange_sh_ends_as_verify_ends(tmp_path, how, status, last):
     """exchange.sh's run part (as its detached half: EXCHANGE_STEM set, the output into its log), with stand-ins for
     start.sh, stop.sh, submit.sh, Slurm, curl and ilstack: verify's end is the run's last progress line, and its
-    exit status that of the run, but for a failure (1)."""
+    exit status that of the run."""
     env = standins(tmp_path, squeue=NOTE, sacct=SACCT, scancel=OK, ilstack=EXCHANGE_ILSTACK, curl=EXCHANGE_CURL,
                    python=f"import os, sys\nos.execv({sys.executable!r}, [{sys.executable!r}] + sys.argv[1:])\n")
     stack = tmp_path / "stack"
@@ -784,7 +804,8 @@ def exchange_settings(tmp_path, **given):
     fails at once here): its last progress line and its settings line in the log, if it got that far."""
     env = standins(tmp_path, squeue=NOTE, ilstack=NOTE + "sys.exit(1)\n")
     env = {k: v for k, v in env.items() if not k.startswith("ZKP_")
-           and k not in ("PACKET", "VERIFY_WAIT", "COMPUTE_WAIT", "ENG_WAIT", "REQ_TIMEOUT")}
+           and k not in ("PACKET", "VERIFY_WAIT", "COMPUTE_WAIT", "ENG_WAIT", "REQ_TIMEOUT", "ENG_TL", "ANCHOR_WAIT",
+                         "REQUESTS", "VERIFY_N")}
     (tmp_path / "env" / "bin").mkdir(parents=True)
     (tmp_path / "env" / "bin" / "activate").write_text("")
     stem = tmp_path / "run" / "exchange-test"
@@ -824,3 +845,153 @@ def test_exchange_sh_refuses_times_given_that_do_not_fit(tmp_path, given, refusa
     last, settings = exchange_settings(tmp_path, **given)
     assert (last, settings) == (f"FAILED at settings: {refusal}", [])
     assert calls(tmp_path, "ilstack") == []
+
+
+@pytest.mark.parametrize("given, part", [
+    ({}, ", ENG_TL 10 min, "),
+    ({"REQ_TIMEOUT": "400"}, ", ENG_TL 13 min, "),
+    ({"VERIFY_N": "8", "REQUESTS": "4"}, ", TL 142 min, WAIT 300 s, ANCHOR_WAIT 300 s, COMPUTE_WAIT 120 s, ENG_TL 20 "
+                                         "min, ENG_WAIT 360 s, REQ_TIMEOUT 200 s, REQUESTS 4, VERIFY_N 8 (the times "
+                                         "for 2 proofs), ZKP_TL 40 min, ZKP_TIMEOUT 4800 s, VERIFY_WAIT 6600 s, "),
+])
+def test_exchange_sh_sets_eng_tl_and_the_drawn_challenges_times(tmp_path, given, part):
+    """ENG_TL not set: the least that fits the engine's wait and the request (with VERIFY_N also two anchors); with
+    VERIFY_N the times of two proofs and one anchor more in TL."""
+    last, settings = exchange_settings(tmp_path, **given)
+    assert last == "FAILED at mac key: keygen exit 1: ", last
+    assert len(settings) == 1 and part in settings[0], settings
+
+
+@pytest.mark.parametrize("given, refusal", [
+    ({"REQUESTS": "4"}, "REQUESTS=4 without VERIFY_N: PACKET is a packet of one response"),
+    ({"VERIFY_N": "8", "PACKET": "1"}, "PACKET and VERIFY_N together: verify challenges the one or the other"),
+    ({"VERIFY_N": "8", "ENG_TL": "19"}, "ENG_WAIT + 2 * ANCHOR_WAIT + REQ_TIMEOUT (1160 s) do not fit in the engine's "
+                                        "time limit ENG_TL (19 min)"),
+    ({"ENG_TL": "9"}, "ENG_WAIT + REQ_TIMEOUT (560 s) do not fit in the engine's time limit ENG_TL (9 min)"),
+    ({"VERIFY_N": "8x"}, "VERIFY_N=8x: a whole number above zero, please"),
+])
+def test_exchange_sh_refuses_requests_and_draws_that_do_not_go(tmp_path, given, refusal):
+    last, settings = exchange_settings(tmp_path, **given)
+    assert (last, settings) == (f"FAILED at settings: {refusal}", [])
+    assert calls(tmp_path, "ilstack") == []
+
+
+@pytest.mark.parametrize("job, host, own", [("co.sbatch", "net-server", "CO_EXTRA"),
+                                            ("fe.sbatch", "net-client", "FE_EXTRA")])
+def test_each_node_job_takes_extra_and_then_flags_of_its_own(tmp_path, job, host, own):
+    """co.sbatch and fe.sbatch take the same environment (start.sh's): EXTRA goes to both, CO_EXTRA to compute only
+    and FE_EXTRA to the frontend only, after EXTRA; not set, they add nothing."""
+    env = standins(tmp_path, hostname=HOSTNAME, ilstack=NOTE)
+    (tmp_path / "env" / "bin").mkdir(parents=True)
+    (tmp_path / "env" / "bin" / "activate").write_text("")
+    env.update(IL_ENV=str(tmp_path / "env"), IL_SUBMITTED=job, STANDIN_HOST=host, SLURM_JOB_ID="9",
+               EXTRA="--a 1", CO_EXTRA="--co 2", FE_EXTRA="--fe 3")
+    runs = [subprocess.run(["bash", os.path.join(DEPLOY, job)], env=e, capture_output=True, text=True, timeout=30)
+            for e in (env, {k: v for k, v in env.items() if k not in ("EXTRA", "CO_EXTRA", "FE_EXTRA")})]
+    assert [r.returncode for r in runs] == [0, 0], [r.stderr for r in runs]
+    given, plain = calls(tmp_path, "ilstack")
+    assert given[1] == plain[1] == ("compute" if job == "co.sbatch" else "frontend")
+    assert given == plain + ["--a", "1", {"CO_EXTRA": "--co", "FE_EXTRA": "--fe"}[own], env[own].split()[1]]
+    assert plain[-2:] == ["--spin-us", "inf"]
+
+
+EXCHANGE_DRAWN = NOTE + textwrap.dedent("""\
+    # ilstack: keygen and anchor answer; verify -n draws four positions, two of them packets, with three proof jobs:
+    # 7001 and 7002 with their work directories in ZKP_WORK, 7003 with its log there only; the frontend's log names
+    # another job, 7008, which is not to be read
+    cmd = sys.argv[1]
+    if cmd == "keygen":
+        print("mac.key written")
+    if cmd == "anchor":
+        print("anchor: bucket 5000 at ...")
+    if cmd == "verify":
+        work = os.environ["ZKP_WORK"]
+        os.makedirs(os.path.join(work, "logs"))
+        for name in ("zkp-aaaa0001", "zkp-aaaa0002"):
+            os.mkdir(os.path.join(work, name))
+        with open(os.path.join(work, "logs", "zkp-aaaa0003.out"), "w") as f:
+            f.write("U: unexplained-information bound 1.5 bits\\n")
+        with open(os.path.join(os.environ["IL_RUN"], "fe-101.out"), "a") as f:
+            f.write("frontend: zkp-prove: job 7008 (zkp-aaaa0008, with the packet), log /logs/zkp-aaaa0008.out\\n")
+        print("challenge 1: bucket 5000 slot 0: empty: VERIFIED; 0.01 bits")
+        print("challenge 2: bucket 5000 slot 3: packet 2 -> 1: VERIFIED; proof ACCEPTED")
+        print("challenge 3: bucket 5001 slot 1: packet 3 -> 2: VERIFIED; proof ACCEPTED")
+        print("challenge 4: bucket 5002 slot 0: empty: VERIFIED; 0.01 bits")
+        print("4/4 verified; 2 of 2 packets proven")
+    """)
+EXCHANGE_SQUEUE = NOTE + textwrap.dedent("""\
+    # squeue: the proof jobs 7001 to 7003 run until cancelled, and so does 7009, a job of the user's named as a proof
+    # job but of no work directory of the run's; no other job is queued
+    a = sys.argv[1:]
+    o = a[a.index("-o") + 1]
+    jobs = {"7001": "zkp-aaaa0001", "7002": "zkp-aaaa0002", "7003": "zkp-aaaa0003", "7009": "zkp-zzzz0009"}
+    cancelled = [c[1] for c in map(json.loads, open(os.environ["STANDIN_LOG"]))
+                 if isinstance(c, list) and c[0] == "scancel"]
+    for j, name in jobs.items():
+        if j in cancelled or "-j" in a and a[a.index("-j") + 1] != j or "-n" in a and a[a.index("-n") + 1] != name:
+            continue
+        print({"%i": j, "%T": "RUNNING", "%T %N": "RUNNING cpu-1", "%i %j": f"{j} {name}"}.get(
+            o, f"{j} {name} RUNNING 1:00 cpu-2"))
+    """)
+
+
+def test_exchange_sh_challenges_positions_drawn_around_requests_at_once(tmp_path):
+    """exchange.sh with VERIFY_N and REQUESTS, with stand-ins for start.sh, stop.sh, submit.sh, Slurm and ilstack and
+    the requests through load.py to a stand-in frontend at 127.0.0.1:8000: an anchor before the requests and one right
+    after them, then the engine cancelled and /health, verify -n challenging between the two anchors, a progress line
+    for each packet challenged; the proof jobs found by name (their work directories or logs in the run's own ZKP_WORK),
+    not from the frontend's log, and every one of them cancelled at the end, and only them."""
+    try:
+        fe = Frontend(8000)
+    except OSError:
+        pytest.skip("127.0.0.1:8000 is taken")
+    try:
+        env = standins(tmp_path, squeue=EXCHANGE_SQUEUE, sacct=SACCT, scancel=OK, ilstack=EXCHANGE_DRAWN,
+                       python=f"import os, sys\nos.execv({sys.executable!r}, [{sys.executable!r}] + sys.argv[1:])\n")
+        stack = tmp_path / "stack"
+        (stack / "deploy").mkdir(parents=True)
+        for name in ("dirs.sh", "site.sh", "tap.sh", "load.py"):
+            (stack / "deploy" / name).symlink_to(os.path.join(DEPLOY, name))
+        (stack / "deploy" / "start.sh").write_text(EXCHANGE_START)
+        (stack / "deploy" / "stop.sh").write_text(STOP)
+        (stack / "deploy" / "submit.sh").write_text(f"#!{sys.executable}\n" + EXCHANGE_SUBMIT)
+        (stack / "deploy" / "submit.sh").chmod(0o755)
+        (tmp_path / "env" / "bin").mkdir(parents=True)
+        (tmp_path / "env" / "bin" / "activate").write_text("")
+        (tmp_path / "keys").mkdir()
+        (tmp_path / "keys" / "api.key").write_text("apikey\n")
+        stem = tmp_path / "run" / "exchange-test"
+        env.update(IL_STACK=str(stack), IL_ENV=str(tmp_path / "env"), ANCHOR_LOG=str(tmp_path / "anchors.log"),
+                   EXCHANGE_STEM=str(stem), TAP_CLIENT_NODE="127.0.0.1", VERIFY_N="4", REQUESTS="2",
+                   PROMPT="Q{i}\\nA:", ZKP_WORK=str(tmp_path / "zkp-work"))
+        with open(f"{stem}.log", "w") as log:
+            done = subprocess.run(["bash", os.path.join(DEPLOY, "exchange.sh")], env=env, stdout=log,
+                                  stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=120)
+    finally:
+        fe.close()
+    progress = [line.split(" ", 1)[1] for line in open(f"{stem}.progress").read().splitlines()]
+    assert done.returncode == 0, progress
+    assert progress[-1] == "done: 4/4 verified; 2 of 2 packets proven"
+    work = tmp_path / "zkp-work" / "exchange-test"                       # the run's own: ZKP_WORK/<the run's stem>
+    assert (work / "zkp-aaaa0001").is_dir()
+    ilstack = calls(tmp_path, "ilstack")
+    assert [c[1] for c in ilstack] == ["keygen", "anchor", "anchor", "anchor", "verify"]
+    assert ilstack[-1][ilstack[-1].index("-n") + 1] == "4" and "--zkp-verify" in ilstack[-1]
+    assert "--position" not in ilstack[-1]
+    order = [next((i for i, line in enumerate(progress) if line.startswith(start)), None) for start in (
+        "first anchor (exit 0): ", "engine up: ", "anchor before the requests (exit 0): ",
+        "requests: phase requests: 2 requests, ok 2, ", "anchor after the requests (exit 0): ",
+        "engine: job 4243 had ended already", "health after the requests: completions 3, ",
+        f"proof 1 job: 7001 (zkp-aaaa0001), log {work}/logs/zkp-aaaa0001.out", "proof 2 job: 7002 (zkp-aaaa0002)",
+        "proof 3 job: 7003 (zkp-aaaa0003)", "proof 3 U: U: unexplained-information bound 1.5 bits",
+        "verify: challenge 2: bucket 5000 slot 3: packet", "verify: challenge 3: bucket 5001 slot 1: packet",
+        "verify (exit 0): 4/4 verified", "proof 1: job 7001 cancelled", "proof 3: job 7003 cancelled",
+        "pair stopped: ", "queued, not this run's, left alone: 7009 zkp-zzzz0009 RUNNING")]
+    assert None not in order and order == sorted(order), progress
+    assert not [line for line in progress if line.startswith(("verify: challenge 1:", "verify: challenge 4:",
+                                                              "exchange: ")) or "7008" in line]
+    assert sorted(fe.prompts) == ["Q1\nA:", "Q2\nA:"]
+    assert sorted(c[1] for c in calls(tmp_path, "scancel")) == ["7001", "7002", "7003"]
+    recs = [json.loads(line) for line in open(f"{stem}.jsonl")]
+    assert sorted(r["i"] for r in recs if "i" in r) == [1, 2] and [r["health"] for r in recs if "health" in r] \
+        == ["after the requests"]
