@@ -30,6 +30,7 @@ puts "Synthesize completed successfully\n"
 #   - If you are still not meeting timing, consider optimizing your RTL next
 #   - Do not run multi-pass unless absolutely necessary and the design is close to completion
 #   - Do not run Min-delay-repair until max timing has been met
+# $placer_seed_params (common.tcl, from INTERLOCK_PLACER_SEED): empty, or -params RANDOM_SEED:<n>
 configure_tool -name {PLACEROUTE} \
     -params {TDPR:true} \
     -params {PDPR:false} \
@@ -42,6 +43,7 @@ configure_tool -name {PLACEROUTE} \
     -params {MULTI_PASS_LAYOUT:false} \
     -params {NUM_MULTI_PASSES:5} \
 	-params {START_SEED_INDEX:11} \
+    {*}$placer_seed_params \
     
 ## run_tool -name PLACEROUTE
 run_tool_wrapper "run_tool -name PLACEROUTE"

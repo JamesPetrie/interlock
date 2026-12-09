@@ -18,6 +18,8 @@
 #
 # Environment: INTERLOCK_BOARD (same as --board), INTERLOCK_CORE (same as --core),
 #              LIBERO_BIN (default: `libero` on PATH).
+#              INTERLOCK_PLACER_SEED: Place and Route's RANDOM_SEED, a whole number;
+#              unset or empty = Libero's default placement (gateware/common.tcl).
 set -eo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")" && pwd)"

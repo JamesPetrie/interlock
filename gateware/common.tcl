@@ -31,6 +31,18 @@ switch -- $ilock_design {
     }
 }
 
+# ---- Placer seed ----------------------------------------------------------
+# INTERLOCK_PLACER_SEED (environment variable): a whole number that
+# 4_implement_design.tcl passes to Place and Route as RANDOM_SEED.  Unset or
+# empty: no RANDOM_SEED parameter at all, i.e. Libero's default placement.
+if {![info exists ::env(INTERLOCK_PLACER_SEED)] || $::env(INTERLOCK_PLACER_SEED) eq ""} {
+    set placer_seed_params {}
+} elseif {[regexp {^(0|[1-9][0-9]*)$} $::env(INTERLOCK_PLACER_SEED)]} {
+    set placer_seed_params [list -params RANDOM_SEED:$::env(INTERLOCK_PLACER_SEED)]
+} else {
+    error "INTERLOCK_PLACER_SEED must be a whole number without leading zeros, got '$::env(INTERLOCK_PLACER_SEED)'"
+}
+
 # IP versions shared by both boards (pinned at the v2024.2-compatible values —
 # see NOTES.md for why PF_INIT_MONITOR/PF_IOD_CDR had to move off the AN4623 pins).
 set CoreAPB3ver {4.2.100}
@@ -116,6 +128,7 @@ switch -- $board {
 }
 puts "=== interlock board: $board ($die_eval $eval_package speed=$eval_part_speed range=$eval_part_range VDD=$eval_die_voltage) ==="
 puts "=== interlock core: $ilock_design ($ilock_core) ==="
+puts "=== placer seed: [expr {[llength $placer_seed_params] ? [lindex $placer_seed_params end] : {Libero default (no RANDOM_SEED)}}] ==="
 
 # Optional override hook: a Tcl file sourced after the board table, for tool
 # experiments without editing this file (e.g. dry-running the mpf200 design on
