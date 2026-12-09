@@ -19,7 +19,6 @@ compute node as packets in the interlock's format; the compute node runs the mod
 | Hetzner box | public ingress | reverse proxy (Caddy or nginx) for TLS, sshd as tunnel endpoint | none, config only |
 | frontend node | prover frontend | FastAPI + uvicorn (HTTP), HuggingFace tokenizers (chat template, encode/decode), request encryption, response decryption | dispatcher and release step, log |
 | compute node | prover compute | vLLM engine with tensor parallelism, model weights, request decryption, response encryption | dispatcher and release step, log |
-| proof node | proof jobs, on the frontend's side of the interlock | the ZK prover | none |
 | FPGA board | interlock | none | gateware (`gateware/`) |
 
 Note: we also use the Hetzner box as the remote verifier.
