@@ -293,9 +293,10 @@ bash ~/ilstack/stack/deploy/board/check.sh
 `program.sh` runs one programming job on the programmer node and prints its
 verdict and the board's UART lines. The interlock's evaluation IP stops
 about 4 h after the board is programmed. Programming the same image again
-does not bring it back, so `--restart` programs another image first. The
-one known to work is the design with the reset sequencer; the same design
-built with another seed does not.
+does not bring it back, so `--restart` programs another image first. Known
+to work as that image: the same design built with placer seed 3, and the
+design with the reset sequencer. Not every seed does: the build with seed 2
+brings back one port only.
 `check.sh` sends nothing: it listens on both nodes at the board and reads
 the UART, and says for each side whether syncs and certificates arrive and
 whether the certificates' tags hold under `MAC_KEY`.

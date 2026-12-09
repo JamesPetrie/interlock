@@ -65,7 +65,13 @@ this time with its GPU jobs through the scripts that name no host, the two
 proofs side by side and their checks side by side: `done` in 39 minutes
 where the run of the day before took 3 h 45 min, with the same text and the
 same U (`stack_measurements.md`, Proofs, run `ex1209a`). A challenge on the
-response's third packet went the same way (run `ex1209b`). A run whose
+response's third packet went the same way (run `ex1209b`). The example of
+the proofs went through the board last: a response whose answer ends inside
+its third packet, that packet proven at more than twice the bound's minimum,
+with the tokens and the U that a pass without the board had given beforehand
+(runs `ex1209d` and `pp1209`). The board was restarted for it through a
+second build of the running design in place of the sequencer image
+(`verinf_open_points.md`, finding 69). A run whose
 challenges `verify` drew itself was started and stopped without a verdict:
 with its 40,000 draws `verify` reached our user's memory allowance on the
 login node (`verinf_open_points.md`, finding 82). Still not run to its end:
