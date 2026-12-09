@@ -11,7 +11,9 @@ import math
 import os
 import sys
 import textwrap
+import threading
 import time
+import weakref
 
 import httpx
 import pytest
@@ -20,7 +22,7 @@ from fastapi import FastAPI
 from harness import EOS, MAC, MASTER, Stack, lock_clocks, prompt, run, stream_of
 from test_export import MATERIALS, Fixed, certify, ilstack, packets, position
 
-from ilstack import api, messages as M, packet as P, zkp
+from ilstack import api, cli, messages as M, packet as P, zkp
 from ilstack.api import create_app
 from ilstack.tokenizers import MockTokenizer
 from ilstack.export import find
@@ -746,6 +748,115 @@ def test_ilstack_verify_checks_side_by_side(tmp_path, monkeypatch, capsys):
                 assert out[2][1] == "0/1 verified, 1 not proven; 0 of 1 packets proven"
             prover.close()
     run(main(), timeout=120)
+
+
+def test_ilstack_verify_keeps_no_reply_it_has_checked(tmp_path, monkeypatch, capsys):
+    """Many challenges: a reply that comes whole (an empty slot) is checked
+    as it comes and not kept, so the replies held at once stay a few however
+    many challenges there are (an opening's reply carries the digests of its
+    certificate's every bucket: a hundred KB with a thousand)."""
+    check = " ".join(stub(tmp_path, "check.py", CHECK))
+    real, lock = cli._Frontend.__call__, threading.Lock()
+    held = [0, 0]                                               # challenge replies held now, the most at once
+
+    class Reply(dict):                                          # a dict that can be watched for its end
+        pass
+
+    def gone():
+        with lock:
+            held[0] -= 1
+
+    def call(self, path, body=None):
+        got = real(self, path, body)
+        if path == "/verifier/challenge" and isinstance(got, dict):
+            got = Reply(got)
+            weakref.finalize(got, gone)
+            with lock:
+                held[0] += 1
+                held[1] = max(held)
+        return got
+
+    async def main():
+        async with Stack(PARAMS) as s:
+            prover = Prover(s.params, s.fe_log, stub(tmp_path, "prove.py", PROVE), str(tmp_path / "proofs"))
+            app = create_app(s.fe, MockTokenizer(), "mock-model", {"k1"}, prover=prover)
+            async with serving(app) as url:
+                await anchored(url, tmp_path)
+                start = len(s.fe_log.certificates)
+                await traffic(s)
+                await anchored(url, tmp_path)
+                empty = [(b, slot) for c in s.fe_log.certificates[start:] for b in range(c.bkt_start, c.bkt_start + c.bkt_num)
+                         if not s.fe_log.bucket(P.OUTBOUND, b) for slot in range(PARAMS.num_slot)]
+                assert len(empty) >= 100
+                choose(monkeypatch, *empty)
+                monkeypatch.setattr(cli._Frontend, "__call__", call)
+                capsys.readouterr()
+                assert await verify(url, tmp_path, "-n", str(len(empty)), "--zkp-verify", check, "--model-hash", "model-1") == 0
+                assert capsys.readouterr().out.splitlines()[-1] == f"{len(empty)}/{len(empty)} verified; 0 of 0 packets proven"
+                assert 0 < held[1] <= 4, held
+            prover.close()
+    run(main(), timeout=60)
+
+
+def test_ilstack_verify_challenges_a_position_drawn_again_once(tmp_path, monkeypatch, capsys):
+    """A position drawn more than once is challenged once, its proof made
+    once; each of its draws is a line and a count of its own, with that
+    challenge's outcome."""
+    check = " ".join(stub(tmp_path, "check.py", CHECK))
+
+    async def main():
+        async with Stack(PARAMS) as s:
+            prover = Prover(s.params, s.fe_log, stub(tmp_path, "prove.py", PROVE), str(tmp_path / "proofs"))
+            app = create_app(s.fe, MockTokenizer(), "mock-model", {"k1"}, prover=prover)
+            sent = []
+
+            @app.middleware("http")
+            async def record(request, call_next):
+                if request.method == "POST" and request.url.path in ("/verifier/challenge", "/verifier/open"):
+                    sent.append((request.url.path, json.loads(await request.body())))
+                return await call_next(request)
+
+            async def lines(n, *more, status=0) -> list[str]:
+                """The challenges' lines and what follows them, each line without its "challenge N: " first."""
+                capsys.readouterr()
+                del sent[:]
+                assert await verify(url, tmp_path, "-n", str(n), *more) == status
+                out = capsys.readouterr().out.splitlines()
+                first = next(k for k, line in enumerate(out) if line.startswith("challenge "))
+                assert [line.split(": ", 1)[0] for line in out[first:first + n]] == [f"challenge {i}" for i in range(1, n + 1)]
+                return [line.split(": ", 1)[1] for line in out[first:first + n]] + out[first + n:]
+
+            async with serving(app) as url:
+                await anchored(url, tmp_path)
+                _, short, _, _, empty = await traffic(s)
+                await anchored(url, tmp_path)
+                zkp_ = ("--zkp-verify", check, "--model-hash", "model-1")
+                # a packet drawn three times and an empty position twice: two challenges, one proof
+                seen(tmp_path)
+                choose(monkeypatch, short, empty, short, empty, short)
+                out = await lines(5, *zkp_)
+                assert out[0] == out[2] == out[4] and out[1] == out[3]
+                assert out[0].startswith(f"bucket {short[0]} slot {short[1]}: packet ")
+                assert out[0].endswith(": VERIFIED; " + proven(12.5, 4))
+                assert out[1] == f"bucket {empty[0]} slot {empty[1]}: empty: VERIFIED; {EMPTY}"
+                assert out[5:] == ["5/5 verified; 3 of 3 packets proven"]
+                assert sent == [("/verifier/challenge", {"bucket": short[0], "slot": short[1]}),
+                                ("/verifier/challenge", {"bucket": empty[0], "slot": empty[1]})]
+                assert [r["entry"]["proof"] for r in seen(tmp_path)] == ["challenged"]
+                # a proof not accepted: each draw fails and pays, and counts among the failures
+                choose(monkeypatch, short, short)
+                out = await lines(2, *zkp_[:-1], "model-2", status=1)
+                assert out[0] == out[1] and out[0].endswith(": VERIFIED; proof REJECTED (exit status 1); " + NO_PROOF)
+                assert out[2].endswith(": 2 challenges, proof REJECTED (exit status 1)")
+                assert out[3:] == ["0/2 verified; 0 of 2 packets proven"]
+                assert len(sent) == 1
+                # without --zkp-verify: one opening asked for
+                choose(monkeypatch, short, short)
+                out = await lines(2)
+                assert out[0] == out[1] and out[0].endswith(": VERIFIED; " + UNPROVEN) and out[2:] == ["2/2 verified"]
+                assert sent == [("/verifier/open", {"dir": P.OUTBOUND, "bucket": short[0], "slot": short[1]})]
+            prover.close()
+    run(main(), timeout=60)
 
 
 KILLED_CHECK = """

@@ -34,7 +34,8 @@ deploy/                the cluster scripts: the pair's jobs and their start, the
 deploy/sites/          one settings file per location
 deploy/board/          programming and checking the board
 deploy/verinf/         the prover and verify commands for VerInf (`zkp-prove.py`, `zkp-verify.py`;
-                       `zkp-verify-job.sh` is the verify command in a CPU job of its own)
+                       `zkp-verify-job.sh` is the verify command in a CPU job of its own;
+                       `zkp-positions.py` prints what the bound charges at each position, without a proof)
 tests/                 `python -m pytest`; `interlock_standin.py` is the tests' stand-in for the FPGA interlock
 ```
 

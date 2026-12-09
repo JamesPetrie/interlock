@@ -934,10 +934,14 @@ def verify(a) -> int:
     and whose reply holds no proof is NOT PROVEN: neither verified nor
     failed, and the run goes on. What the prover gave and does not check is
     FAILED. Exit status 0 when every check passed; the charges leave it
-    alone. With --zkp-verify, every challenge is sent before any reply is
-    waited for; the replies are collected in order and their proofs checked
-    by up to --zkp-jobs runs of the verify command at once, and the lines
-    come in the challenges' order. Any end of a check but an accept rejects
+    alone. A position drawn more than once is challenged once, and each of
+    its draws is a line and a count of its own with that challenge's
+    outcome. With --zkp-verify, every challenge is sent before any reply is
+    waited for; a reply that comes whole (no proof to wait for) is checked
+    as it comes, and only its outcome kept; the others are collected in
+    order and their proofs checked by up to --zkp-jobs runs of the verify
+    command at once, and the lines come in the challenges' order. Any end
+    of a check but an accept rejects
     the proof (`zkp.check_proof`), a verify command that cannot be started,
     is ended by a signal or runs out of time included, and the line says
     why. A verify command whose program is not found is refused before any
@@ -1007,25 +1011,37 @@ def verify(a) -> int:
 
     proofs = (("", "proof_bytes"), ("-before", "proof_before_bytes"))   # with the packet, then before it
     unsent: list[int] = []                                      # with --zkp-verify: challenges not sent yet, in order
-    pending: dict[int, object] = {}                             # a challenge sent -> its reply, pending, or what sending raised
+    pending: dict[int, object] = {}                             # a challenge sent -> its reply, pending, or what sending
+                                                                # raised; None: settled as it was sent
     collected: dict[int, object] = {}                           # -> (its reply or None, its proofs), or what collecting raised
     todo: queue.Queue[int | None] = queue.Queue()               # challenges collected, in order, for the checks
     jobs = threading.BoundedSemaphore(a.zkp_jobs)               # a run of the verify command holds one
+    outcomes: dict[int, object] = {}                            # a challenge settled -> its outcome or what it raised,
+                                                                # until said
+    said = threading.Condition()
 
     def send(i, busy_ok=True) -> bool:
         """Challenge i sent to the frontend, its pending reply or what sending
-        raised kept. False, with nothing kept, when the frontend refuses it
-        as busy (as many proofs waiting as it takes) and `busy_ok`."""
+        raised kept. A reply whole as it comes, with no proof to download
+        (an empty slot, a packet that does not open), is not kept: the
+        challenge is settled at once. False, with nothing kept, when the
+        frontend refuses it as busy (as many proofs waiting as it takes) and
+        `busy_ok`."""
         try:
-            pending[i] = call("/verifier/challenge", {"bucket": positions[i][1], "slot": positions[i][2]})
+            got = call("/verifier/challenge", {"bucket": positions[i][1], "slot": positions[i][2]})
         except urllib.error.HTTPError as e:
             if e.code == 501:
                 raise SystemExit("the frontend runs no prover command (ilstack frontend --prover-cmd)")
             if e.code == 503 and busy_ok:
                 return False
-            pending[i] = e
+            got = e
         except Exception as e:                                  # the challenge's outcome, reported in its turn
-            pending[i] = e
+            got = e
+        if isinstance(got, dict) and got.get("status") == "done" and got.get("proof_bytes") is None:
+            pending[i], collected[i] = None, (got, {})
+            settle(i)
+        else:
+            pending[i] = got
         return True
 
     def send_more() -> None:
@@ -1073,13 +1089,16 @@ def verify(a) -> int:
     def collect() -> None:
         """The replies in the challenges' order, each one's proofs
         downloaded as it comes in (the frontend keeps only its newest
-        replies), each challenge then handed to the checks. The challenges
+        replies), each challenge then handed to the checks; one settled as it
+        was sent is passed over. The challenges
         not sent yet go as the frontend takes them; one it still refuses when
         its reply is next is sent once more, and a refusal then fails it. The
         first reply is waited for from the sending, each later one from the
         reply before it."""
         since = time.monotonic()
         for i, (_, bucket, _) in enumerate(positions):
+            if i in share:                                      # a position drawn before: challenged with that draw
+                continue
             if cov.certificate(bucket) is not None:
                 try:
                     send_more()
@@ -1087,6 +1106,9 @@ def verify(a) -> int:
                         send(i, busy_ok=False)
                         del unsent[0]
                     got = pending.pop(i)
+                    if got is None:
+                        since = time.monotonic()
+                        continue
                     if not isinstance(got, BaseException):
                         reply = wait(got, since)
                         got = reply, fetch(i, reply)
@@ -1099,16 +1121,42 @@ def verify(a) -> int:
             todo.put(None)
 
     def check() -> None:
-        """Challenges as they are collected, each to its end, its outcome in
-        `done`; its downloaded proofs go then, unless kept."""
+        """Challenges as they are collected, each to its end (`settle`); its
+        downloaded proofs go then, unless kept."""
         while (i := todo.get()) is not None:
             try:
-                done[i].set_result(challenged(i, *positions[i]))
-            except BaseException as e:
-                done[i].set_exception(e)
+                settle(i)
             finally:
                 if scratch is not None:
                     shutil.rmtree(os.path.join(scratch, str(i + 1)), ignore_errors=True)
+
+    def settle(i) -> None:
+        """Challenge i to its end, its outcome kept until every draw of its
+        position has said it; what else ended it is raised there."""
+        try:
+            got = challenged(i, *positions[i])
+        except (OSError, KeyError, TypeError, ValueError) as e:    # OSError: HTTP errors, a frontend gone, timeouts
+            cause = _failure(e)                                 # once: it reads an HTTP error's body
+            got = f"FAILED ({cause})", "failed", 0, cause, None
+        except BaseException as e:
+            got = e
+        with said:
+            outcomes[i] = got
+            said.notify_all()
+
+    def outcome(i):
+        """Challenge i's outcome once it is settled; kept while a later draw
+        of its position is still to say it."""
+        with said:
+            said.wait_for(lambda: i in outcomes)
+            if later.get(i):
+                later[i] -= 1
+                got = outcomes[i]
+            else:
+                got = outcomes.pop(i)
+        if isinstance(got, BaseException):
+            raise got
+        return got
 
     def proof(reply, op, fetched) -> tuple[bool | None, str, float | None]:
         """The proof, or the two proofs, of a packet whose opening verified:
@@ -1217,20 +1265,25 @@ def verify(a) -> int:
     if a.position:
         print(f"positions: the {challenges} named with --position, not drawn: a test aid, no sample of the stream")
     positions = [(direction, *p) for p in a.position] if a.position else [v.select(cov, direction) for _ in range(challenges)]
-    done = [concurrent.futures.Future() for _ in range(challenges)]
+    first: dict[tuple[int, int, int], int] = {}
+    for i, p in enumerate(positions):
+        first.setdefault(p, i)
+    share = {i: first[p] for i, p in enumerate(positions) if first[p] != i}    # a draw of a position drawn before -> that draw
+    later: dict[int, int] = {}                                  # a draw whose challenge later draws share -> how many
+    for k in share.values():
+        later[k] = later.get(k, 0) + 1
+    del first
     if zkp is not None:                                         # every challenge sent before any reply is waited for
-        unsent += [i for i, (_, bucket, _) in enumerate(positions) if cov.certificate(bucket) is not None]
+        unsent += [i for i, (_, bucket, _) in enumerate(positions) if cov.certificate(bucket) is not None and i not in share]
         send_more()
         threading.Thread(target=collect, name="collect", daemon=True).start()
         for _ in range(a.zkp_jobs):
             threading.Thread(target=check, name="check", daemon=True).start()
     for i in range(challenges):
         d, bucket, slot = positions[i]
-        try:
-            line, how, asked, cause, charge = challenged(i, d, bucket, slot) if zkp is None else done[i].result()
-        except (OSError, KeyError, TypeError, ValueError) as e:    # OSError: HTTP errors, a frontend gone, timeouts
-            cause = _failure(e)                                 # once: it reads an HTTP error's body
-            line, how, asked, charge = f"FAILED ({cause})", "failed", 0, None
+        if zkp is None and i not in share:
+            settle(i)
+        line, how, asked, cause, charge = outcome(share.get(i, i))      # a position drawn before: that challenge's
         if charge is None and how != "verified":                # no opening that verifies: the most the slot can carry
             charge = v.worst_case(d, bucket, slot)
         if charge is not None:                                  # None: the input direction
