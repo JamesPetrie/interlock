@@ -60,6 +60,13 @@ cluster shuts down on 2026-12-09 and moves. The first step at the new
 location is the set-up from the repo in an empty directory, then that
 rehearsal.
 
+Status 2026-12-09: the same exchange ran once more before the shutdown,
+this time with its GPU jobs through the scripts that name no host, the two
+proofs side by side and their checks side by side: `done` in 39 minutes
+where the run of the day before took 3 h 45 min, with the same text and the
+same U (`stack_measurements.md`, Proofs, run `ex1209a`). Not run: a drawn
+challenge that ends in a proof.
+
 ## Not built yet
 
 ### Timing
