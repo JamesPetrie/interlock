@@ -21,9 +21,9 @@ $ZKP_WORK/logs.
 
 Settings: ZKP_T_QUERIES, opened columns (default 10, as job 7907; the driver's
 own default is 80); ZKP_S_B, the bound's scale (default 64, as job 7907);
-ZKP_TL, the job's time limit in minutes (sbatch --time, which overrides the
-job script's own line). The driver takes no gap_max, so the table follows
-each run's data.
+ZKP_TL, the job's time limit in minutes (default 40; sbatch --time, which
+overrides the job script's own line). The driver takes no gap_max, so the
+table follows each run's data.
 
 --dry-run prints the driver's arguments and the submit.sh command and
 submits nothing.
@@ -138,7 +138,7 @@ def main(argv):
     if os.path.lexists(proof_out):
         print("zkp-prove: no proof: %s exists already" % proof_out, file=sys.stderr)
         return 1
-    limit = os.environ.get("ZKP_TL", "25")
+    limit = os.environ.get("ZKP_TL", "40")
     if not (limit.isascii() and limit.isdigit() and int(limit) > 0):    # Slurm takes 0 for no limit at all
         print("zkp-prove: no proof: ZKP_TL=%s is not a whole number of minutes above zero" % limit, file=sys.stderr)
         return 1

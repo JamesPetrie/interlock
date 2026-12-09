@@ -13,7 +13,7 @@
 #SBATCH --gpus=1
 #SBATCH -c 16
 #SBATCH --mem=96G
-#SBATCH --time=25
+#SBATCH --time=40
 if [ "${IL_SUBMITTED:-}" != zkp-prove.sbatch ]; then
   echo "zkp-prove.sbatch: submitted by zkp-prove.py only, through deploy/submit.sh (the site's GPU node)" >&2; exit 1
 fi

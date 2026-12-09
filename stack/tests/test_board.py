@@ -777,3 +777,50 @@ def test_exchange_sh_tells_a_verify_without_a_verdict_from_a_failed_one(tmp_path
     assert progress[-2:] == ["pair stopped: stop.sh exit 0", last]
     assert [c[1] for c in calls(tmp_path, "ilstack")] == ["keygen", "anchor", "anchor", "verify"]
     assert (tmp_path / "calls.sh").read_text() == "stop.sh\n"
+
+
+def exchange_settings(tmp_path, **given):
+    """exchange.sh's run part with the settings given and none else of its own, up to its first step (keygen, which
+    fails at once here): its last progress line and its settings line in the log, if it got that far."""
+    env = standins(tmp_path, squeue=NOTE, ilstack=NOTE + "sys.exit(1)\n")
+    env = {k: v for k, v in env.items() if not k.startswith("ZKP_")
+           and k not in ("PACKET", "VERIFY_WAIT", "COMPUTE_WAIT", "ENG_WAIT", "REQ_TIMEOUT")}
+    (tmp_path / "env" / "bin").mkdir(parents=True)
+    (tmp_path / "env" / "bin" / "activate").write_text("")
+    stem = tmp_path / "run" / "exchange-test"
+    env.update(IL_ENV=str(tmp_path / "env"), ANCHOR_LOG=str(tmp_path / "anchors.log"), EXCHANGE_STEM=str(stem), **given)
+    with open(f"{stem}.log", "w") as log:
+        subprocess.run(["bash", os.path.join(DEPLOY, "exchange.sh")], env=env, stdout=log, stderr=subprocess.STDOUT,
+                       stdin=subprocess.DEVNULL, timeout=60)
+    last = open(f"{stem}.progress").read().splitlines()[-1].split(" ", 1)[1]
+    settings = [line for line in open(f"{stem}.log").read().splitlines() if " exchange.sh: settings: " in line]
+    return last, settings
+
+
+@pytest.mark.parametrize("given, tl, zkp_tl, zkp_timeout, verify_wait", [
+    ({"PACKET": "2"}, 137, 40, 4800, 6600),
+    ({"PACKET": "1"}, 120, 40, 3600, 5400),
+    ({"PACKET": "2", "ZKP_TL": "60"}, 177, 60, 7200, 9000),
+])
+def test_exchange_sh_sets_the_times_not_given_to_fit_the_others(tmp_path, given, tl, zkp_tl, zkp_timeout, verify_wait):
+    last, settings = exchange_settings(tmp_path, **given)
+    assert last == "FAILED at mac key: keygen exit 1: ", last                        # past the settings
+    assert len(settings) == 1
+    assert f", TL {tl} min, " in settings[0]
+    assert f", ZKP_TL {zkp_tl} min, ZKP_TIMEOUT {zkp_timeout} s, VERIFY_WAIT {verify_wait} s, " in settings[0]
+
+
+@pytest.mark.parametrize("given, refusal", [
+    ({"PACKET": "2", "ZKP_TIMEOUT": "3600"}, "ZKP_TIMEOUT (3600 s) is shorter than the time limits of the 2 proof "
+                                             "job(s) one after the other (2 x ZKP_TL, 80 min)"),
+    ({"PACKET": "2", "VERIFY_WAIT": "5400"}, "VERIFY_WAIT (5400 s) is shorter than the time limits of the 2 proof "
+                                             "job(s) and then of their check jobs, one after the other (2 x (ZKP_TL + "
+                                             "ZKP_VERIFY_TL), 110 min)"),
+    ({"PACKET": "2", "TL": "120"}, "WAIT + 2 * ANCHOR_WAIT + COMPUTE_WAIT + ENG_WAIT + REQ_TIMEOUT + VERIFY_WAIT do "
+                                   "not fit in the pair's time limit TL (120 min)"),
+    ({"TL": "2h"}, "TL=2h: a whole number above zero, please"),
+])
+def test_exchange_sh_refuses_times_given_that_do_not_fit(tmp_path, given, refusal):
+    last, settings = exchange_settings(tmp_path, **given)
+    assert (last, settings) == (f"FAILED at settings: {refusal}", [])
+    assert calls(tmp_path, "ilstack") == []

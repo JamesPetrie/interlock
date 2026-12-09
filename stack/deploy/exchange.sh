@@ -31,7 +31,8 @@
 #                 board is restarted); never chosen here
 #   PROMPT        the request's prompt, a literal \n is a newline (default Hi\nAnswer:)
 #   MODEL         the engine's model (default IL_MODEL, site.sh's); TOKENIZER and MODEL_NAME default to it
-#   TL, WAIT      start.sh's: the pair's time limit in minutes (default 120), seconds to wait for /health (300)
+#   TL, WAIT      start.sh's: the pair's time limit in minutes (default 120, or more as below), seconds to wait for
+#                 /health (300)
 #   ANCHOR_WAIT   seconds each of the two anchors may take (default 300)
 #   COMPUTE_WAIT  seconds after the first anchor for compute's start line, if not there yet (default 120)
 #   ENG_TL        the engine job's time limit in minutes (default 10); eng.sbatch's own never applies
@@ -39,10 +40,11 @@
 #   REQ_TIMEOUT   seconds the request may take (default 200)
 #   PACKET        the packet of the response challenged, counted from one (default 1); taken from the frontend's
 #                 exchange line, and the run fails if the response has fewer
-#   ZKP_TL        each proof job's time limit in minutes (default 25), passed on to zkp-prove.py
+#   ZKP_TL        each proof job's time limit in minutes (default 40), passed on to zkp-prove.py
 #   ZKP_TIMEOUT   verify's --zkp-timeout: seconds to wait for the proofs, and for each check (default 3600; with
-#                 ZKP_CHECK=login 10800)
-#   VERIFY_WAIT   seconds the verify with the proof may take, proof jobs and checks included (default 5400)
+#                 ZKP_CHECK=login 10800; or more as below)
+#   VERIFY_WAIT   seconds the verify with the proof may take, proof jobs and checks included (default 5400, or more
+#                 as below)
 #   PROVER_CMD, PROOF_DIR   fe.sbatch's (default deploy/verinf/zkp-prove.py and $IL_RUN/proofs)
 #   PROVER_WORKERS  fe.sbatch's: how many proof jobs the frontend has at once (default 1; 2: both proofs at once)
 #   ZKP_CHECK     where a proof is checked: job (default), zkp-verify-job.sh, a CPU job per check (its other
@@ -53,8 +55,9 @@
 # The engine's wait and the request must fit in ENG_TL, the waits after the pair's start in TL, and the proof jobs'
 # time limits one after the other in ZKP_TIMEOUT and VERIFY_WAIT, side by side or not; with ZKP_CHECK=job also a
 # check job's time limit in ZKP_TIMEOUT and those of all checks after the proofs in VERIFY_WAIT (a job's time in
-# the queue is counted nowhere, nor a check on the login node); it refuses otherwise. It also refuses while an
-# engine job of yours is queued (compute would reach that one).
+# the queue is counted nowhere, nor a check on the login node); it refuses otherwise. Of TL, ZKP_TIMEOUT and
+# VERIFY_WAIT, one not set is its default or, if that is too short, the least that fits (TL in whole minutes). It
+# also refuses while an engine job of yours is queued (compute would reach that one).
 IL_STACK="${IL_STACK:-$HOME/ilstack/stack}"
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 
@@ -330,25 +333,31 @@ PROMPT="${PROMPT:-$DEFAULT_PROMPT}"
 MODEL="${MODEL:-$IL_MODEL}"
 case "$MODEL" in *,*) fail "MODEL=$MODEL: a comma would split sbatch's --export" ;; esac
 export ENGINE=remote MODEL TOKENIZER="${TOKENIZER:-$MODEL}" MODEL_NAME="${MODEL_NAME:-$MODEL}"
-export TL="${TL:-120}" WAIT="${WAIT:-300}" ZKP_TL="${ZKP_TL:-25}"
+export WAIT="${WAIT:-300}" ZKP_TL="${ZKP_TL:-40}"
 export PROVER_CMD="${PROVER_CMD:-$IL_STACK/deploy/verinf/zkp-prove.py}" PROOF_DIR="${PROOF_DIR:-$IL_RUN/proofs}"
 export PROVER_WORKERS="${PROVER_WORKERS:-1}"
 ZKP_JOBS="${ZKP_JOBS:-1}"
 ANCHOR_WAIT="${ANCHOR_WAIT:-300}" COMPUTE_WAIT="${COMPUTE_WAIT:-120}"
-ENG_TL="${ENG_TL:-10}" ENG_WAIT="${ENG_WAIT:-360}" REQ_TIMEOUT="${REQ_TIMEOUT:-200}" VERIFY_WAIT="${VERIFY_WAIT:-5400}"
+ENG_TL="${ENG_TL:-10}" ENG_WAIT="${ENG_WAIT:-360}" REQ_TIMEOUT="${REQ_TIMEOUT:-200}"
 PACKET="${PACKET:-1}" ZKP_CHECK="${ZKP_CHECK:-job}" CHECK_TL=0
 case "$ZKP_CHECK" in
-  login) CHECK_CMD="$IL_STACK/deploy/verinf/zkp-verify.py" ZKP_TIMEOUT="${ZKP_TIMEOUT:-10800}" ;;
+  login) CHECK_CMD="$IL_STACK/deploy/verinf/zkp-verify.py" ZKP_TIMEOUT_LEAST=10800 ;;
   job) CHECK_CMD="$IL_STACK/deploy/verinf/zkp-verify-job.sh" CHECK_PAT='zkp-verify-job\.sh'
        export ZKP_VERIFY_TL="${ZKP_VERIFY_TL:-15}" ZKP_VERIFY_NAME="zkp-check-${STEM##*exchange-}"
-       CPREFIX=$ZKP_VERIFY_NAME CHECK_TL=$ZKP_VERIFY_TL ZKP_TIMEOUT="${ZKP_TIMEOUT:-3600}" ;;
+       CPREFIX=$ZKP_VERIFY_NAME CHECK_TL=$ZKP_VERIFY_TL ZKP_TIMEOUT_LEAST=3600 ;;
   *) fail "ZKP_CHECK=$ZKP_CHECK: login or job, please" ;;
 esac
-for v in TL WAIT ANCHOR_WAIT COMPUTE_WAIT ENG_TL ENG_WAIT REQ_TIMEOUT ZKP_TL VERIFY_WAIT PACKET ZKP_TIMEOUT \
-         PROVER_WORKERS ZKP_JOBS ${CPREFIX:+ZKP_VERIFY_TL}; do
+for v in ${TL:+TL} WAIT ANCHOR_WAIT COMPUTE_WAIT ENG_TL ENG_WAIT REQ_TIMEOUT ZKP_TL ${VERIFY_WAIT:+VERIFY_WAIT} PACKET \
+         ${ZKP_TIMEOUT:+ZKP_TIMEOUT} PROVER_WORKERS ZKP_JOBS ${CPREFIX:+ZKP_VERIFY_TL}; do   # those not set: below
   case "${!v}" in ''|*[!0-9]*|0*) fail "$v=${!v}: a whole number above zero, please" ;; esac    # Slurm: 0 is no limit
 done
 if [ "$PACKET" = 1 ]; then PROOFS=1; else PROOFS=2; fi                  # a later packet: with it, and before it
+max() { local m=$1 v; for v; do [ "$v" -le "$m" ] || m=$v; done; echo "$m"; }
+# not set: the default or, if that is too short, the least that fits the checks below (TL in whole minutes)
+ZKP_TIMEOUT="${ZKP_TIMEOUT:-$(max "$ZKP_TIMEOUT_LEAST" $((PROOFS * ZKP_TL * 60)) $((CHECK_TL * 60)))}"
+VERIFY_WAIT="${VERIFY_WAIT:-$(max 5400 $((PROOFS * (ZKP_TL + CHECK_TL) * 60)))}"
+W=$((WAIT + 2 * ANCHOR_WAIT + COMPUTE_WAIT + ENG_WAIT + REQ_TIMEOUT + VERIFY_WAIT))
+export TL="${TL:-$(max 120 $(((W + 59) / 60)))}"
 for v in ZKP_TIMEOUT VERIFY_WAIT; do
   if [ "${!v}" -lt $((PROOFS * ZKP_TL * 60)) ]; then
     fail "$v (${!v} s) is shorter than the time limits of the $PROOFS proof job(s) one after the other ($PROOFS x" \
