@@ -822,6 +822,12 @@ def exchange_settings(tmp_path, **given):
     ({"PACKET": "2"}, 137, 40, 4800, 6600),
     ({"PACKET": "1"}, 120, 40, 3600, 5400),
     ({"PACKET": "2", "ZKP_TL": "60"}, 177, 60, 7200, 9000),
+    # side by side: the proofs in rounds of PROVER_WORKERS, their checks in rounds of ZKP_JOBS
+    ({"PACKET": "2", "ZKP_TL": "90", "PROVER_WORKERS": "2", "ZKP_JOBS": "2"}, 132, 90, 5400, 6300),
+    ({"PACKET": "2", "ZKP_TL": "90", "PROVER_WORKERS": "2"}, 147, 90, 5400, 7200),
+    ({"PACKET": "2", "ZKP_TL": "45", "ZKP_VERIFY_TL": "20", "PROVER_WORKERS": "2", "ZKP_JOBS": "2"}, 120, 45, 3600, 5400),
+    ({"PACKET": "2", "ZKP_TL": "45", "ZKP_VERIFY_TL": "20", "PROVER_WORKERS": "2", "ZKP_JOBS": "2", "VERIFY_WAIT": "3900"},
+     120, 45, 3600, 3900),
 ])
 def test_exchange_sh_sets_the_times_not_given_to_fit_the_others(tmp_path, given, tl, zkp_tl, zkp_timeout, verify_wait):
     last, settings = exchange_settings(tmp_path, **given)
@@ -833,10 +839,18 @@ def test_exchange_sh_sets_the_times_not_given_to_fit_the_others(tmp_path, given,
 
 @pytest.mark.parametrize("given, refusal", [
     ({"PACKET": "2", "ZKP_TIMEOUT": "3600"}, "ZKP_TIMEOUT (3600 s) is shorter than the time limits of the 2 proof "
-                                             "job(s) one after the other (2 x ZKP_TL, 80 min)"),
+                                             "job(s), in rounds of PROVER_WORKERS (1) one after the other (2 x ZKP_TL, "
+                                             "80 min)"),
     ({"PACKET": "2", "VERIFY_WAIT": "5400"}, "VERIFY_WAIT (5400 s) is shorter than the time limits of the 2 proof "
-                                             "job(s) and then of their check jobs, one after the other (2 x (ZKP_TL + "
-                                             "ZKP_VERIFY_TL), 110 min)"),
+                                             "job(s) and then of their check jobs, in rounds of PROVER_WORKERS (1) and "
+                                             "of ZKP_JOBS (1) one after the other (2 x ZKP_TL + 2 x ZKP_VERIFY_TL, 110 "
+                                             "min)"),
+    ({"PACKET": "2", "ZKP_TL": "90", "PROVER_WORKERS": "2", "ZKP_TIMEOUT": "5340"},
+     "ZKP_TIMEOUT (5340 s) is shorter than the time limits of the 2 proof job(s), in rounds of PROVER_WORKERS (2) one "
+     "after the other (1 x ZKP_TL, 90 min)"),
+    ({"PACKET": "2", "ZKP_TL": "45", "ZKP_VERIFY_TL": "20", "PROVER_WORKERS": "2", "ZKP_JOBS": "2", "VERIFY_WAIT": "3840"},
+     "VERIFY_WAIT (3840 s) is shorter than the time limits of the 2 proof job(s) and then of their check jobs, in rounds "
+     "of PROVER_WORKERS (2) and of ZKP_JOBS (2) one after the other (1 x ZKP_TL + 1 x ZKP_VERIFY_TL, 65 min)"),
     ({"PACKET": "2", "TL": "120"}, "WAIT + 2 * ANCHOR_WAIT + COMPUTE_WAIT + ENG_WAIT + REQ_TIMEOUT + VERIFY_WAIT do "
                                    "not fit in the pair's time limit TL (120 min)"),
     ({"TL": "2h"}, "TL=2h: a whole number above zero, please"),

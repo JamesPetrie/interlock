@@ -67,12 +67,13 @@
 #   ZKP_VERIFY_TL with ZKP_CHECK=job, each check job's time limit in minutes (default 15)
 #   ZKP_JOBS      verify's --zkp-jobs: how many checks run at once (default 1; 2: both proofs checked at once)
 # The engine's wait and the request must fit in ENG_TL (with VERIFY_N also two anchors), the waits after the pair's
-# start in TL (with VERIFY_N one anchor more), and the proof jobs' time limits one after the other in ZKP_TIMEOUT and
-# VERIFY_WAIT, side by side or not (two proofs with VERIFY_N); with ZKP_CHECK=job also a check job's time limit in
-# ZKP_TIMEOUT and those of all checks after the proofs in VERIFY_WAIT (a job's time in the queue is counted nowhere,
-# nor a check on the login node); it refuses otherwise. Of TL, ENG_TL, ZKP_TIMEOUT and VERIFY_WAIT, one not set is
-# its default or, if that is too short, the least that fits (TL and ENG_TL in whole minutes). It also refuses while
-# an engine job of yours is queued (compute would reach that one).
+# start in TL (with VERIFY_N one anchor more), and the proof jobs' time limits in ZKP_TIMEOUT and VERIFY_WAIT, in
+# rounds of PROVER_WORKERS one after the other, each round at its full limit (two proofs with VERIFY_N); with
+# ZKP_CHECK=job also a check job's time limit in ZKP_TIMEOUT, and after the proofs those of their checks, in rounds of
+# ZKP_JOBS, in VERIFY_WAIT (a job's time in the queue is counted nowhere, nor a check on the login node); it refuses
+# otherwise. Of TL, ENG_TL, ZKP_TIMEOUT and VERIFY_WAIT, one not set is its default or, if that is too short, the
+# least that fits (TL and ENG_TL in whole minutes). It also refuses while an engine job of yours is queued (compute
+# would reach that one).
 IL_STACK="${IL_STACK:-$HOME/ilstack/stack}"
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 
@@ -410,24 +411,28 @@ if [ -n "${VERIFY_N:-}" ]; then                                         # VERIFY
   RUN_WORK=$ZKP_WORK
 fi
 max() { local m=$1 v; for v; do [ "$v" -le "$m" ] || m=$v; done; echo "$m"; }
+PROUNDS=$(((PROOFS + PROVER_WORKERS - 1) / PROVER_WORKERS))     # the proof jobs, PROVER_WORKERS of them at once
+CROUNDS=$(((PROOFS + ZKP_JOBS - 1) / ZKP_JOBS))                 # their checks after them, ZKP_JOBS of them at once
+PMIN=$((PROUNDS * ZKP_TL)) VMIN=$((PROUNDS * ZKP_TL + CROUNDS * CHECK_TL))     # minutes: the proofs; and their checks
 # not set: the default or, if that is too short, the least that fits the checks below (TL in whole minutes)
-ZKP_TIMEOUT="${ZKP_TIMEOUT:-$(max "$ZKP_TIMEOUT_LEAST" $((PROOFS * ZKP_TL * 60)) $((CHECK_TL * 60)))}"
-VERIFY_WAIT="${VERIFY_WAIT:-$(max 5400 $((PROOFS * (ZKP_TL + CHECK_TL) * 60)))}"
+ZKP_TIMEOUT="${ZKP_TIMEOUT:-$(max "$ZKP_TIMEOUT_LEAST" $((PMIN * 60)) $((CHECK_TL * 60)))}"
+VERIFY_WAIT="${VERIFY_WAIT:-$(max 5400 $((VMIN * 60)))}"
 ENG_TL="${ENG_TL:-$(max 10 $(((EW + 59) / 60)))}"
 W=$((WAIT + ANCHORS * ANCHOR_WAIT + COMPUTE_WAIT + ENG_WAIT + REQ_TIMEOUT + VERIFY_WAIT))
 export TL="${TL:-$(max 120 $(((W + 59) / 60)))}"
 for v in ZKP_TIMEOUT VERIFY_WAIT; do
-  if [ "${!v}" -lt $((PROOFS * ZKP_TL * 60)) ]; then
-    fail "$v (${!v} s) is shorter than the time limits of the $PROOFS proof job(s) one after the other ($PROOFS x" \
-         "ZKP_TL, $((PROOFS * ZKP_TL)) min)"
+  if [ "${!v}" -lt $((PMIN * 60)) ]; then
+    fail "$v (${!v} s) is shorter than the time limits of the $PROOFS proof job(s), in rounds of PROVER_WORKERS" \
+         "($PROVER_WORKERS) one after the other ($PROUNDS x ZKP_TL, $PMIN min)"
   fi
 done
 if [ "$ZKP_TIMEOUT" -lt $((CHECK_TL * 60)) ]; then           # ZKP_CHECK=job: it bounds each zkp-verify-job.sh too
   fail "ZKP_TIMEOUT ($ZKP_TIMEOUT s) is shorter than a check job's time limit (ZKP_VERIFY_TL, $CHECK_TL min)"
 fi
-if [ "$VERIFY_WAIT" -lt $((PROOFS * (ZKP_TL + CHECK_TL) * 60)) ]; then
+if [ "$VERIFY_WAIT" -lt $((VMIN * 60)) ]; then
   fail "VERIFY_WAIT ($VERIFY_WAIT s) is shorter than the time limits of the $PROOFS proof job(s) and then of their" \
-       "check jobs, one after the other ($PROOFS x (ZKP_TL + ZKP_VERIFY_TL), $((PROOFS * (ZKP_TL + CHECK_TL))) min)"
+       "check jobs, in rounds of PROVER_WORKERS ($PROVER_WORKERS) and of ZKP_JOBS ($ZKP_JOBS) one after the other" \
+       "($PROUNDS x ZKP_TL + $CROUNDS x ZKP_VERIFY_TL, $VMIN min)"
 fi
 if [ "$EW" -gt $((ENG_TL * 60)) ]; then
   fail "ENG_WAIT + ${VERIFY_N:+2 * ANCHOR_WAIT + }REQ_TIMEOUT ($EW s) do not fit in the engine's time limit" \
