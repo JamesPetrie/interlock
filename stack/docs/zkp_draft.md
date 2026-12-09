@@ -87,15 +87,14 @@ with its charge.
 In the input direction nothing is charged, and the line says only how the
 challenge ended.
 
-A verify command that could not make its check is none of these. It gives no
-verdict: it could not be started, was ended from outside, ran out of time,
-or says so itself by its exit status (`zkp.NO_VERDICT`). `ilstack verify`
-ends there with the same status. Nothing is charged for that challenge, no summary
-is printed, and the challenge is made again once the command works.
+A proof is accepted only when the verify command says so. Any other end of
+the command rejects it: a status that is not an accept, and a command that
+could not be started, was ended from outside or ran out of time. The
+challenge is then `FAILED`, like any with a rejected proof.
 
 | Choice | Reason | Cost or assumption |
 |---|---|---|
-| A verify command that fails to run gives no verdict, not a rejection. | The verify command and the queue it runs in are the verifier's own. Their failing says nothing about the proof, so it must not charge the prover. | The run ends without a result. A proof built to bring the verify command down would end the same way; before a deployment such an end has to count against the proof. |
+| Any end of the verify command but an accept rejects the proof. | A verifier cannot tell a proof that fails the check from one the check cannot handle. Charging nothing for the second would make such a proof the cheapest answer to a challenge. | The prover is assumed to keep its proofs within what the verify command can handle. The limits (a proof's size, the time and memory its check takes) still have to be made realistic and published. A failure of the verifier's own command or queue is charged to the prover too. |
 | A slot that opens and comes without an accepted proof pays the most for its payload, and for nothing else. | Its header is seen and checked, so the opening's own type and reference stand. Its payload is not: left at nothing, declining the proof would be the cheapest answer to every challenge. A prover may well prefer this price to the cost of making a proof. | The payload's most is that of a full packet, the only length a response packet has for now ([Where a response stops](#where-a-response-stops)). |
 | A reply without a proof is an answer, not a failure. | The prover cannot always prove: the prover command can fail, and an exchange above the bound's range cannot be proven at all ([What is assumed of the prover today](#what-is-assumed-of-the-prover-today)). The protocol does not prescribe what the prover answers; it charges every answer. | A prover may decline any proof, at this price. |
 | What is given and does not check also fails the run. | A wrong opening, packet list or proof is a false statement, not a missing one. Whoever cannot open or prove says so. | The charge is the same as for saying so: the exit status adds nothing to the bound. It tells the operator that what the prover states does not hold. A proof that cannot be fetched, or a packet list whose certificates cannot be, is charged as if nothing had opened. |
@@ -304,7 +303,7 @@ In `stack/deploy/verinf/`, outside the `ilstack` package:
 | `zkp-prove.sbatch` | The job: VerInf's driver on one GPU. The proof is written on the node's local disk and copied out when the driver accepts it. |
 | `ilk_crypto.py` | The key module VerInf's driver imports. It holds no master secret and derives nothing: it hands the driver the entry's key material. The driver's nonce argument, from which VerInf's own key module derives a key, is given a fixed value and read by nothing; it is no part of the proof. |
 | `zkp-verify.py` | The verify command. |
-| `zkp-verify-job.sh` | The verify command in a CPU job of its own: it submits `zkp-verify.py` on the two files, waits for it, and hands on its output and exit status. If the command is stopped, the job is cancelled. A job that ends without the command's verdict gives the no-verdict status and a line that says so. Several calls may run at once, one job each. |
+| `zkp-verify-job.sh` | The verify command in a CPU job of its own: it submits `zkp-verify.py` on the two files, waits for it, and hands on its output and exit status. If the command is stopped, the job is cancelled. A job that ends without the command's verdict is a rejection, with a line that says why. Several calls may run at once, one job each. |
 
 The verify command accepts only when all of these hold:
 
@@ -317,7 +316,7 @@ It reads U from the proof it checked, never from anything the prover
 printed: U is the one value the proof reveals, divided by its scale. It
 reads these values from the proof's layout, and a proof laid out differently
 is rejected. When it cannot make the check at all (`verify_proof` missing or
-ended by a signal, a file it cannot read), it gives the no-verdict status.
+ended by a signal, a file it cannot read), it rejects too, and says why.
 
 VerInf runs from a branch of its own (`vcf-integration` on our fork), kept to
 the smallest set of changes on upstream (point 5).
