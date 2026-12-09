@@ -64,8 +64,13 @@ Status 2026-12-09: the same exchange ran once more before the shutdown,
 this time with its GPU jobs through the scripts that name no host, the two
 proofs side by side and their checks side by side: `done` in 39 minutes
 where the run of the day before took 3 h 45 min, with the same text and the
-same U (`stack_measurements.md`, Proofs, run `ex1209a`). Not run: a drawn
-challenge that ends in a proof.
+same U (`stack_measurements.md`, Proofs, run `ex1209a`). A challenge on the
+response's third packet went the same way (run `ex1209b`). A run whose
+challenges `verify` drew itself was started and stopped without a verdict:
+with its 40,000 draws `verify` reached our user's memory allowance on the
+login node (`verinf_open_points.md`, finding 82). Still not run to its end:
+a drawn challenge that ends in a proof. It comes at the new location, with
+`verify` in a CPU job.
 
 ## Not built yet
 
