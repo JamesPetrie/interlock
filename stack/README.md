@@ -30,7 +30,7 @@ ilstack/zkp.py         the ZKP hook: the prover command behind the frontend, the
 ilstack/timing.py      the timing tools: stub receiver, sender, raw-frame counter
 ilstack/cli.py         ilstack keygen | compute | engine | frontend | anchor | verify | export | timing-*
 deploy/                the cluster scripts: the pair's jobs and their start, the rehearsal, one exchange with
-                       its proof, the ingress tunnel, chat.sh
+                       its proof, a command in a CPU job of its own (`cpu-job.sh`), the ingress tunnel, chat.sh
 deploy/sites/          one settings file per location
 deploy/board/          programming and checking the board
 deploy/verinf/         the prover and verify commands for VerInf (`zkp-prove.py`, `zkp-verify.py`;
@@ -294,9 +294,8 @@ bash ~/ilstack/stack/deploy/board/check.sh
 verdict and the board's UART lines. The interlock's evaluation IP stops
 about 4 h after the board is programmed. Programming the same image again
 does not bring it back, so `--restart` programs another image first. Known
-to work as that image: the same design built with placer seed 3, and the
-design with the reset sequencer. Not every seed does: the build with seed 2
-brings back one port only.
+to work as that image: the same design built with placer seed 3. Not every
+seed does: the build with seed 2 brings back one port only.
 `check.sh` sends nothing: it listens on both nodes at the board and reads
 the UART, and says for each side whether syncs and certificates arrive and
 whether the certificates' tags hold under `MAC_KEY`.
@@ -304,7 +303,9 @@ whether the certificates' tags hold under `MAC_KEY`.
 The rehearsal is the first run at a new location and after a new image. It
 needs no GPU: `deploy/rehearse.sh` starts the pair with the mock engine,
 makes an anchor, puts load on the pair, makes a second anchor, challenges
-random positions in the anchored period between the two and stops the pair. It
+random positions in the anchored period between the two and stops the pair.
+The load and the challenges run in CPU jobs of their own
+(`deploy/cpu-job.sh`), not on the login node. It
 detaches from the session that starts it and writes one line per milestone
 to a progress file; its header lists the settings. `ANCHOR_LOG` is the
 anchor log of the board session: a new file only right after the board is
@@ -378,8 +379,8 @@ One exchange with its proof, unattended: `deploy/exchange.sh` starts the
 pair and the engine, makes an anchor, sends one request, makes a second
 anchor, challenges one packet of the response (`PACKET`, the first by
 default) with its proof, or with its two proofs for a later packet, and
-stops the pair. Each proof is checked in a CPU job of its own
-(`deploy/verinf/zkp-verify-job.sh`). It detaches and reports like the
+stops the pair. `verify` runs in a CPU job of its own (`deploy/cpu-job.sh`),
+and so does the check of each proof (`deploy/verinf/zkp-verify-job.sh`). It detaches and reports like the
 rehearsal; its header lists the settings.
 
 ```

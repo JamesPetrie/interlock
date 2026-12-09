@@ -1,5 +1,6 @@
 #!/bin/bash
 # The rehearsal on CPU only, unattended, from the login node: the first run at a new location and after a new image.
+# The load phases and verify run in CPU jobs of their own (cpu-job.sh), the other steps where this runs.
 # Writes the image's MAC key (tap.sh's MAC_KEY) to $IL_KEYS/mac.key when missing (ilstack keygen --mac-key; another
 # key there ends the run), starts the pair with the mock engine (start.sh, ENGINE=mock), makes an anchor (ilstack
 # anchor), reads the frontend's /health, puts the load phases on the pair (load.py), makes a second anchor, reads
@@ -22,18 +23,25 @@
 # (each ends the run at once), and, after the run's last step, when a request was not answered with 200 and the
 # mock's text, a certificate mismatched (/health's certificates_mismatched) or verify did not exit 0. The counters
 # of loss and retries are reported, not judged. Every way out, TERM, INT and HUP included (kill the pid the first
-# progress line names, on the host it names), stops the pair; a step still running is ended with its process group.
+# progress line names, on the host it names), stops the pair; a step still running is ended with its process group,
+# and its job with it.
 # Settings (environment), besides those start.sh and the job scripts read (IL_*, tap.sh); times are whole numbers:
 #   ANCHOR_LOG      required: the anchor log of this board session (exchange.sh's: one per session)
 #   TL, WAIT        start.sh's: the pair's time limit in minutes (default 40), seconds to wait for /health (180)
 #   MAX_NEW_TOKENS, PACKET_TOKENS   the pair's (default 1077 and 359): the mock's answer to load.py's prompt is
 #                   1007 tokens, and a smaller MAX_NEW_TOKENS cuts it, a mismatch
 #   ANCHOR_WAIT     seconds each anchor may take (default 120)
-#   LOAD_WAIT       seconds each load phase may take (default 300)
+#   LOAD_WAIT       seconds each load phase may take, its time in the queue included (default 300); its job's time
+#                   limit is that in minutes, rounded up
+#   LOAD_CORES, LOAD_MEM    each load phase's job: cores, memory as srun's --mem (default 8 and 4G; phase D's
+#                   CONC_HIGH clients are processes that mostly wait for their answers)
 #   REQ_TIMEOUT     seconds a request may take (default 60)
 #   SEQ_N, SEQ_PAUSE, BURST_N, CONC_LOW, CONC_HIGH, CONC_SECONDS, IDLE   the phases' (default 10, 2, 300, 8, 32, 5, 12)
 #   VERIFY_N        the positions verify challenges (default 8; 0: no verify)
-#   VERIFY_WAIT     seconds verify may take (default 300)
+#   VERIFY_WAIT     seconds verify may take, its time in the queue included (default 300); its job's time limit is
+#                   that in minutes, rounded up
+#   VERIFY_CORES, VERIFY_MEM    verify's job: cores, memory (default 2 and 4G)
+#   CPU_JOB_PARTITION, CPU_JOB_NODE   cpu-job.sh's, for these jobs (default the site's IL_CPU_PARTITION, any node)
 # The waits must fit in TL; it refuses otherwise.
 IL_STACK="${IL_STACK:-$HOME/ilstack/stack}"
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
@@ -180,11 +188,17 @@ ANCHOR_WAIT="${ANCHOR_WAIT:-120}" LOAD_WAIT="${LOAD_WAIT:-300}" REQ_TIMEOUT="${R
 SEQ_N="${SEQ_N:-10}" SEQ_PAUSE="${SEQ_PAUSE:-2}" BURST_N="${BURST_N:-300}" CONC_LOW="${CONC_LOW:-8}"
 CONC_HIGH="${CONC_HIGH:-32}" CONC_SECONDS="${CONC_SECONDS:-5}" IDLE="${IDLE:-12}"
 VERIFY_N="${VERIFY_N:-8}" VERIFY_WAIT="${VERIFY_WAIT:-300}"
-for v in TL WAIT ANCHOR_WAIT LOAD_WAIT REQ_TIMEOUT SEQ_N BURST_N CONC_LOW CONC_HIGH CONC_SECONDS VERIFY_WAIT; do
+LOAD_CORES="${LOAD_CORES:-8}" LOAD_MEM="${LOAD_MEM:-4G}"
+VERIFY_CORES="${VERIFY_CORES:-2}" VERIFY_MEM="${VERIFY_MEM:-4G}"
+for v in TL WAIT ANCHOR_WAIT LOAD_WAIT REQ_TIMEOUT SEQ_N BURST_N CONC_LOW CONC_HIGH CONC_SECONDS VERIFY_WAIT \
+         LOAD_CORES VERIFY_CORES; do
   case "${!v}" in ''|*[!0-9]*|0*) fail "$v=${!v}: a whole number above zero, please" ;; esac    # Slurm: 0 is no limit
 done
 for v in SEQ_PAUSE IDLE VERIFY_N; do
   case "${!v}" in 0) ;; ''|*[!0-9]*|0*) fail "$v=${!v}: a whole number, please" ;; esac
+done
+for v in LOAD_MEM VERIFY_MEM; do
+  case "${!v%[KMGT]}" in ''|*[!0-9]*|0*) fail "$v=${!v}: as srun's --mem, please (e.g. 4096 or 4G)" ;; esac
 done
 if [ $((WAIT + 2 * ANCHOR_WAIT + 4 * LOAD_WAIT + 2 * IDLE + VERIFY_WAIT + 120)) -gt $((TL * 60)) ]; then
   fail "WAIT + 2 * ANCHOR_WAIT + 4 * LOAD_WAIT + 2 * IDLE + VERIFY_WAIT and two minutes for the rest do not fit in" \
@@ -194,9 +208,14 @@ COMMON=(--frontend "http://$TAP_CLIENT_NODE:8000" --keys "$IL_KEYS" --anchor-log
         --bkt-num "$BKT_NUM" --num-slot "$NUM_SLOT" --device "$DEVICE")
 ANCHOR=(env PYTHONUNBUFFERED=1 ilstack anchor "${COMMON[@]}" --link-mbps 1000)
 LOAD=(python "$IL_STACK/deploy/load.py" --keys "$IL_KEYS" --timeout "$REQ_TIMEOUT" --out "$JSONL")
+LOAD_JOB=(env CPU_JOB_NAME=rehearse-load CPU_JOB_CORES="$LOAD_CORES" CPU_JOB_MEM="$LOAD_MEM"         # in a CPU job
+          CPU_JOB_TL=$(((LOAD_WAIT + 59) / 60)) bash "$IL_STACK/deploy/cpu-job.sh" "${LOAD[@]}")
+VERIFY_JOB=(env CPU_JOB_NAME=rehearse-verify CPU_JOB_CORES="$VERIFY_CORES" CPU_JOB_MEM="$VERIFY_MEM"
+            CPU_JOB_TL=$(((VERIFY_WAIT + 59) / 60)) bash "$IL_STACK/deploy/cpu-job.sh")
 say "settings: TL $TL min, WAIT $WAIT s, MAX_NEW_TOKENS $MAX_NEW_TOKENS, PACKET_TOKENS $PACKET_TOKENS," \
     "ANCHOR_WAIT $ANCHOR_WAIT s, LOAD_WAIT $LOAD_WAIT s, REQ_TIMEOUT $REQ_TIMEOUT s; phases A $SEQ_N x $SEQ_PAUSE s," \
-    "B $BURST_N, C $CONC_LOW x $CONC_SECONDS s, D $CONC_HIGH x $CONC_SECONDS s, IDLE $IDLE s; VERIFY_N $VERIFY_N"
+    "B $BURST_N, C $CONC_LOW x $CONC_SECONDS s, D $CONC_HIGH x $CONC_SECONDS s, IDLE $IDLE s; VERIFY_N $VERIFY_N;" \
+    "the load's jobs $LOAD_CORES cores $LOAD_MEM, verify's $VERIFY_CORES cores $VERIFY_MEM"
 
 # --- the key, the pair, the first anchor ---------------------------------------------------------------------------
 STEP="mac key"                  # before any job: the anchors and verify read it
@@ -220,11 +239,11 @@ note "first anchor: $LAST"
 
 # --- the load ------------------------------------------------------------------------------------------------------
 STEP="health before"; judged $((REQ_TIMEOUT + 10)) "${LOAD[@]}" health before
-STEP="phase A"; judged "$LOAD_WAIT" "${LOAD[@]}" seq A "$SEQ_N" "$SEQ_PAUSE"
-STEP="phase B"; judged "$LOAD_WAIT" "${LOAD[@]}" seq B "$BURST_N" 0
-STEP="phase C"; judged "$LOAD_WAIT" "${LOAD[@]}" conc C "$CONC_LOW" "$CONC_SECONDS"
+STEP="phase A"; judged "$LOAD_WAIT" "${LOAD_JOB[@]}" seq A "$SEQ_N" "$SEQ_PAUSE"
+STEP="phase B"; judged "$LOAD_WAIT" "${LOAD_JOB[@]}" seq B "$BURST_N" 0
+STEP="phase C"; judged "$LOAD_WAIT" "${LOAD_JOB[@]}" conc C "$CONC_LOW" "$CONC_SECONDS"
 STEP="idle after C"; step $((IDLE + 10)) sleep "$IDLE"
-STEP="phase D"; judged "$LOAD_WAIT" "${LOAD[@]}" conc D "$CONC_HIGH" "$CONC_SECONDS"
+STEP="phase D"; judged "$LOAD_WAIT" "${LOAD_JOB[@]}" conc D "$CONC_HIGH" "$CONC_SECONDS"
 STEP="idle after D"; step $((IDLE + 10)) sleep "$IDLE"
 
 # --- the second anchor, /health, verify ----------------------------------------------------------------------------
@@ -235,7 +254,7 @@ note "second anchor: $LAST"
 STEP="health after"; judged $((REQ_TIMEOUT + 10)) "${LOAD[@]}" health after
 if [ "$VERIFY_N" != 0 ]; then            # positions at random: nearly all empty slots, a few of them filled
   STEP=verify
-  judged "$VERIFY_WAIT" env PYTHONUNBUFFERED=1 ilstack verify "${COMMON[@]}" -n "$VERIFY_N"
+  judged "$VERIFY_WAIT" "${VERIFY_JOB[@]}" env PYTHONUNBUFFERED=1 ilstack verify "${COMMON[@]}" -n "$VERIFY_N"
   R=$(step_grep '^range: ') && note "verify: $R"
 fi
 

@@ -1,8 +1,8 @@
-# Sourced by dirs.sh, submit.sh and verinf/zkp-verify-job.sh: the settings of the location the stack runs at, then
-# the stack's own layout. IL_SITE names the location: deploy/sites/<IL_SITE>.sh, or a site file elsewhere (a value
-# with a /). There is no default. A site file holds NAME=value lines (comments and blank lines aside); a variable
-# set before sourcing, empty or not, wins over its line, so that one run can override a node. The site file says
-# what each of its names is for. Then the layout, each set before sourcing overrides:
+# Sourced by dirs.sh, submit.sh, cpu-job.sh and verinf/zkp-verify-job.sh: the settings of the location the stack runs
+# at, then the stack's own layout. IL_SITE names the location: deploy/sites/<IL_SITE>.sh, or a site file elsewhere
+# (a value with a /). There is no default. A site file holds NAME=value lines (comments and blank lines aside); a
+# variable set before sourcing, empty or not, wins over its line, so that one run can override a node. The site file
+# says what each of its names is for. Then the layout, each set before sourcing overrides:
 #   IL_ENV         the stack's virtualenv (default ~/ilstack/env)
 #   IL_RUN         the run directory: job output, logs (default ~/ilstack/run)
 #   IL_KEYS        the key directory (default ~/ilstack/keys)

@@ -6,11 +6,14 @@ import hashlib
 import http.server
 import json
 import os
+import re
+import signal
 import socket
 import subprocess
 import sys
 import textwrap
 import threading
+import time
 import types
 
 import pytest
@@ -620,6 +623,22 @@ STOP = """\
 echo "stop.sh" >> "$STANDIN_LOG.sh"
 rm -f "$STANDIN_RUNNING" "$IL_RUN/pair.jobs"
 """
+CPU_SRUN = NOTE + textwrap.dedent("""\
+    import time
+    # srun for cpu-job.sh: the command run here as the job, after STANDIN_QUEUE seconds in the queue; a job named
+    # STANDIN_NO_JOB-<pid> gets no allocation
+    a, opts = sys.argv[1:], {}
+    while a[0].startswith("-"):
+        k, _, v = a.pop(0).partition("=")
+        opts[k] = v
+    if opts["--job-name"].startswith(os.environ.get("STANDIN_NO_JOB", "none") + "-"):
+        print("srun: error: Unable to allocate resources: Requested node configuration is not available",
+              file=sys.stderr)
+        sys.exit(1)
+    time.sleep(float(os.environ.get("STANDIN_QUEUE", "0")))
+    os.chdir(opts["--chdir"])
+    os.execvp(a[0], a)
+    """)
 
 
 def rehearse(tmp_path, wrong=None, **extra):
@@ -631,11 +650,11 @@ def rehearse(tmp_path, wrong=None, **extra):
         pytest.skip("127.0.0.1:8000 is taken")
     fe.wrong = wrong
     try:
-        env = standins(tmp_path, squeue=SQUEUE, ilstack=ILSTACK, python=f"import os, sys\nos.execv({sys.executable!r}, "
-                                                                         f"[{sys.executable!r}] + sys.argv[1:])\n")
+        env = standins(tmp_path, squeue=SQUEUE, ilstack=ILSTACK, srun=CPU_SRUN, scancel=NOTE,
+                       python=f"import os, sys\nos.execv({sys.executable!r}, [{sys.executable!r}] + sys.argv[1:])\n")
         stack = tmp_path / "stack"
         (stack / "deploy").mkdir(parents=True)
-        for name in ("dirs.sh", "site.sh", "tap.sh", "load.py"):
+        for name in ("dirs.sh", "site.sh", "tap.sh", "load.py", "cpu-job.sh"):
             (stack / "deploy" / name).symlink_to(os.path.join(DEPLOY, name))
         (stack / "deploy" / "start.sh").write_text(START)
         (stack / "deploy" / "stop.sh").write_text(STOP)
@@ -645,7 +664,7 @@ def rehearse(tmp_path, wrong=None, **extra):
         (tmp_path / "keys" / "api.key").write_text("apikey\n")
         stem = tmp_path / "run" / "rehearse-test"
         env.update(IL_STACK=str(stack), IL_ENV=str(tmp_path / "env"), TAP_CLIENT_NODE="127.0.0.1",
-                   ANCHOR_LOG=str(tmp_path / "anchors.log"), REHEARSE_STEM=str(stem),
+                   IL_CPU_PARTITION="cpu", ANCHOR_LOG=str(tmp_path / "anchors.log"), REHEARSE_STEM=str(stem),
                    STANDIN_RUNNING=str(tmp_path / "running"), SEQ_N="2", SEQ_PAUSE="0", BURST_N="3", CONC_LOW="2",
                    CONC_HIGH="2", CONC_SECONDS="1", IDLE="0", VERIFY_N="2", **extra)
         with open(f"{stem}.log", "w") as log:
@@ -659,7 +678,7 @@ def rehearse(tmp_path, wrong=None, **extra):
 
 
 def test_rehearse_sh_runs_the_steps_and_stops_the_pair(tmp_path):
-    rc, progress, fe = rehearse(tmp_path)
+    rc, progress, fe = rehearse(tmp_path, VERIFY_WAIT="61")
     assert rc == 0, progress
     assert progress[0].startswith("start: rehearse.sh pid ")
     assert progress[1:6] == ["mac key: mac.key written",
@@ -685,6 +704,18 @@ def test_rehearse_sh_runs_the_steps_and_stops_the_pair(tmp_path):
     lines = [json.loads(line) for line in (tmp_path / "run" / "rehearse-test.jsonl").read_text().splitlines()]
     assert [r["health"] for r in lines if "health" in r] == ["before", "after"]
     assert sum(1 for r in lines if "phase" in r) == fe.requests
+    # the load phases and verify in CPU jobs of their own (cpu-job.sh), their time limits the waits in whole
+    # minutes; keygen, the anchors and the /health readings where rehearse.sh runs
+    jobs = []
+    for c in calls(tmp_path, "srun"):
+        opts = dict(o.partition("=")[::2] for o in c[1:c.index("/bin/sh")])
+        cmd = c[c.index("/bin/sh") + 4:]
+        jobs.append((opts["--job-name"].rsplit("-", 1)[0], opts["--cpus-per-task"], opts["--mem"], opts["--time"],
+                     opts["--partition"], cmd[0] if cmd[0] != "python" else cmd[cmd.index("--out") + 2]))
+    assert jobs == [("rehearse-load", "8", "4G", "5", "cpu", step) for step in ("seq", "seq", "conc", "conc")] + [
+        ("rehearse-verify", "2", "4G", "2", "cpu", "env")]
+    verify = calls(tmp_path, "srun")[-1]
+    assert verify[verify.index("/bin/sh") + 4:][:4] == ["env", "PYTHONUNBUFFERED=1", "ilstack", "verify"]
 
 
 def test_rehearse_sh_judges_a_mismatch_at_the_end(tmp_path):
@@ -705,6 +736,29 @@ def test_rehearse_sh_stops_the_pair_when_a_step_fails(tmp_path):
     assert fe.requests == 0 and (tmp_path / "calls.sh").read_text().endswith("stop.sh\n")
 
 
+def test_rehearse_sh_shows_a_jobs_failure_in_its_steps_line(tmp_path):
+    rc, progress, fe = rehearse(tmp_path, STANDIN_NO_JOB="rehearse-load")
+    assert rc == 1
+    phases = [line for line in progress if line.startswith("phase ")]
+    assert len(phases) == 4
+    for phase, line in zip("ABCD", phases):
+        assert re.fullmatch(f"phase {phase}: cpu-job: job rehearse-load-[0-9]+ ended before its command did "
+                            r"\(srun exit status 1\): srun: error: Unable to allocate resources: Requested node "
+                            r"configuration is not available \(exit 125\)", line), line
+    assert progress[-1] == "FAILED: " + "; ".join(phases) and fe.requests == 0
+
+
+def test_rehearse_sh_cancels_the_job_of_a_step_out_of_time(tmp_path):
+    rc, progress, fe = rehearse(tmp_path, STANDIN_QUEUE="30", LOAD_WAIT="2")
+    assert rc == 1
+    assert progress[-2:] == ["pair stopped: stop.sh exit 0", "FAILED at phase A: out of time (2 s)"]
+    srun = calls(tmp_path, "srun")
+    assert len(srun) == 1 and "--time=1" in srun[0]
+    name = [o for o in srun[0] if o.startswith("--job-name=")][0][len("--job-name="):]
+    assert ["scancel", f"--name={name}"] in calls(tmp_path, "scancel")
+    assert fe.requests == 0
+
+
 def test_rehearse_sh_refuses_settings_that_do_not_fit(tmp_path):
     env = standins(tmp_path)
     (tmp_path / "env" / "bin").mkdir(parents=True)
@@ -723,7 +777,8 @@ def test_rehearse_sh_refuses_settings_that_do_not_fit(tmp_path):
 # --- exchange.sh -------------------------------------------------------------------------------------------------
 
 EXCHANGE_ILSTACK = NOTE + textwrap.dedent("""\
-    # ilstack: keygen and anchor answer; verify ends as STANDIN_VERIFY says: pass or fail
+    # ilstack: keygen and anchor answer; verify ends as STANDIN_VERIFY says: pass or fail, or waits for a minute
+    import time
     cmd = sys.argv[1]
     if cmd == "keygen":
         print("mac.key written")
@@ -731,7 +786,9 @@ EXCHANGE_ILSTACK = NOTE + textwrap.dedent("""\
         print("anchor: bucket 5000 at ...")
     if cmd == "verify":
         how = os.environ["STANDIN_VERIFY"]
-        print("positions: the 1 named with --position, not drawn")
+        print("positions: the 1 named with --position, not drawn", flush=True)
+        if how == "wait":
+            time.sleep(60)
         print("challenge 1: bucket 5000 slot 3: packet ...: VERIFIED; proof " + ("ACCEPTED" if how == "pass" else "REJECTED"))
         print("1/1 verified; 1 of 1 packets proven" if how == "pass" else "0/1 verified; 0 of 1 packets proven")
         sys.exit(0 if how == "pass" else 1)
@@ -761,19 +818,16 @@ echo "frontend up after ~1 s; clock: {}"
 """
 
 
-@pytest.mark.parametrize("how, status, last", [
-    ("pass", 0, "done: 1/1 verified; 1 of 1 packets proven"),
-    ("fail", 1, "FAILED at verify: verify exit 1: 0/1 verified; 0 of 1 packets proven"),
-])
-def test_exchange_sh_ends_as_verify_ends(tmp_path, how, status, last):
+def exchange(tmp_path, stop_in_verify=False, **extra):
     """exchange.sh's run part (as its detached half: EXCHANGE_STEM set, the output into its log), with stand-ins for
-    start.sh, stop.sh, submit.sh, Slurm, curl and ilstack: verify's end is the run's last progress line, and its
-    exit status that of the run."""
-    env = standins(tmp_path, squeue=NOTE, sacct=SACCT, scancel=OK, ilstack=EXCHANGE_ILSTACK, curl=EXCHANGE_CURL,
+    start.sh, stop.sh, submit.sh, Slurm, curl and ilstack: its exit status and its progress lines. stop_in_verify:
+    a TERM to it once verify runs."""
+    env = standins(tmp_path, squeue=NOTE, sacct=SACCT, scancel=OK, srun=CPU_SRUN, ilstack=EXCHANGE_ILSTACK,
+                   curl=EXCHANGE_CURL,
                    python=f"import os, sys\nos.execv({sys.executable!r}, [{sys.executable!r}] + sys.argv[1:])\n")
     stack = tmp_path / "stack"
     (stack / "deploy").mkdir(parents=True)
-    for name in ("dirs.sh", "site.sh", "tap.sh"):
+    for name in ("dirs.sh", "site.sh", "tap.sh", "cpu-job.sh"):
         (stack / "deploy" / name).symlink_to(os.path.join(DEPLOY, name))
     (stack / "deploy" / "start.sh").write_text(EXCHANGE_START)
     (stack / "deploy" / "stop.sh").write_text(STOP)
@@ -785,18 +839,76 @@ def test_exchange_sh_ends_as_verify_ends(tmp_path, how, status, last):
     (tmp_path / "keys" / "api.key").write_text("apikey\n")
     stem = tmp_path / "run" / "exchange-test"
     env.update(IL_STACK=str(stack), IL_ENV=str(tmp_path / "env"), ANCHOR_LOG=str(tmp_path / "anchors.log"),
-               EXCHANGE_STEM=str(stem), STANDIN_VERIFY=how)
+               EXCHANGE_STEM=str(stem), IL_CPU_PARTITION="cpu", **extra)
     with open(f"{stem}.log", "w") as log:
-        done = subprocess.run(["bash", os.path.join(DEPLOY, "exchange.sh")], env=env, stdout=log,
-                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=120)
+        run = subprocess.Popen(["bash", os.path.join(DEPLOY, "exchange.sh")], env=env, stdout=log,
+                               stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        try:
+            if stop_in_verify:
+                end = time.monotonic() + 60
+                while ["verify"] != [c[1] for c in calls(tmp_path, "ilstack")][3:] and time.monotonic() < end:
+                    time.sleep(0.2)
+                run.send_signal(signal.SIGTERM)
+            rc = run.wait(timeout=120)
+        finally:
+            run.kill()
     progress = [line.split(" ", 1)[1] for line in open(f"{stem}.progress").read().splitlines()]
     said = open(f"{stem}.log").read() + "\n".join(progress)
     assert KEY.hex() not in said and "apikey" not in said                              # the keys: never said
-    assert done.returncode == status, progress
+    return rc, progress
+
+
+def cpu_jobs(tmp_path):
+    """The CPU jobs cpu-job.sh asked srun for: (name less its pid, cores, memory, time limit, partition, command)."""
+    jobs = []
+    for c in calls(tmp_path, "srun"):
+        opts = dict(o.partition("=")[::2] for o in c[1:c.index("/bin/sh")])
+        jobs.append((opts["--job-name"].rsplit("-", 1)[0], opts["--cpus-per-task"], opts["--mem"], opts["--time"],
+                     opts["--partition"], c[c.index("/bin/sh") + 4:]))
+    return jobs
+
+
+@pytest.mark.parametrize("how, status, last", [
+    ("pass", 0, "done: 1/1 verified; 1 of 1 packets proven"),
+    ("fail", 1, "FAILED at verify: verify exit 1: 0/1 verified; 0 of 1 packets proven"),
+])
+def test_exchange_sh_ends_as_verify_ends(tmp_path, how, status, last):
+    """verify's end is the run's last progress line, and its exit status that of the run; verify runs in a CPU job
+    of its own (cpu-job.sh), its time limit VERIFY_WAIT in whole minutes; keygen, the anchors and the request where
+    exchange.sh runs."""
+    rc, progress = exchange(tmp_path, STANDIN_VERIFY=how)
+    assert rc == status, progress
     assert [line for line in progress[:-2] if line.startswith(f"verify (exit {status}): ")]
     assert progress[-2:] == ["pair stopped: stop.sh exit 0", last]
     assert [c[1] for c in calls(tmp_path, "ilstack")] == ["keygen", "anchor", "anchor", "verify"]
     assert (tmp_path / "calls.sh").read_text() == "stop.sh\n"
+    (job,) = cpu_jobs(tmp_path)
+    assert job[:5] == ("exchange-test-verify", "2", "8G", "90", "cpu")              # VERIFY_WAIT 5400 s
+    assert job[5][:4] == ["env", "PYTHONUNBUFFERED=1", "ilstack", "verify"] and "--position" in job[5]
+    zkp = job[5][job[5].index("--zkp-verify") + 1]
+    assert zkp == str(tmp_path / "stack" / "deploy" / "verinf" / "zkp-verify-job.sh")    # each check a job of its own
+
+
+def test_exchange_sh_says_why_verify_did_not_run(tmp_path):
+    """verify's job not given (srun failing): the run fails at verify with cpu-job.sh's last line."""
+    rc, progress = exchange(tmp_path, STANDIN_VERIFY="pass", STANDIN_NO_JOB="exchange-test-verify")
+    assert rc == 1
+    assert re.fullmatch(r"FAILED at verify: verify exit 125: cpu-job: job exchange-test-verify-[0-9]+ ended before its "
+                        r"command did \(srun exit status 1\): srun: error: Unable to allocate resources: Requested "
+                        r"node configuration is not available", progress[-1]), progress
+    assert [c[1] for c in calls(tmp_path, "ilstack")] == ["keygen", "anchor", "anchor"]
+
+
+def test_exchange_sh_stopped_during_verify_cancels_its_job(tmp_path):
+    """A TERM to the run while verify runs: its step's process group ends, cpu-job.sh with it, which cancels
+    verify's job; the pair is stopped."""
+    rc, progress = exchange(tmp_path, stop_in_verify=True, STANDIN_VERIFY="wait")
+    assert rc == 143
+    assert progress[-2:] == ["pair stopped: stop.sh exit 0", "FAILED at verify: stopped by TERM"]
+    (job,) = cpu_jobs(tmp_path)
+    name = [o for o in calls(tmp_path, "srun")[0] if o.startswith("--job-name=")][0][len("--job-name="):]
+    assert job[0] == "exchange-test-verify" and ["scancel", f"--name={name}"] in calls(tmp_path, "scancel")
+    assert f"cpu-job: stopped by TERM, job {name} cancelled" in (tmp_path / "run" / "exchange-test.log").read_text()
 
 
 def exchange_settings(tmp_path, **given):
@@ -805,7 +917,7 @@ def exchange_settings(tmp_path, **given):
     env = standins(tmp_path, squeue=NOTE, ilstack=NOTE + "sys.exit(1)\n")
     env = {k: v for k, v in env.items() if not k.startswith("ZKP_")
            and k not in ("PACKET", "VERIFY_WAIT", "COMPUTE_WAIT", "ENG_WAIT", "REQ_TIMEOUT", "ENG_TL", "ANCHOR_WAIT",
-                         "REQUESTS", "VERIFY_N")}
+                         "REQUESTS", "VERIFY_N", "VERIFY_CORES", "VERIFY_MEM", "LOAD_CORES", "LOAD_MEM")}
     (tmp_path / "env" / "bin").mkdir(parents=True)
     (tmp_path / "env" / "bin" / "activate").write_text("")
     stem = tmp_path / "run" / "exchange-test"
@@ -890,6 +1002,23 @@ def test_exchange_sh_refuses_requests_and_draws_that_do_not_go(tmp_path, given, 
     assert calls(tmp_path, "ilstack") == []
 
 
+@pytest.mark.parametrize("given, said", [
+    ({}, "; CPU jobs exchange-test-*: verify's 2 cores 8G, load.py's 8 cores 4G"),
+    ({"VERIFY_CORES": "4", "VERIFY_MEM": "16384", "LOAD_MEM": "2G"},
+     "; CPU jobs exchange-test-*: verify's 4 cores 16384, load.py's 8 cores 2G"),
+    ({"VERIFY_MEM": "8GB"}, "FAILED at settings: VERIFY_MEM=8GB: as srun's --mem, please (e.g. 8192 or 8G)"),
+    ({"LOAD_CORES": "0"}, "FAILED at settings: LOAD_CORES=0: a whole number above zero, please"),
+])
+def test_exchange_sh_takes_its_cpu_jobs_settings(tmp_path, given, said):
+    """verify's and load.py's CPU jobs: their cores and memory in the settings line, or a refusal."""
+    last, settings = exchange_settings(tmp_path, **given)
+    if said.startswith("FAILED"):
+        assert (last, settings) == (said, [])
+    else:
+        assert last == "FAILED at mac key: keygen exit 1: " and len(settings) == 1, (last, settings)
+        assert settings[0].endswith(said), settings
+
+
 @pytest.mark.parametrize("job, host, own", [("co.sbatch", "net-server", "CO_EXTRA"),
                                             ("fe.sbatch", "net-client", "FE_EXTRA")])
 def test_each_node_job_takes_extra_and_then_flags_of_its_own(tmp_path, job, host, own):
@@ -912,13 +1041,14 @@ def test_each_node_job_takes_extra_and_then_flags_of_its_own(tmp_path, job, host
 EXCHANGE_DRAWN = NOTE + textwrap.dedent("""\
     # ilstack: keygen and anchor answer; verify -n draws four positions, two of them packets, with three proof jobs:
     # 7001 and 7002 with their work directories in ZKP_WORK, 7003 with its log there only; the frontend's log names
-    # another job, 7008, which is not to be read
+    # another job, 7008, which is not to be read; its check jobs are in the queue from its start (see squeue)
     cmd = sys.argv[1]
     if cmd == "keygen":
         print("mac.key written")
     if cmd == "anchor":
         print("anchor: bucket 5000 at ...")
     if cmd == "verify":
+        open(os.path.join(os.environ["IL_RUN"], "verify-started"), "w").close()
         work = os.environ["ZKP_WORK"]
         os.makedirs(os.path.join(work, "logs"))
         for name in ("zkp-aaaa0001", "zkp-aaaa0002"):
@@ -935,17 +1065,20 @@ EXCHANGE_DRAWN = NOTE + textwrap.dedent("""\
     """)
 EXCHANGE_SQUEUE = NOTE + textwrap.dedent("""\
     # squeue: the proof jobs 7001 to 7003 run until cancelled, and so does 7009, a job of the user's named as a proof
-    # job but of no work directory of the run's; no other job is queued
+    # job but of no work directory of the run's; from verify's start, a check job of the run's (7101) runs until
+    # cancelled, and verify's CPU job (7102) is in the queue; no other job is queued
     a = sys.argv[1:]
     o = a[a.index("-o") + 1]
     jobs = {"7001": "zkp-aaaa0001", "7002": "zkp-aaaa0002", "7003": "zkp-aaaa0003", "7009": "zkp-zzzz0009"}
+    if os.path.exists(os.path.join(os.environ["IL_RUN"], "verify-started")):
+        jobs.update({"7101": "zkp-check-test-4321", "7102": "exchange-test-verify-999"})
     cancelled = [c[1] for c in map(json.loads, open(os.environ["STANDIN_LOG"]))
                  if isinstance(c, list) and c[0] == "scancel"]
     for j, name in jobs.items():
         if j in cancelled or "-j" in a and a[a.index("-j") + 1] != j or "-n" in a and a[a.index("-n") + 1] != name:
             continue
-        print({"%i": j, "%T": "RUNNING", "%T %N": "RUNNING cpu-1", "%i %j": f"{j} {name}"}.get(
-            o, f"{j} {name} RUNNING 1:00 cpu-2"))
+        print({"%i": j, "%T": "RUNNING", "%T %N": "RUNNING cpu-1", "%i %j": f"{j} {name}",
+               "%i %j %T %N": f"{j} {name} RUNNING cpu-3"}.get(o, f"{j} {name} RUNNING 1:00 cpu-2"))
     """)
 
 
@@ -954,17 +1087,19 @@ def test_exchange_sh_challenges_positions_drawn_around_requests_at_once(tmp_path
     the requests through load.py to a stand-in frontend at 127.0.0.1:8000: an anchor before the requests and one right
     after them, then the engine cancelled and /health, verify -n challenging between the two anchors, a progress line
     for each packet challenged; the proof jobs found by name (their work directories or logs in the run's own ZKP_WORK),
-    not from the frontend's log, and every one of them cancelled at the end, and only them."""
+    not from the frontend's log, and every one of them cancelled at the end, and only them; the requests (load.py
+    once) and verify each in a CPU job of its own, the /health reading where exchange.sh runs; the check jobs found
+    by name, and cancelled at the end; verify's job not listed as another's."""
     try:
         fe = Frontend(8000)
     except OSError:
         pytest.skip("127.0.0.1:8000 is taken")
     try:
-        env = standins(tmp_path, squeue=EXCHANGE_SQUEUE, sacct=SACCT, scancel=OK, ilstack=EXCHANGE_DRAWN,
+        env = standins(tmp_path, squeue=EXCHANGE_SQUEUE, sacct=SACCT, scancel=OK, srun=CPU_SRUN, ilstack=EXCHANGE_DRAWN,
                        python=f"import os, sys\nos.execv({sys.executable!r}, [{sys.executable!r}] + sys.argv[1:])\n")
         stack = tmp_path / "stack"
         (stack / "deploy").mkdir(parents=True)
-        for name in ("dirs.sh", "site.sh", "tap.sh", "load.py"):
+        for name in ("dirs.sh", "site.sh", "tap.sh", "load.py", "cpu-job.sh"):
             (stack / "deploy" / name).symlink_to(os.path.join(DEPLOY, name))
         (stack / "deploy" / "start.sh").write_text(EXCHANGE_START)
         (stack / "deploy" / "stop.sh").write_text(STOP)
@@ -977,7 +1112,7 @@ def test_exchange_sh_challenges_positions_drawn_around_requests_at_once(tmp_path
         stem = tmp_path / "run" / "exchange-test"
         env.update(IL_STACK=str(stack), IL_ENV=str(tmp_path / "env"), ANCHOR_LOG=str(tmp_path / "anchors.log"),
                    EXCHANGE_STEM=str(stem), TAP_CLIENT_NODE="127.0.0.1", VERIFY_N="4", REQUESTS="2",
-                   PROMPT="Q{i}\\nA:", ZKP_WORK=str(tmp_path / "zkp-work"))
+                   PROMPT="Q{i}\\nA:", ZKP_WORK=str(tmp_path / "zkp-work"), IL_CPU_PARTITION="cpu")
         with open(f"{stem}.log", "w") as log:
             done = subprocess.run(["bash", os.path.join(DEPLOY, "exchange.sh")], env=env, stdout=log,
                                   stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=120)
@@ -1005,7 +1140,18 @@ def test_exchange_sh_challenges_positions_drawn_around_requests_at_once(tmp_path
     assert not [line for line in progress if line.startswith(("verify: challenge 1:", "verify: challenge 4:",
                                                               "exchange: ")) or "7008" in line]
     assert sorted(fe.prompts) == ["Q1\nA:", "Q2\nA:"]
-    assert sorted(c[1] for c in calls(tmp_path, "scancel")) == ["7001", "7002", "7003"]
+    assert sorted(c[1] for c in calls(tmp_path, "scancel") if not c[1].startswith("--name=")) == [
+        "7001", "7002", "7003", "7101"]                                  # --name: cpu-job.sh's, for its own job
+    checks = [next((i for i, line in enumerate(progress) if line == want), None) for want in (
+        "verify: check 1: job 7101 (zkp-check-test-4321) running on cpu-3", "verify (exit 0): 4/4 verified; 2 of 2 "
+        "packets proven", "check: job 7101 (zkp-check-test-4321) cancelled", "pair stopped: stop.sh exit 0")]
+    assert None not in checks and checks == sorted(checks), progress
+    assert not [line for line in progress if "7102" in line or line.startswith("queued") and "7101" in line]
+    jobs = cpu_jobs(tmp_path)
+    assert [j[:5] for j in jobs] == [("exchange-test-requests", "8", "4G", "4", "cpu"),           # REQ_TIMEOUT + 10 s
+                                     ("exchange-test-verify", "2", "8G", "110", "cpu")]          # VERIFY_WAIT 6600 s
+    assert jobs[0][5][0] == "python" and jobs[0][5][-4:] == ["once", "requests", "2", "Q{i}\\nA:"]
+    assert jobs[1][5][:4] == ["env", "PYTHONUNBUFFERED=1", "ilstack", "verify"] and "-n" in jobs[1][5]
     recs = [json.loads(line) for line in open(f"{stem}.jsonl")]
     assert sorted(r["i"] for r in recs if "i" in r) == [1, 2] and [r["health"] for r in recs if "health" in r] \
         == ["after the requests"]

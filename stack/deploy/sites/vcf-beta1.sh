@@ -27,7 +27,8 @@ IL_GPU_NODE=h100-sxm-8-0
 # The proof jobs' CUDA toolkit (verinf/zkp-prove.sbatch: CUDA_HOME; empty: none set): the VerInf virtualenv's.
 IL_CUDA_HOME=$HOME/VerInf/venv/lib/python3.12/site-packages/nvidia/cu13
 
-# The partition of the CPU jobs that check a proof (verinf/zkp-verify-job.sh; empty: Slurm's default).
+# The partition of the CPU jobs (empty: Slurm's default): cpu-job.sh's, rehearse.sh's load phases and verify, and
+# verinf/zkp-verify-job.sh's, the checks of a proof.
 IL_CPU_PARTITION=main
 
 # Where compute reaches the engine: the GPU node's address on the cluster network, and the engine's port; the

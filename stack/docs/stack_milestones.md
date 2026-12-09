@@ -74,9 +74,17 @@ second build of the running design in place of the sequencer image
 (`verinf_open_points.md`, finding 69). A run whose
 challenges `verify` drew itself was started and stopped without a verdict:
 with its 40,000 draws `verify` reached our user's memory allowance on the
-login node (`verinf_open_points.md`, finding 82). Still not run to its end:
+login node (`verinf_open_points.md`, finding 82). The rehearsal then ran
+with its load and its `verify` in CPU jobs (Timing, run `rc1209`), and
+`exchange.sh` runs its `verify` the same way since, not yet tried. Still not
+run to its end:
 a drawn challenge that ends in a proof. It comes at the new location, with
-`verify` in a CPU job.
+`verify` in a CPU job. Also for the new location (Peter, 2026-12-09): a
+large model through the board, first one response of several packets, then
+requests side by side as in run `ex1209c`. A model that needs several GPUs
+needs the engine job's `TP` setting, which has never been run. VerInf proves
+Llama-2-7b only, so a challenge on another model's response ends at the
+opening.
 
 ## Not built yet
 
@@ -141,11 +149,9 @@ a drawn challenge that ends in a proof. It comes at the new location, with
   no board and can run where jobs are submitted from, takes the frontend's
   export, submits the proof jobs and hands the proofs to the verifier.
   After the bring-up at the new location.
-- **`verify` and the load driver in CPU jobs.** Both run on the login node
-  today. A `verify` that draws many challenges and a load driver are too
-  heavy for it; at the new location each runs in a CPU job.
-- **The verifier off the cluster.** `ilstack anchor` and `ilstack verify`
-  run on the login node, and a proof's check in a CPU job of the cluster.
+- **The verifier off the cluster.** `ilstack anchor` runs on the cluster's
+  login node, `ilstack verify` and a proof's check in CPU jobs of the
+  cluster.
   On a machine of the verifier's own they need the frontend's API in reach
   and the verify command built there; a proof of several hundred megabytes
   then comes through the ingress. Not tried.

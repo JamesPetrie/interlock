@@ -6,8 +6,7 @@
 # soon as the answer is back, makes a second anchor, challenges a packet of the response (PACKET) in the period
 # between the two anchors (verify --position, with the proof: the frontend's prover command submits the proof job; a
 # later packet than the first has two, with the packet and before it, one after the other or side by side
-# (PROVER_WORKERS), and so are their checks (ZKP_JOBS), in CPU jobs or on the login node (ZKP_CHECK)) and stops the
-# pair (stop.sh).
+# (PROVER_WORKERS), and so are their checks (ZKP_JOBS), each in a CPU job of its own) and stops the pair (stop.sh).
 # With VERIFY_N, an anchor comes before the request(s) and one right after them, then the engine is cancelled and
 # /health read, and verify challenges VERIFY_N positions drawn at random between those two anchors (verify -n), each
 # packet among them with its proofs; the progress file has a line for each challenge that is not an empty slot
@@ -15,6 +14,12 @@
 # frontend's, and verify may send it thousands of challenges): zkp-prove.py names each proof job after its work
 # directory, and these go to $ZKP_WORK/exchange-<UTC time>, a directory of the run's own (ZKP_WORK default
 # ~/zkp-work), so that a job of the user's whose name is there is one of the run's proof jobs.
+# Where each part runs: keygen, start.sh, the anchors, the one request (curl) and the /health reading where this
+# runs; verify, and the requests with REQUESTS above 1 (load.py once), each in a CPU job of its own (cpu-job.sh); the
+# pair, the engine and the proof jobs in jobs of theirs (start.sh, eng.sbatch, the frontend's prover command). verify
+# checks each proof with zkp-verify-job.sh, which it starts inside its own job and which submits the check from there
+# as a CPU job of its own (it unsets the SLURM_* variables of verify's job first): a job beside verify's, not a step
+# of it, so that verify's job holds verify alone.
 # It detaches itself from the session that starts it (setsid, no terminal) and prints where it writes:
 #   $IL_RUN/exchange-<UTC time>.progress   one line per milestone with the UTC time it was seen; the last line
 #                                           says done, or which step failed and why ($IL_RUN/exchange.progress
@@ -22,15 +27,14 @@
 #   $IL_RUN/exchange-<UTC time>.log        everything else: each step's output
 # verify says nothing between its challenge ("positions:") and its verdict; what it waits for meanwhile is read
 # from outside, for each proof: its job's line in the frontend's log (which names the proof's entry; with VERIFY_N
-# the job found by name in the queue instead, every 10 s), the job's state in the queue, the U line of its log, the
-# proof file appearing in verify's proof directory, verify's zkp-verify process (whose command line names the proof
-# file), and with ZKP_CHECK=job the state of the check's job (named zkp-check-<UTC time>-<pid of its
-# zkp-verify-job.sh>).
+# the job found by name in the queue instead, every 10 s), the job's state in the queue, the U line of its log and
+# the proof file appearing in verify's proof directory; and the check jobs, found by name in the queue every 10 s
+# (zkp-check-<UTC time>-<pid of its zkp-verify-job.sh>) and numbered in the order found.
 # No step is tried twice: one that fails or runs out of time ends the run. Every way out, TERM, INT and HUP
 # included (kill the pid the first progress line names, on the host it names), cancels the engine job, each proof
 # job (their ids from the frontend's log; with VERIFY_N by name) and each check job (by name) and stops the pair; a
-# step still running is ended with its process group. It cancels no other job: jobs of yours still queued at the end
-# are listed in the progress file.
+# step still running is ended with its process group, and its CPU job with it. It cancels no other job: jobs of
+# yours still queued at the end are listed in the progress file.
 # Settings (environment), besides those start.sh and the job scripts read (IL_*, tap.sh, MAX_NEW_TOKENS,
 # PACKET_TOKENS, ZKP_WORK, ...); times are whole numbers:
 #   ANCHOR_LOG    required: the anchor log of this board session (one per session, a new one only right after the
@@ -44,36 +48,44 @@
 #   ENG_TL        the engine job's time limit in minutes (default 10, or more as below); eng.sbatch's own never
 #                 applies
 #   ENG_WAIT      seconds from the engine's submission to its line with the sampling settings (default 360)
-#   REQ_TIMEOUT   seconds the request may take (default 200)
-#   REQUESTS      requests sent at the same moment (default 1; more: load.py once, its records in
+#   REQ_TIMEOUT   seconds the request may take (default 200); its step may take 10 s more, with REQUESTS above 1
+#                 load.py's job's time in the queue included, and that job's time limit is those in minutes, rounded up
+#   REQUESTS      requests sent at the same moment (default 1; more: load.py once in a CPU job, its records in
 #                 $IL_RUN/exchange-<UTC time>.jsonl); only with VERIFY_N
+#   LOAD_CORES, LOAD_MEM    load.py's job: cores, memory as srun's --mem (default 8 and 4G, as rehearse.sh's; its
+#                 REQUESTS processes mostly wait for their answers)
 #   PACKET        the packet of the response challenged, counted from one (default 1); taken from the frontend's
 #                 exchange line, and the run fails if the response has fewer; not with VERIFY_N
 #   VERIFY_N      positions drawn at random for verify to challenge, in place of PACKET (default: not set)
 #   ZKP_TL        each proof job's time limit in minutes (default 40), passed on to zkp-prove.py
-#   ZKP_TIMEOUT   verify's --zkp-timeout: seconds to wait for the proofs, and for each check (default 3600; with
-#                 ZKP_CHECK=login 10800; or more as below)
-#   VERIFY_WAIT   seconds the verify with the proof may take, proof jobs and checks included (default 5400, or more
-#                 as below); with VERIFY_N it has to cover every drawn packet's proofs and checks: give it for as
-#                 many packets as you allow
+#   ZKP_TIMEOUT   verify's --zkp-timeout: seconds to wait for the proofs, and for each check (default 3600, or more
+#                 as below)
+#   VERIFY_WAIT   seconds the verify with the proof may take, its job's time in the queue, proof jobs and checks
+#                 included (default 5400, or more as below); its job's time limit is that in minutes, rounded up; with
+#                 VERIFY_N it has to cover every drawn packet's proofs and checks: give it for as many packets as you
+#                 allow
+#   VERIFY_CORES, VERIFY_MEM    verify's job: cores, memory as srun's --mem (default 2 and 8G; 2 cores: verify
+#                 mostly waits, its proofs are made and checked in jobs of their own; many positions drawn take memory)
 #   PROVER_CMD, PROOF_DIR   fe.sbatch's (default deploy/verinf/zkp-prove.py and $IL_RUN/proofs)
 #   PROVER_WORKERS  fe.sbatch's: how many proof jobs the frontend has at once (default 1; 2: both proofs at once)
 #   EXTRA, CO_EXTRA, FE_EXTRA   the jobs' further flags (default none): EXTRA all three's (the engine's too, so only a
 #                 flag that all take), CO_EXTRA co.sbatch's (compute only, e.g. --engine-timeout), FE_EXTRA
 #                 fe.sbatch's (the frontend only, e.g. --timeout, --retries)
-#   ZKP_CHECK     where a proof is checked: job (default), zkp-verify-job.sh, a CPU job per check (its other
-#                 settings, ZKP_VERIFY_*, are its own); login, zkp-verify.py on this node, where the login node's CPU
-#                 quota makes a check slow
-#   ZKP_VERIFY_TL with ZKP_CHECK=job, each check job's time limit in minutes (default 15)
+#   ZKP_VERIFY_TL each check job's time limit in minutes (default 15); the check jobs' other settings, ZKP_VERIFY_*,
+#                 are zkp-verify-job.sh's
 #   ZKP_JOBS      verify's --zkp-jobs: how many checks run at once (default 1; 2: both proofs checked at once)
+#   CPU_JOB_PARTITION, CPU_JOB_NODE   cpu-job.sh's, for verify's and load.py's jobs (default the site's
+#                 IL_CPU_PARTITION, any node)
 # The engine's wait and the request must fit in ENG_TL (with VERIFY_N also two anchors), the waits after the pair's
 # start in TL (with VERIFY_N one anchor more), and the proof jobs' time limits in ZKP_TIMEOUT and VERIFY_WAIT, in
-# rounds of PROVER_WORKERS one after the other, each round at its full limit (two proofs with VERIFY_N); with
-# ZKP_CHECK=job also a check job's time limit in ZKP_TIMEOUT, and after the proofs those of their checks, in rounds of
-# ZKP_JOBS, in VERIFY_WAIT (a job's time in the queue is counted nowhere, nor a check on the login node); it refuses
-# otherwise. Of TL, ENG_TL, ZKP_TIMEOUT and VERIFY_WAIT, one not set is its default or, if that is too short, the
-# least that fits (TL and ENG_TL in whole minutes). It also refuses while an engine job of yours is queued (compute
-# would reach that one).
+# rounds of PROVER_WORKERS one after the other, each round at its full limit (two proofs with VERIFY_N); also a check
+# job's time limit in ZKP_TIMEOUT, and after the proofs those of their checks, in rounds of ZKP_JOBS, in VERIFY_WAIT;
+# it refuses otherwise. These count no job's time in the queue: that of verify's job and of load.py's counts against
+# its step's wait (VERIFY_WAIT, REQ_TIMEOUT + 10 s), that of a proof job nowhere, that of a check job against
+# ZKP_TIMEOUT (verify's wait for that check) but nowhere here.
+# Of TL, ENG_TL, ZKP_TIMEOUT and VERIFY_WAIT, one not set is its default or, if that is too short, the least that
+# fits (TL and ENG_TL in whole minutes). It also refuses while an engine job of yours is queued (compute would reach
+# that one).
 IL_STACK="${IL_STACK:-$HOME/ilstack/stack}"
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 
@@ -105,9 +117,10 @@ PROG="$STEM.progress" LOG="$STEM.log"
 set -m                          # each step in a process group of its own, so that ending it ends all of it
 STEP=settings RESULT= CUR= TICK=: MARK=0 STATUS= TMPD=
 PAIR= FE= CO= FOUT= COUT= CO_UP= ENG= ENG_OFF= RUN_WORK=      # RUN_WORK: the run's own ZKP_WORK, once set (VERIFY_N)
-PROOFS=2 PROOF_NEXT=0 SENT= CHECKED=" "    # PROOFS: how many proofs the challenge takes (set with PACKET)
+PROOFS=2 PROOF_NEXT=0 SENT=     # PROOFS: how many proofs the challenge takes (set with PACKET)
 PJOB=() PLOG=() POFF=() PRAN=() PEND=() PU=() PFILE=() PGOT=()           # by proof, from 0: job id, log, ...
-CPREFIX= CHECK_PAT=zkp-verify CNAME=() CPID=() CJOB=() CRAN=() CEND=()    # ZKP_CHECK=job: the check jobs, by proof
+CPREFIX= CJOB=() CNAME=() CRAN=() CEND=()       # the check jobs, from 0 in the order found: job id, name, ...
+JPREFIX=                        # the name of verify's and load.py's CPU jobs ahead of their pids
 
 note() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$PROG"; }          # a progress line
 say() { printf '%s exchange.sh: %s\n' "$(date -u +%FT%TZ)" "$*"; }           # a log line
@@ -189,7 +202,7 @@ cancel_proof() {                # each proof job only while it waits or runs: on
     fi
   done
 }
-cancel_checks() {               # ZKP_CHECK=job: each check job of this run's while it waits or runs (found by name)
+cancel_checks() {               # each check job of this run's while it waits or runs (found by name)
   local id name
   [ -n "$CPREFIX" ] || return 0
   squeue -h -u "$USER" -t PD,CF,R,S -o "%i %j" 2>/dev/null | while read -r id name; do
@@ -264,51 +277,32 @@ watch_proof() {                 # what verify waits for, each phase of each proo
         PGOT[i]=1; note "verify: fetching $(proof_name "$i") into ${PFILE[i]}"
       fi
     done
-    for s in $(pgrep -g "$CUR" -f "$CHECK_PAT" 2>/dev/null | grep -vx "$CUR"); do # its own command line names
-      case "$CHECKED" in *" $s "*) continue ;; esac                                # --zkp-verify too
-      line=$(ps -ww -o args= -p "$s" 2>/dev/null) || continue                     # <the command> <proof> <values>
-      CHECKED="$CHECKED$s "
-      n= k=
-      for i in "${!PFILE[@]}"; do
-        case "$line" in *" ${PFILE[i]} "*) n=$(proof_name "$i") k=$i ;; esac
-      done
-      if [ -n "${VERIFY_N:-}" ]; then          # the proof file its command line names; each check by the order seen
-        n=$(grep -o '[^ ]*\.proof' <<< "$line" | head -n 1) k=${#CPID[@]}
-      fi
-      if [ -z "$CPREFIX" ]; then
-        note "verify: checking ${n:-a proof not named here} (zkp-verify, pid $s)"
-      else
-        note "verify: checking ${n:-a proof not named here} (zkp-verify-job.sh, pid $s, job name $CPREFIX-$s)"
-        [ -z "$k" ] || CNAME[k]="$CPREFIX-$s" CPID[k]=$s
-      fi
-    done
   fi
   [ -z "$look" ] || watch_checks
 }
-watch_checks() {                # ZKP_CHECK=job: each check job's phases once (found by name)
-  local i s n
-  for i in "${!CNAME[@]}"; do
+watch_checks() {                # each check job's phases once (found by name in the queue, numbered in the order found)
+  local q i id name state node s
+  [ -n "$CPREFIX" ] || return 0
+  q=$(squeue -h -u "$USER" -t PD,CF,R,S -o "%i %j %T %N" 2>/dev/null) || return 0          # no answer: the next look
+  while read -r id name state node; do
+    case "$name" in "$CPREFIX-"*) ;; *) continue ;; esac
+    case " ${CJOB[*]} " in
+      *" $id "*) ;;
+      *) i=${#CJOB[@]} CJOB[i]=$id CNAME[i]=$name
+         [ "$state" = RUNNING ] || note "verify: check $((i + 1)): job $id ($name) in the queue, $state" ;;
+    esac
+    for i in "${!CJOB[@]}"; do
+      if [ "${CJOB[i]}" = "$id" ] && [ -z "${CRAN[i]}" ] && [ "$state" = RUNNING ]; then
+        CRAN[i]=1; note "verify: check $((i + 1)): job $id ($name) running on $node"
+      fi
+    done
+  done <<< "$q"
+  for i in "${!CJOB[@]}"; do
     [ -z "${CEND[i]}" ] || continue
-    if [ -n "${VERIFY_N:-}" ]; then n="check $((i + 1))"; else n="check of $(proof_name "$i")"; fi
-    s=$(squeue -h -u "$USER" -n "${CNAME[i]}" -t PD,CF,R,S -o "%i %T %N" 2>/dev/null) || continue   # no answer
-    s=$(head -n 1 <<< "$s")
-    if [ -n "$s" ]; then
-      if [ -z "${CJOB[i]}" ]; then
-        CJOB[i]=${s%% *} s=${s#* }
-        [ "${s%% *}" = RUNNING ] || note "verify: $n: job ${CJOB[i]} (${CNAME[i]}) in the queue, ${s%% *}"
-      else
-        s=${s#* }
-      fi
-      if [ -z "${CRAN[i]}" ] && [ "${s%% *}" = RUNNING ]; then
-        CRAN[i]=1; note "verify: $n: job ${CJOB[i]} (${CNAME[i]}) running on ${s#* }"
-      fi
-    elif [ -n "${CJOB[i]}" ]; then
-      CEND[i]=1
-      s=$(sacct -X -n -j "${CJOB[i]}" -o State,Elapsed 2>/dev/null | head -n 1 | tr -s ' ' | sed 's/^ //; s/ $//')
-      note "verify: $n: job ${CJOB[i]} ended${s:+: $s}"
-    elif ! kill -0 "${CPID[i]}" 2>/dev/null; then
-      CEND[i]=1; note "verify: $n: its zkp-verify-job.sh ended, no job of its seen in the queue"
-    fi
+    case $'\n'"$q" in *$'\n'"${CJOB[i]} "*) continue ;; esac                                  # still in the queue
+    CEND[i]=1
+    s=$(sacct -X -n -j "${CJOB[i]}" -o State,Elapsed 2>/dev/null | head -n 1 | tr -s ' ' | sed 's/^ //; s/ $//')
+    note "verify: check $((i + 1)): job ${CJOB[i]} (${CNAME[i]}) ended${s:+: $s}"
   done
 }
 
@@ -339,6 +333,7 @@ others() {                      # jobs of the user's still queued that are not t
     name=${line#* } name=${name%% *}
     if [ -n "${VERIFY_N:-}" ] && ours "$name"; then continue; fi                              # a proof job
     if [ -n "$CPREFIX" ]; then case "$line" in *" $CPREFIX-"*) continue ;; esac; fi           # a check job
+    if [ -n "$JPREFIX" ]; then case "$line" in *" $JPREFIX-"*) continue ;; esac; fi           # verify's, load.py's
     note "queued, not this run's, left alone: $line"
   done
 }
@@ -387,18 +382,18 @@ ANCHOR_WAIT="${ANCHOR_WAIT:-300}" COMPUTE_WAIT="${COMPUTE_WAIT:-120}"
 ENG_WAIT="${ENG_WAIT:-360}" REQ_TIMEOUT="${REQ_TIMEOUT:-200}" REQUESTS="${REQUESTS:-1}"
 if [ -z "${VERIFY_N:-}" ]; then PACKET="${PACKET:-1}"
 elif [ -n "${PACKET:-}" ]; then fail "PACKET and VERIFY_N together: verify challenges the one or the other"; fi
-ZKP_CHECK="${ZKP_CHECK:-job}" CHECK_TL=0
-case "$ZKP_CHECK" in
-  login) CHECK_CMD="$IL_STACK/deploy/verinf/zkp-verify.py" ZKP_TIMEOUT_LEAST=10800 ;;
-  job) CHECK_CMD="$IL_STACK/deploy/verinf/zkp-verify-job.sh" CHECK_PAT='zkp-verify-job\.sh'
-       export ZKP_VERIFY_TL="${ZKP_VERIFY_TL:-15}" ZKP_VERIFY_NAME="zkp-check-${STEM##*exchange-}"
-       CPREFIX=$ZKP_VERIFY_NAME CHECK_TL=$ZKP_VERIFY_TL ZKP_TIMEOUT_LEAST=3600 ;;
-  *) fail "ZKP_CHECK=$ZKP_CHECK: login or job, please" ;;
-esac
+CHECK_CMD="$IL_STACK/deploy/verinf/zkp-verify-job.sh"        # each check in a CPU job of its own, beside verify's
+export ZKP_VERIFY_TL="${ZKP_VERIFY_TL:-15}" ZKP_VERIFY_NAME="zkp-check-${STEM##*exchange-}"
+CPREFIX=$ZKP_VERIFY_NAME CHECK_TL=$ZKP_VERIFY_TL JPREFIX="exchange-${STEM##*exchange-}"
+VERIFY_CORES="${VERIFY_CORES:-2}" VERIFY_MEM="${VERIFY_MEM:-8G}"
+LOAD_CORES="${LOAD_CORES:-8}" LOAD_MEM="${LOAD_MEM:-4G}"
 for v in ${TL:+TL} WAIT ANCHOR_WAIT COMPUTE_WAIT ${ENG_TL:+ENG_TL} ENG_WAIT REQ_TIMEOUT REQUESTS ZKP_TL \
          ${VERIFY_WAIT:+VERIFY_WAIT} ${PACKET:+PACKET} ${VERIFY_N:+VERIFY_N} ${ZKP_TIMEOUT:+ZKP_TIMEOUT} \
-         PROVER_WORKERS ZKP_JOBS ${CPREFIX:+ZKP_VERIFY_TL}; do                                 # those not set: below
+         PROVER_WORKERS ZKP_JOBS ZKP_VERIFY_TL VERIFY_CORES LOAD_CORES; do                     # those not set: below
   case "${!v}" in ''|*[!0-9]*|0*) fail "$v=${!v}: a whole number above zero, please" ;; esac    # Slurm: 0 is no limit
+done
+for v in VERIFY_MEM LOAD_MEM; do
+  case "${!v%[KMGT]}" in ''|*[!0-9]*|0*) fail "$v=${!v}: as srun's --mem, please (e.g. 8192 or 8G)" ;; esac
 done
 if [ "$REQUESTS" -gt 1 ] && [ -z "${VERIFY_N:-}" ]; then
   fail "REQUESTS=$REQUESTS without VERIFY_N: PACKET is a packet of one response"
@@ -415,7 +410,7 @@ PROUNDS=$(((PROOFS + PROVER_WORKERS - 1) / PROVER_WORKERS))     # the proof jobs
 CROUNDS=$(((PROOFS + ZKP_JOBS - 1) / ZKP_JOBS))                 # their checks after them, ZKP_JOBS of them at once
 PMIN=$((PROUNDS * ZKP_TL)) VMIN=$((PROUNDS * ZKP_TL + CROUNDS * CHECK_TL))     # minutes: the proofs; and their checks
 # not set: the default or, if that is too short, the least that fits the checks below (TL in whole minutes)
-ZKP_TIMEOUT="${ZKP_TIMEOUT:-$(max "$ZKP_TIMEOUT_LEAST" $((PMIN * 60)) $((CHECK_TL * 60)))}"
+ZKP_TIMEOUT="${ZKP_TIMEOUT:-$(max 3600 $((PMIN * 60)) $((CHECK_TL * 60)))}"
 VERIFY_WAIT="${VERIFY_WAIT:-$(max 5400 $((VMIN * 60)))}"
 ENG_TL="${ENG_TL:-$(max 10 $(((EW + 59) / 60)))}"
 W=$((WAIT + ANCHORS * ANCHOR_WAIT + COMPUTE_WAIT + ENG_WAIT + REQ_TIMEOUT + VERIFY_WAIT))
@@ -426,7 +421,7 @@ for v in ZKP_TIMEOUT VERIFY_WAIT; do
          "($PROVER_WORKERS) one after the other ($PROUNDS x ZKP_TL, $PMIN min)"
   fi
 done
-if [ "$ZKP_TIMEOUT" -lt $((CHECK_TL * 60)) ]; then           # ZKP_CHECK=job: it bounds each zkp-verify-job.sh too
+if [ "$ZKP_TIMEOUT" -lt $((CHECK_TL * 60)) ]; then                    # it bounds each zkp-verify-job.sh too
   fail "ZKP_TIMEOUT ($ZKP_TIMEOUT s) is shorter than a check job's time limit (ZKP_VERIFY_TL, $CHECK_TL min)"
 fi
 if [ "$VERIFY_WAIT" -lt $((VMIN * 60)) ]; then
@@ -450,6 +445,10 @@ COMMON=(--frontend "http://$TAP_CLIENT_NODE:8000" --keys "$IL_KEYS" --anchor-log
         --bkt-num "$BKT_NUM" --num-slot "$NUM_SLOT" --device "$DEVICE")
 ANCHOR=(ilstack anchor "${COMMON[@]}" --link-mbps 1000)
 VERIFY=(ilstack verify "${COMMON[@]}")
+VERIFY_JOB=(env CPU_JOB_NAME="$JPREFIX-verify" CPU_JOB_CORES="$VERIFY_CORES" CPU_JOB_MEM="$VERIFY_MEM"   # a CPU job
+            CPU_JOB_TL=$(((VERIFY_WAIT + 59) / 60)) bash "$IL_STACK/deploy/cpu-job.sh")
+LOAD_JOB=(env CPU_JOB_NAME="$JPREFIX-requests" CPU_JOB_CORES="$LOAD_CORES" CPU_JOB_MEM="$LOAD_MEM"
+          CPU_JOB_TL=$(((REQ_TIMEOUT + 10 + 59) / 60)) bash "$IL_STACK/deploy/cpu-job.sh")
 VPROOFS="$IL_RUN/vproofs"
 ZKP=(--zkp-verify "$CHECK_CMD" --model-hash llama-2-7b-hf --proof-dir "$VPROOFS"
      --zkp-timeout "$ZKP_TIMEOUT" --zkp-jobs "$ZKP_JOBS")
@@ -458,8 +457,9 @@ else CHALLENGE="PACKET $PACKET ($PROOFS proof(s))"; fi
 say "settings: MODEL $MODEL, PROMPT $PROMPT, TL $TL min, WAIT $WAIT s, ANCHOR_WAIT $ANCHOR_WAIT s," \
     "COMPUTE_WAIT $COMPUTE_WAIT s, ENG_TL $ENG_TL min, ENG_WAIT $ENG_WAIT s, REQ_TIMEOUT $REQ_TIMEOUT s," \
     "REQUESTS $REQUESTS, $CHALLENGE, ZKP_TL $ZKP_TL min, ZKP_TIMEOUT $ZKP_TIMEOUT s, VERIFY_WAIT $VERIFY_WAIT s," \
-    "PROVER_WORKERS $PROVER_WORKERS, ZKP_JOBS $ZKP_JOBS, ZKP_CHECK $ZKP_CHECK${CPREFIX:+ (ZKP_VERIFY_TL $CHECK_TL min)};" \
-    "MAX_NEW_TOKENS ${MAX_NEW_TOKENS:-} PACKET_TOKENS ${PACKET_TOKENS:-}; ZKP_WORK ${ZKP_WORK:-}"
+    "PROVER_WORKERS $PROVER_WORKERS, ZKP_JOBS $ZKP_JOBS, ZKP_VERIFY_TL $CHECK_TL min;" \
+    "MAX_NEW_TOKENS ${MAX_NEW_TOKENS:-} PACKET_TOKENS ${PACKET_TOKENS:-}; ZKP_WORK ${ZKP_WORK:-};" \
+    "CPU jobs $JPREFIX-*: verify's $VERIFY_CORES cores $VERIFY_MEM, load.py's $LOAD_CORES cores $LOAD_MEM"
 say "flags: EXTRA ${EXTRA:-}; CO_EXTRA ${CO_EXTRA:-}; FE_EXTRA ${FE_EXTRA:-}"
 say "your jobs now:"; squeue -u "$USER" -o "%i %j %T %M %N"
 
@@ -546,9 +546,9 @@ STEP=request
 URL="http://$TAP_CLIENT_NODE:8000/v1/completions"
 if [ "$REQUESTS" -gt 1 ]; then  # VERIFY_N only
   STEP=requests
-  say "requests: $REQUESTS at once, POST $URL, prompt $PROMPT"
-  step $((REQ_TIMEOUT + 10)) python "$IL_STACK/deploy/load.py" --url "$URL" --keys "$IL_KEYS" --timeout "$REQ_TIMEOUT" \
-    --out "$STEM.jsonl" once requests "$REQUESTS" "$PROMPT"
+  say "requests: $REQUESTS at once, POST $URL, prompt $PROMPT (load.py once, in a CPU job)"
+  step $((REQ_TIMEOUT + 10)) "${LOAD_JOB[@]}" python "$IL_STACK/deploy/load.py" --url "$URL" --keys "$IL_KEYS" \
+    --timeout "$REQ_TIMEOUT" --out "$STEM.jsonl" once requests "$REQUESTS" "$PROMPT"      # in a CPU job
   LAST=$(step_last)
   [ "$STATUS" != 124 ] || fail "load.py did not end in $((REQ_TIMEOUT + 10)) s"
   L=$(step_grep '^phase requests: ' | cut -c1-500)
@@ -598,13 +598,12 @@ if [ -n "${VERIFY_N:-}" ]; then
   [ "$STATUS" = 0 ] || LAST="$LAST (exit $STATUS)"
   note "$LAST"                  # noted, not judged: the run is for verify
   STEP=verify
-  say "${VERIFY[*]} -n $VERIFY_N ${ZKP[*]}"
+  say "in a CPU job: ${VERIFY[*]} -n $VERIFY_N ${ZKP[*]}"
   note "verify: challenging $VERIFY_N positions drawn between the last two anchors, the packets with their proofs"
   TICK=watch_proof
-  step "$VERIFY_WAIT" env PYTHONUNBUFFERED=1 "${VERIFY[@]}" -n "$VERIFY_N" "${ZKP[@]}"   # its lines as they come
+  step "$VERIFY_WAIT" "${VERIFY_JOB[@]}" env PYTHONUNBUFFERED=1 "${VERIFY[@]}" -n "$VERIFY_N" "${ZKP[@]}"
   TICK=:
-  PROOF_NEXT=0; watch_proof     # a look at the queue now, not 10 s on
-  [ -z "$CPREFIX" ] || watch_checks
+  PROOF_NEXT=0; watch_proof     # a look at the queue now, not 10 s on (the check jobs' ends too)
   [ "$STATUS" != 124 ] || fail "verify did not end in $VERIFY_WAIT s"
   LAST=$(step_last)
   step_out | grep -a '^challenge [0-9]*: ' | grep -av ': empty: VERIFIED' | head -n 40 | cut -c1-500 \
@@ -646,13 +645,13 @@ PFILE=("$VPROOFS/challenge-1-bucket-${POS%%:*}-slot-${POS#*:}.proof")    # where
 for i in "${!PFILE[@]}"; do
   if [ -e "${PFILE[i]}" ]; then PGOT[i]=1; say "${PFILE[i]} is there already: its download is not watched"; fi
 done
-say "${VERIFY[*]} --position $POS ${ZKP[*]}"
+say "in a CPU job: ${VERIFY[*]} --position $POS ${ZKP[*]}"
 note "verify: challenging $POS, packet $PACKET of ${#POSITIONS[@]}, with $PROOFS proof(s)"
 TICK=watch_proof
-step "$VERIFY_WAIT" env PYTHONUNBUFFERED=1 "${VERIFY[@]}" --position "$POS" "${ZKP[@]}"   # its lines as they come
+step "$VERIFY_WAIT" "${VERIFY_JOB[@]}" env PYTHONUNBUFFERED=1 "${VERIFY[@]}" --position "$POS" "${ZKP[@]}"
 TICK=:
 watch_proof
-[ -z "$CPREFIX" ] || watch_checks                    # the check jobs' ends, without waiting for the next look
+watch_checks                    # the check jobs' ends, without waiting for the next look
 [ "$STATUS" != 124 ] || fail "verify did not end in $VERIFY_WAIT s"
 CH=$(step_grep '^challenge 1: ' | cut -c1-500) LAST=$(step_last)
 [ -z "$CH" ] || note "verify: $CH"
