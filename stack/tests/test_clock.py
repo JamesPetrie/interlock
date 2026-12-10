@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import math
 import time
 
 import pytest
@@ -47,21 +48,23 @@ def test_sync_clock_locks_to_its_own_packets():
     c.on_sync(P.Sync(P.INBOUND, 4))                        # provisional origin from the arrival
     bound = c._origin
     t_sent = time.monotonic()
+    tol = 5 * math.ulp(t_sent)                             # each side a sum of three roundings at about t_sent, in another
+                                                           # order: 4.5 float steps apart at most (one binade up included)
     c.on_sent((5, 2), t_sent)                              # our packet for bucket 5, slot 2, left now
     c.on_sync(P.Sync(P.INBOUND, 5, first_slot=2, delta=700))     # checked 0.7 ms into bucket 5
-    assert c.locked and abs(c._origin - (t_sent - 0.0007 - 5 * L)) < 1e-9
-    assert abs(c.transmit_time(6) - (t_sent - 0.0007 + L + 0.25 * L)) < 1e-9   # lands at the target next time
+    assert c.locked and abs(c._origin - (t_sent - 0.0007 - 5 * L)) < tol
+    assert abs(c.transmit_time(6) - (t_sent - 0.0007 + L + 0.25 * L)) < tol   # lands at the target next time
     assert c._origin < bound                                # the lock includes the path delay: earlier than the arrival bound
     assert c.stats()["lock_spread_us"] == 0 and c.stats()["landed_mean"] is None   # a try: not where packets land
     c.on_sent((6, 0), t_sent + L)
     c.on_sync(P.Sync(P.INBOUND, 6, first_slot=0, delta=9000))    # one slow path: the fastest path keeps the schedule
-    assert abs(c._origin - (t_sent - 0.0007 - 5 * L)) < 1e-9 and c.stats()["lock_spread_us"] == 8300
+    assert abs(c._origin - (t_sent - 0.0007 - 5 * L)) < tol and c.stats()["lock_spread_us"] == 8300
     assert c.stats()["landed_mean"] == 0.9 and c.stats()["landed_p90"] is None   # sent under the lock, one landing
     c.on_sync(P.Sync(P.INBOUND, 7, first_slot=1, delta=100))     # a slot we did not record: ignored for the lock
     assert len(c._locks) == 2
     c.on_sent((8, 0), t_sent + 3 * L)
     c.on_sync(P.Sync(P.INBOUND, 8, first_slot=0, delta=200))     # a faster path than before: the schedule moves later
-    assert abs(c._origin - (t_sent - 0.0002 - 5 * L)) < 1e-9
+    assert abs(c._origin - (t_sent - 0.0002 - 5 * L)) < tol
 
 
 def test_sync_clock_bootstrap_only_moves_earlier():

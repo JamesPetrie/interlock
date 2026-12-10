@@ -86,6 +86,18 @@ needs the engine job's `TP` setting, which has never been run. VerInf proves
 Llama-2-7b only, so a challenge on another model's response ends at the
 opening.
 
+Status 2026-12-10: the cluster is back at its new location, as Beta 2, with
+an empty home and the old home's files kept as a copy. The stack is set up
+there from the repo, with the location's settings in
+`deploy/sites/vcf-beta2.sh`: its tests pass in a CPU job, `cpu-job.sh`'s
+failure paths ran against the real scheduler, and the model, the two board
+images and the programming tool are in place, the model and the tool taken
+from the kept copy after a check against their recorded hashes. The board's
+nodes are not in the scheduler yet, so the board's lines in the settings
+file are empty or carried over, and nothing ran through the board. No GPU
+was used and VerInf is not set up there. Next, once the board's nodes are
+back: the board's settings, a restart of the board and the rehearsal.
+
 ## Not built yet
 
 ### Timing

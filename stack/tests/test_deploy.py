@@ -147,10 +147,13 @@ CPU_SRUN = """\
     child = subprocess.Popen(args, cwd=opts["--chdir"], start_new_session=True)
     with open(os.path.join(jobs, opts["--job-name"]), "w") as f:
         f.write(str(child.pid))
-    def stop(signum, _frame):
-        os.killpg(child.pid, signal.SIGTERM)
-        child.wait()
-        sys.exit(128 + signum)
+    stopped = []
+    def stop(signum, _frame):           # as srun: the signal on to the job, then the end with it, waited for below (a
+        stopped.append(signum)          # wait in here can run inside that wait, which holds the lock it would take)
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+        except OSError:                 # the job has ended already
+            pass
     signal.signal(signal.SIGTERM, stop)
     if how.startswith("time:"):
         try:
@@ -163,6 +166,8 @@ CPU_SRUN = """\
             print("srun: error: node-1: task 0: Terminated", file=sys.stderr)
             sys.exit(1)
     rc = child.wait()
+    if stopped:
+        sys.exit(128 + stopped[0])
     if how == "oom":
         print("slurmstepd: error: Detected 1 oom_kill event in StepId=7.0. Some of the step tasks have been OOM "
               "Killed.", file=sys.stderr)
@@ -342,7 +347,8 @@ def test_cpu_job_checks_its_settings(cpu_job):
 
 
 def test_cpu_job_cancels_the_job_when_stopped(cpu_job):
-    """TERM, INT and HUP cancel the job and end with 125 and a line that says so; KILL leaves it to the watchdog."""
+    """TERM, INT and HUP cancel the job and end with 125 and a line that says so; KILL leaves it to the watchdog,
+    and srun's last lines still pass."""
     import signal
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         p = cpu_job.popen("err:started", "sleep:30")
@@ -366,3 +372,5 @@ def test_cpu_job_cancels_the_job_when_stopped(cpu_job):
     soon(lambda: f"--name={name}" in (cpu_job.jobs / "scancel.log").read_text().splitlines())
     soon(lambda: gone(job))
     soon(lambda: os.listdir(cpu_job.tmp) == [])
+    out, err = p.communicate(timeout=10)        # the reader left behind ends after $TMP is gone: srun's lines, no error
+    assert (out, err) == ("", "srun: error: node-1: task 0: Terminated\n")

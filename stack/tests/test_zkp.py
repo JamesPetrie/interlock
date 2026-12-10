@@ -1441,12 +1441,14 @@ SRUN = """\
     child = subprocess.Popen(args, cwd=opts["--chdir"])
     with open(os.path.join(jobs, opts["--job-name"]), "w") as f:
         f.write(str(child.pid))
-    def stop(signum, _frame):
+    stopped = []
+    def stop(signum, _frame):           # as srun: the signal on to the job, then the end with it, waited for below (a
+        stopped.append(signum)          # wait in here can run inside that wait, which holds the lock it would take)
         child.terminate()
-        child.wait()
-        sys.exit(128 + signum)
     signal.signal(signal.SIGTERM, stop)
     rc = child.wait()
+    if stopped:
+        sys.exit(128 + stopped[0])
     if rc:
         print("srun: error: node-1: task 0: Exited with exit code %d" % rc, file=sys.stderr)
     sys.exit(rc if rc > 0 else 1 if rc else 0)

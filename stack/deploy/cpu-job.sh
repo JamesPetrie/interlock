@@ -56,14 +56,14 @@ sh -c 'while kill -0 "$0" 2>/dev/null; do sleep 5; done; scancel --name="$1" 2>/
 set +m
 
 errors() {                      # the job's standard error, as it comes, less the mark's line: the command's status
-  local line why= cut=          # into $TMP/status; Slurm's last line on the job (a *** line first) into $TMP/why
+  local line why= cut=          # into $TMP/status (3); Slurm's last line on the job (a *** line first) into $TMP/why (4)
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       *"$MARK "*)
         case "${line##*"$MARK "}" in
           ''|*[!0-9]*) ;;
           *) printf '%s' "${line%"$MARK "*}" >&2                    # a last line of the command's without its newline
-             echo "${line##*"$MARK "}" > "$TMP/status"
+             echo "${line##*"$MARK "}" >&3
              continue ;;
         esac ;;
     esac
@@ -73,7 +73,7 @@ errors() {                      # the job's standard error, as it comes, less th
     esac
     printf '%s\n' "$line" >&2
   done
-  [ -z "$why" ] || printf '%s\n' "$why" > "$TMP/why"
+  [ -z "$why" ] || printf '%s\n' "$why" >&4
 }
 RUN= ERRORS=
 stop() {                        # stop SIGNAL
@@ -90,8 +90,8 @@ stop() {                        # stop SIGNAL
 trap 'stop TERM' TERM
 trap 'stop INT' INT
 trap 'stop HUP' HUP
-errors < "$TMP/err" &
-ERRORS=$!
+errors < "$TMP/err" 3> "$TMP/status" 4> "$TMP/why" &     # both open from the start: a reader left behind by a KILL that
+ERRORS=$!                                                  # ends after the watchdog removed $TMP writes into nothing
 "${SRUN[@]}" /bin/sh -c '"$@"; s=$?; printf "%s %s\n" "$0" "$s" >&2; exit 0' "$MARK" "$@" < /dev/null 2> "$TMP/err" &
 RUN=$!
 wait "$RUN"; RAN=$?
