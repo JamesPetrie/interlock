@@ -1,6 +1,10 @@
-# pip freeze of the stack's environment at this location on 2026-12-10 (Python 3.14.4, the nodes' only Python), made at
-# bring-up. The whole test suite passed with it the same day (368 tests, in a CPU job); the engine has not run with it
-# yet. For reference only: pyproject.toml is unpinned on purpose (torch and vllm have to match the location's GPU and
+# pip freeze of the stack's environment at this location on 2026-12-10 (Python 3.14.4, the nodes' only Python): the
+# bring-up's install, then FlashInfer's precompiled kernels (flashinfer-cubin and flashinfer-jit-cache with its
+# per-GPU wheels), installed by `python -m flashinfer download-kernels`, the command `vllm download-kernels` runs. On
+# the B300 vLLM uses FlashInfer's attention, which without them it builds with nvcc, and the nodes have none. They come
+# from FlashInfer's own index (https://flashinfer.ai/whl and .../whl/cu130), not from PyPI. The whole test suite passed
+# with the bring-up's set (368 tests, in a CPU job), and the engine served Llama-2-7b on one B300 with this set the same
+# day. For reference only: pyproject.toml is unpinned on purpose (torch and vllm have to match the location's GPU and
 # CUDA), and a fresh install gets newer versions. ilstack itself (an editable install) is left out.
 agent-detector==2.0.0
 aiohappyeyeballs==2.7.1
@@ -42,6 +46,14 @@ fastapi-cloud-cli==0.29.1
 fastar==0.12.0
 fastsafetensors==0.5.0
 filelock==4.4.2
+flashinfer-cubin==0.7.6.post1
+flashinfer-jit-cache==0.7.6.post1+cu130
+flashinfer-jit-cache-sm100a==0.7.6.post1+cu130
+flashinfer-jit-cache-sm103a==0.7.6.post1+cu130
+flashinfer-jit-cache-sm120f==0.7.6.post1+cu130
+flashinfer-jit-cache-sm80==0.7.6.post1+cu130
+flashinfer-jit-cache-sm89==0.7.6.post1+cu130
+flashinfer-jit-cache-sm90a==0.7.6.post1+cu130
 flashinfer-python==0.7.6.post1
 frozenlist==1.8.0
 fsspec==2026.9.0

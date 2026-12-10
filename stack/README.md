@@ -262,7 +262,11 @@ export IL_SITE=<site>
 
 The versions are not pinned: torch and vLLM have to match the location's
 GPUs. `deploy/sites/<site>.freeze.txt` is the set a location was tested
-with. Besides the stack, a run needs:
+with. Where vLLM uses FlashInfer's attention for the GPU and the node has
+no CUDA compiler to build it with, the engine stops in its warm-up; the
+precompiled kernels go into the environment once, without a GPU:
+`FLASHINFER_DISABLE_VERSION_CHECK=1 python -m flashinfer download-kernels`.
+Besides the stack, a run needs:
 
 - for proofs, VerInf: a clone of the `vcf-integration` branch of our fork,
   set up as its README says (`IL_VERINF`, and `IL_VERINF_ENV` for its

@@ -92,11 +92,15 @@ there from the repo, with the location's settings in
 `deploy/sites/vcf-beta2.sh`: its tests pass in a CPU job, `cpu-job.sh`'s
 failure paths ran against the real scheduler, and the model, the two board
 images and the programming tool are in place, the model and the tool taken
-from the kept copy after a check against their recorded hashes. The board's
-nodes are not in the scheduler yet, so the board's lines in the settings
-file are empty or carried over, and nothing ran through the board. No GPU
-was used and VerInf is not set up there. Next, once the board's nodes are
-back: the board's settings, a restart of the board and the rehearsal.
+from the kept copy after a check against their recorded hashes. Without the
+board, the engine and VerInf ran on the new GPU node: the engine wrote the
+tokens of run `ex1209b`, and a proof of that response's first two packets
+was accepted with that run's U (`stack_measurements.md`, Proofs; what the
+new GPU and its software took is in `verinf_open_points.md`, finding 84).
+The board's nodes are not in the scheduler yet, so the board's lines in the
+settings file are empty or carried over, and nothing ran through the board.
+Next, once the board's nodes are back: the board's settings, a restart of
+the board and the rehearsal.
 
 ## Not built yet
 

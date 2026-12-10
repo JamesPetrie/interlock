@@ -29,9 +29,9 @@ TAP_DEV=fpga0
 IL_GPU_PARTITION=main
 IL_GPU_NODE=b300-cc-1
 
-# The proof jobs' CUDA toolkit (verinf/zkp-prove.sbatch: CUDA_HOME; empty: none set). The nodes have no nvcc; the
-# toolkit comes with the VerInf virtualenv, which is not set up here yet.
-IL_CUDA_HOME=
+# The proof jobs' CUDA toolkit (verinf/zkp-prove.sbatch: CUDA_HOME; empty: none set): the VerInf virtualenv's (the
+# nodes have no nvcc).
+IL_CUDA_HOME=$HOME/VerInf/venv/lib/python3.14/site-packages/nvidia/cu13
 
 # The partition of the CPU jobs (empty: Slurm's default): cpu-job.sh's, rehearse.sh's load phases and verify, and
 # verinf/zkp-verify-job.sh's, the checks of a proof.
