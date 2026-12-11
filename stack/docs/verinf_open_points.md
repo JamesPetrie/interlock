@@ -1577,3 +1577,20 @@ before the engine's copy was decided, so it covers both copies.
   itself. Expected 20 to 40 minutes (the agent's estimate, from that one
   measurement). The engine's port on both nodes answers from a third node
   (CPU job 1653, mine).
+- **A rehearsal of that test with the small model** (my proposal,
+  2026-12-11; not run, it needs Peter's go: two H100 of `h100-sxm-1`, a
+  limit of 30 minutes). It would try the launcher and the probe, the
+  settings for several GPUs and the chat path on the cluster's Slurm and
+  vLLM before the eight-GPU slot. It would not show Maverick's kernels, its
+  loading time or memory, or the B300. Checked beforehand without a GPU
+  (CPU jobs 1679 and 1680, the agent's; the script and the error line read
+  by me): the stack's tokenizer refuses this model's chat template, which
+  closes a chat without the generation prompt with an end token, so the
+  prompt with it is not the other one extended. The stack stays as it is,
+  since the model is only a stand-in: the rehearsal reads the model through
+  a directory of links in which that branch of the template is taken out
+  (a script beside the test's; the probe's prompts come out as the same
+  tokens, the agent's check). The engine's arguments for two GPUs are
+  accepted by the vLLM in the environment (its argument parsing only). The
+  long answer may end before three packets with this model; the probe
+  records that (the agent's reading).
