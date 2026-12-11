@@ -1434,6 +1434,37 @@ and the points below marked so read by me.
   Llama-2-7b driver, where the scored tokens are a commitment apart from
   the model's input (`demo_llama7b.py` calls the bound without `O_ext`; read
   by me).
+- **The path for a challenged packet** (the agent's, 2026-12-11; the change,
+  the job's output and the driver's lines named here read by me).
+  `interlock_challenge.py --maverick` proves the challenged packet with the
+  Maverick driver, the hook in its request-hiding form: one more commit on
+  the branch (`b24dec2`), that file only, 73 lines in and 6 out. The
+  script's own arguments stay; those it does not know go on to the driver
+  (the model file, the enrolment, the public bound, the admission report),
+  and without `--maverick` they are refused as before. `--admission-out`
+  makes the admission report for the same challenge with the same hook
+  instead of a proof. U is computed from the bound the driver pins, at the
+  driver's scale. The check inside the prove job (`DEMO_SELF_POLICY`) gets
+  the root the caller named and the statement digest the prover printed,
+  since a proof of this size is not loaded for two values: as on
+  Llama-2-7b it takes the prover's word, and the stack's own check is
+  `zkp-verify` (17.4).
+  Checked without a GPU (CPU job 1720, 42 s). With stand-ins for the two
+  drivers and the verifier: the Llama-2-7b path gives what it gave before
+  the change in 14 cases (result line, exit status, refusals), and the
+  Maverick path passes 27 checks of what it hands on and reports (the
+  arguments, the tokens, the hook, a driver's refusal or failure, a
+  rejection). With the real Maverick driver the path stops where the driver
+  should stop it: without a model file, with ten opened columns ("is not
+  the target"), without enrolment, bound and report ("refusing to prove:
+  missing ..."), and, given those, at the first step that needs a GPU.
+  **No proof has gone through this path.** A GPU job for it is prepared and
+  not submitted (one H100 of `h100-sxm-1`, limit 1 h 20 min, the agent's
+  estimate 35 to 45 min; it needs Peter's go): the toy model enrolled once;
+  the three steps of 17.4 and the verdict for an honest challenge and for a
+  model fed another request token than the ciphertext's; and the
+  Llama-2-7b path with the old and the new file on one exchange. The job's
+  script read by me.
 
 #### 17.3 For the ZKP people
 
@@ -1450,21 +1481,81 @@ The assistant's additions, 2026-12-11, for when the asks are collected:
   the request from its second token on; it is ours, tried on the toy model
   only, and not reviewed by them. The model's first token stays untied: the
   hook does not get its commitment;
+- the admission report is tied to the exact statement, so with our claims
+  it is made again for every challenge (17.4): could it be tied to the
+  statement's shape instead;
+- the public bound is meant to come "from the already-fixed serving
+  statement" (the runbook). A prover that serves another copy of the model
+  has to compute it per challenge with a pass of its own (17.4);
+- proofs on one enrolment run one at a time, and an enrolment serves a
+  limited number of them (17.4, point 8): what is intended for several
+  provers working side by side on one model;
 - the sampled-audit mode's fixed claim count.
 
 #### 17.4 Between the toy test and a proof of one of our packets
 
 The agent's list, checked by me only where said:
 
-- `interlock_challenge.py` drives the Llama-2-7b driver only (read by me);
-  it needs a path that calls the Maverick driver with its arguments;
+- the path in `interlock_challenge.py` that calls the Maverick driver with
+  its arguments: built, checked without a GPU only (17.2);
 - one enrolment, a first pass for the public bound, and an admission report
-  made with the hook on the proving machine;
+  made with the hook on the proving machine (below);
 - the 4-bit copy on the cluster's storage, a proof of tens of GB, and about
   two hours on an 80 GB GPU (upstream's figures);
 - the stack's side for another model (17.5), and the scripts under
-  `deploy/verinf` that go through VerInf's Llama-2-7b path (read by me);
+  `deploy/verinf` that go through VerInf's Llama-2-7b path (read by me;
+  what changes is below);
 - our `zkp-verify.py` has not read a Maverick proof.
+
+**What the driver wants before a proof.** The agent's study of 2026-12-11;
+the driver's and the gate's lines read by me. The times are upstream's for
+the full model on one A100 (`analysis/routed-projected-status.md`).
+
+- **The enrolment**, once per model: a commitment to the weights, whose
+  root is the model's identity for the verifier (the runbook: "Record the
+  printed `root=` in verifier policy"). 26 min. It does not depend on the
+  tokens. Every proof opens 54 of its columns and the enrolment file keeps
+  count: at 4096 the driver refuses and the model is enrolled again, so one
+  enrolment serves at least 75 proofs (my arithmetic; point 8). A proof
+  holds a lock on the enrolment file, so two proofs on one enrolment do not
+  run side by side.
+- **The public bound** (`--public-sz`), per challenge: the sum U is
+  computed from, stated before the proof and held in it as an equality. So
+  U is that value and not an estimate from above. Our engine serves another
+  copy, so the prover gets the value from a pass of the driver without a
+  proof (`--witness-only`, 5.5 min) once the challenge has named the
+  packet. That pass also prints how many of the tokens are the 4-bit copy's
+  first choice. Not tried: that a proof stating another value is rejected.
+- **The admission report**, per challenge and machine: a measurement that
+  this machine finishes this proof inside upstream's four hours. The driver
+  checks it against the code, the enrolled root, the statement (so our
+  claims, the bound and the tokens), the GPU and the file system the proof
+  is written to. 9.5 min. The verifier never sees it. Whether an H100
+  passes upstream's limits is not known.
+
+So a challenge on Maverick is three steps on one GPU, the pass, the report
+and the proof (2 h 02 min), and then the check (1 h 51 min on 30 threads).
+Only the enrolment can be made before the tokens are known.
+
+**Settings** (mine). A Maverick proof runs with the driver's own, which the
+caller cannot change: the bound's scale 2^12, where Llama-2-7b runs with
+our 64 (point 6), and 54 opened columns, where Llama-2-7b runs with the
+test setting of 10 (point 13). Whether our exchanges fit that scale's range
+shows in the pass for the public bound.
+
+**The model's root** reaches the check as on Llama-2-7b today, from the
+prover's side, an honest prover assumed (points 8 and 9). New on Maverick:
+there is an enrolment's root to hold, and it changes when the model is
+enrolled again.
+
+**The stack's scripts** (the agent's list; nothing made): `zkp-prove.py`
+passes the Maverick arguments and no scale; the prove job runs the three
+steps, with a full-size proof's memory, time and node-local space (the
+driver sets 64 GB aside for the proof file before it starts); `zkp-verify`
+reads the claims out of a proof of tens of GB and runs for hours, where it
+is sized for minutes now; the check then runs twice, in the prove job and
+in `zkp-verify` (mine to settle before the full size); `zkp-positions` is
+for Llama-2-7b only.
 
 #### 17.5 The stack's side
 
