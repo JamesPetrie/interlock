@@ -1,9 +1,12 @@
 """deploy/submit.sh: the site's options (deploy/site.sh, IL_SITE) reach sbatch ahead of the caller's; without a
 site nothing is submitted; a job file run without submit.sh stops before anything else. deploy/cpu-job.sh: a command
 in a CPU job of its own, against stand-ins for srun and scancel. deploy/fetch.sbatch: a repository of the Hugging Face
-hub fetched with hf download and checked against the hub's list, against stand-ins for hf and the hub."""
+hub fetched with hf download and checked against the hub's list, against stand-ins for hf and the hub.
+deploy/verinf/zkp-prove.py and its job with ZKP_DRIVER (Llama-2-7b as before, or Llama 4 Maverick), and
+zkp-enrol.sbatch, against stand-ins for sbatch, squeue, scancel and VerInf's two drivers."""
 import fcntl
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -18,7 +21,7 @@ import pytest
 
 DEPLOY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "deploy")
 JOBS = ("co.sbatch", "fe.sbatch", "eng.sbatch", "timing-send.sbatch", "timing-stub.sbatch", "verinf/zkp-prove.sbatch",
-        "fetch.sbatch")
+        "verinf/zkp-enrol.sbatch", "fetch.sbatch")
 SBATCH = """\
     import json, os, sys
     # a stand-in for sbatch: what it was given, and some of the environment the job would take
@@ -94,6 +97,10 @@ def test_submit_puts_the_site_options_first(tmp_path):
         for extra, node in (({}, ["--nodelist=gpu-0"]), ({"IL_ZKP_NODE": "gpu-3"}, ["--nodelist=gpu-3"]),
                             ({"IL_ZKP_NODE": ""}, [])):
             assert given(zkp, **extra)["argv"] == ["--partition=gpu-part"] + node + [zkp]
+    enrol = os.path.join(DEPLOY, "verinf", "zkp-enrol.sbatch")                  # by hand: its output file in $IL_RUN
+    for extra, node in (({}, ["--nodelist=gpu-0"]), ({"IL_ZKP_NODE": "gpu-3"}, ["--nodelist=gpu-3"])):
+        assert given(enrol, **extra)["argv"] == (["--partition=gpu-part"] + node +
+                                                 [f"--output={run}/zkp-enrol-%j.out", enrol])
     assert given("eng.sbatch", IL_ZKP_NODE="gpu-3")["argv"][:2] == ["--partition=gpu-part", "--nodelist=gpu-0"]
     # the CPU job: the site's CPU partition, no reservation, no node, its output file; an empty partition adds nothing
     fetch = os.path.join(DEPLOY, "fetch.sbatch")
@@ -817,3 +824,523 @@ def test_fetch_stopped_by_term(fetch):
     assert (p.returncode, err.splitlines()[-1]) == (
         143, "fetch.sbatch: stopped by TERM (the time limit, or scancel); submitted again, it goes on")
     assert os.listdir(fetch.tmp) == []
+
+
+# --- verinf/zkp-prove.py, zkp-prove.sbatch, zkp-enrol.sbatch: the model, ZKP_DRIVER -------------------------------
+
+VERINF = os.path.join(DEPLOY, "verinf")
+ZKP_KM, ZKP_CT_IN, ZKP_CT_OUT = bytes(range(40)), bytes(range(100, 112)), bytes(range(200, 208))
+ZKP_ENTRY = {"key_material": ZKP_KM.hex(), "H2": hashlib.sha256(ZKP_KM).hexdigest(), "tokens_in": [1, 2, 3],
+             "tokens_out": [4, 5], "ct_in": ZKP_CT_IN.hex(), "ct_out": ZKP_CT_OUT.hex(),
+             "H1_in": hashlib.sha256(ZKP_CT_IN).hexdigest(), "H1_out": hashlib.sha256(ZKP_CT_OUT).hexdigest()}
+ZKP_TAIL = ["--nonce", "0" * 16, "--key-commit", ZKP_ENTRY["H2"], "--ct-in", ZKP_CT_IN.hex(), "--ct-out",
+            ZKP_CT_OUT.hex()]
+ZKP_7B_ARGS = ["--request", "1,2,3", "--response", "4,5", "--t-queries", "10", "--ui-s-b", "64"] + ZKP_TAIL
+ZKP_MAV_ARGS = ["--request", "1,2,3", "--response", "4,5", "--t-queries", "54"] + ZKP_TAIL + ["--maverick"]
+ZKP_SBATCH = """\
+    import json, os, sys, time
+    # a stand-in for `sbatch --wait`: what it was given, a job id, then a proof; with ZKP_TEST_HOLD it holds until
+    # scancel's stand-in has run
+    rec = os.environ["ZKP_TEST_REC"]
+    export = dict(kv.split("=", 1) for kv in next(a for a in sys.argv if a.startswith("--export=ALL,"))[13:].split(","))
+    with open(os.path.join(export["ZKP_DIR"], "driver.args"), "rb") as f:
+        args = [a.decode() for a in f.read().split(b"\\0")[:-1]]
+    with open(os.path.join(rec, "sbatch.json"), "w") as f:
+        json.dump({"argv": sys.argv[1:], "export": export, "args": args}, f)
+    print(4242, flush=True)
+    if os.environ.get("ZKP_TEST_HOLD"):
+        for _ in range(300):
+            if os.path.exists(os.path.join(rec, "scancel.log")):
+                break
+            time.sleep(0.1)
+        sys.exit(1)
+    with open(os.path.join(export["ZKP_DIR"], "proof.json"), "w") as f:
+        f.write("a proof")
+    """
+ZKP_SQUEUE = """\
+    import json, os, sys
+    # a stand-in for squeue: the call's job (4242) among others in the queue, some with like comments
+    rec = os.environ["ZKP_TEST_REC"]
+    with open(os.path.join(rec, "squeue.json"), "w") as f:
+        json.dump(sys.argv[1:], f)
+    argv = json.load(open(os.path.join(rec, "sbatch.json")))["argv"]
+    mine = next(a for a in argv if a.startswith("--comment="))[10:]
+    print(f"4240 zkp-aaaaaaaa\\n4241 (null)\\n4242 {mine}\\n4243 {mine}x\\n4244 x{mine}\\n4245 a {mine}")
+    """
+ZKP_SCANCEL = """\
+    import os, sys
+    with open(os.path.join(os.environ["ZKP_TEST_REC"], "scancel.log"), "a") as f:
+        f.write(" ".join(sys.argv[1:]) + "\\n")
+    """
+
+
+@pytest.fixture
+def zkp(tmp_path):
+    """zkp-prove.py against stand-ins for sbatch, squeue and scancel, through deploy/submit.sh and a test site."""
+    bin_, rec, work = tmp_path / "bin", tmp_path / "rec", tmp_path / "work"
+    bin_.mkdir()
+    rec.mkdir()
+    for name, body in (("sbatch", ZKP_SBATCH), ("squeue", ZKP_SQUEUE), ("scancel", ZKP_SCANCEL)):
+        (bin_ / name).write_text(f"#!{sys.executable}\n" + textwrap.dedent(body))
+        (bin_ / name).chmod(0o755)
+    (tmp_path / "site.sh").write_text(textwrap.dedent(SITE))
+    (tmp_path / "entry.json").write_text(json.dumps(ZKP_ENTRY))
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("IL_", "TAP_", "ZKP_"))}
+    env.update(PATH=f"{bin_}{os.pathsep}{os.environ['PATH']}", IL_SITE=str(tmp_path / "site.sh"),
+               IL_RUN=str(tmp_path / "run"), ZKP_WORK=str(work), ZKP_TEST_REC=str(rec))
+    cmd = [sys.executable, os.path.join(VERINF, "zkp-prove.py")]
+
+    def run(*args, **extra):
+        return subprocess.run(cmd + list(args), env=dict(env, **extra), cwd=tmp_path, capture_output=True, text=True,
+                              timeout=60)
+
+    def start(*args, **extra):
+        return subprocess.Popen(cmd + list(args), env=dict(env, **extra), cwd=tmp_path, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+
+    def sbatch():
+        given = json.loads((rec / "sbatch.json").read_text())
+        (rec / "sbatch.json").unlink()
+        return given
+
+    return types.SimpleNamespace(tmp=tmp_path, rec=rec, work=work, run=run, start=start, sbatch=sbatch,
+                                 entry=str(tmp_path / "entry.json"), proof=str(tmp_path / "proof.json"))
+
+
+def zkp_dry(zkp, **extra):
+    """--dry-run's output, the call's directory name as zkp-NAME; nothing submitted, nothing left."""
+    done = zkp.run("--dry-run", zkp.entry, zkp.proof, **extra)
+    assert (done.returncode, done.stderr) == (0, "")
+    name = re.search(r"/(zkp-\w{8})/entry\.json", done.stdout).group(1)
+    assert os.listdir(zkp.work) == ["logs"] and os.listdir(zkp.rec) == []
+    return done.stdout.replace(name, "zkp-NAME")
+
+
+def test_zkp_prove_llama7b_mode_is_as_before(zkp):
+    """ZKP_DRIVER unset, empty or llama7b: the driver arguments and the submit command of before (the dry run's output
+    of the file before the mode, byte for byte), and sbatch given those; ZKP_CPUS and ZKP_MEM add their options only
+    when set."""
+    work, gpu = str(zkp.work), ["--partition=gpu-part", "--nodelist=gpu-0"]
+    before = (f"driver (in the job, from the VerInf clone's prover/, ILK_ENTRY={work}/zkp-NAME/entry.json):\n"
+              f"  python ../analysis/interlock_challenge.py {' '.join(ZKP_7B_ARGS)} --proof-out <node-local>/proof.json\n"
+              f"submit: {DEPLOY}/submit.sh {VERINF}/zkp-prove.sbatch --wait --parsable --job-name=zkp-NAME "
+              f"--output={work}/logs/zkp-NAME.out --time=40 --export=ALL,ZKP_DIR={work}/zkp-NAME,ILK_APP={VERINF}\n")
+    for extra in ({}, {"ZKP_DRIVER": ""}, {"ZKP_DRIVER": "llama7b"}):
+        assert zkp_dry(zkp, **extra) == before
+        done = zkp.run(zkp.entry, zkp.proof, **extra)
+        assert done.returncode == 0, done.stderr
+        given = zkp.sbatch()
+        name = given["export"]["ZKP_DIR"].rsplit("/", 1)[1]
+        assert given["argv"] == gpu + ["--wait", "--parsable", f"--job-name={name}", f"--output={work}/logs/{name}.out",
+                                       "--time=40", f"--export=ALL,ZKP_DIR={work}/{name},ILK_APP={VERINF}",
+                                       os.path.join(VERINF, "zkp-prove.sbatch")]
+        assert given["args"] == ZKP_7B_ARGS
+        assert done.stderr == f"zkp-prove: job 4242 ({name}, with the packet), log {work}/logs/{name}.out\n"
+        assert open(zkp.proof).read() == "a proof"
+        os.unlink(zkp.proof)
+    zkp.run(zkp.entry, zkp.proof, ZKP_CPUS="8", ZKP_MEM="64G")
+    assert zkp.sbatch()["argv"][6:9] == ["--time=40", "--cpus-per-task=8", "--mem=64G"]
+
+
+def test_zkp_prove_maverick_mode(zkp):
+    """ZKP_DRIVER=maverick: the entry's arguments with --maverick and 54 opened columns, no bound scale; the job one
+    of the Maverick jobs (one name, --dependency=singleton), its comment the call's directory, upstream's resources,
+    ZKP_DRIVER passed on; the settings override the defaults."""
+    work, gpu = str(zkp.work), ["--partition=gpu-part", "--nodelist=gpu-0"]
+    a, g, wc = " ".join(ZKP_MAV_ARGS), " --from-gguf $IL_MAVERICK_GGUF", " --weight-commitment <node-local>/maverick.wcommit"
+    assert zkp_dry(zkp, ZKP_DRIVER="maverick") == (
+        f"driver (in the job, from the VerInf clone's prover/, ILK_ENTRY={work}/zkp-NAME/entry.json):\n"
+        f"  1. python ../demo/demo_maverick_full.py{g} --tokens <node-local>/tokens.json --witness-only\n"
+        f"  2. python ../analysis/interlock_challenge.py {a} --admission-out <node-local>/admission.json{g}{wc}"
+        f" --public-sz <1.'s Sz> --egress-dir <node-local> --cold-sweep-s <1.'s witness pass>\n"
+        f"  3. python ../analysis/interlock_challenge.py {a}{g}{wc} --expected-weight-root <$IL_MAVERICK_ENROL/root>"
+        f" --public-sz <1.'s Sz> --admission-report <node-local>/admission.json --proof-out <node-local>/proof.json\n"
+        f"submit: {DEPLOY}/submit.sh {VERINF}/zkp-prove.sbatch --wait --parsable --job-name=ilstack-zkp-maverick"
+        f" --dependency=singleton --comment=zkp-NAME --output={work}/logs/zkp-NAME.out --time=300 --cpus-per-task=32"
+        f" --mem=200G --export=ALL,ZKP_DIR={work}/zkp-NAME,ILK_APP={VERINF},ZKP_DRIVER=maverick\n")
+    done = zkp.run(zkp.entry, zkp.proof, ZKP_DRIVER="maverick")
+    assert done.returncode == 0, done.stderr
+    given = zkp.sbatch()
+    name = given["export"]["ZKP_DIR"].rsplit("/", 1)[1]
+    assert given["argv"] == gpu + [
+        "--wait", "--parsable", "--job-name=ilstack-zkp-maverick", "--dependency=singleton", f"--comment={name}",
+        f"--output={work}/logs/{name}.out", "--time=300", "--cpus-per-task=32", "--mem=200G",
+        f"--export=ALL,ZKP_DIR={work}/{name},ILK_APP={VERINF},ZKP_DRIVER=maverick",
+        os.path.join(VERINF, "zkp-prove.sbatch")]
+    assert given["args"] == ZKP_MAV_ARGS
+    assert done.stderr == f"zkp-prove: job 4242 ({name}, with the packet), log {work}/logs/{name}.out\n"
+    assert open(zkp.proof).read() == "a proof"
+    os.unlink(zkp.proof)
+    zkp.run(zkp.entry, zkp.proof, ZKP_DRIVER="maverick", ZKP_T_QUERIES="80", ZKP_TL="500", ZKP_CPUS="8", ZKP_MEM="1T")
+    given = zkp.sbatch()
+    assert given["argv"][8:11] == ["--time=500", "--cpus-per-task=8", "--mem=1T"]
+    assert given["argv"][11].endswith(",ZKP_DRIVER=maverick")
+    assert given["args"][4:6] == ["--t-queries", "80"] and "--ui-s-b" not in given["args"]
+
+
+def test_zkp_prove_refuses_before_submitting(zkp):
+    """Another driver, a bound scale with the Maverick driver, or a time, core count or memory sbatch would read
+    otherwise: one line, nothing submitted, no directory made; --dry-run alike."""
+    mav = {"ZKP_DRIVER": "maverick"}
+    mem = "is not a size for sbatch --mem (a whole number above zero, then K, M, G or T)"
+    for extra, why in (({"ZKP_DRIVER": "llama2"}, "ZKP_DRIVER=llama2 is neither llama7b nor maverick"),
+                       ({"ZKP_DRIVER": "Maverick"}, "ZKP_DRIVER=Maverick is neither llama7b nor maverick"),
+                       (dict(mav, ZKP_S_B="64"), "ZKP_S_B is set; the Maverick driver's bound scale is its own"),
+                       (dict(mav, ZKP_S_B=""), "ZKP_S_B is set; the Maverick driver's bound scale is its own"),
+                       (dict(mav, ZKP_TL="0"), "ZKP_TL=0 is not a whole number of minutes above zero"),
+                       (dict(mav, ZKP_CPUS="0"), "ZKP_CPUS=0 is not a whole number of cores above zero"),
+                       ({"ZKP_CPUS": "4x"}, "ZKP_CPUS=4x is not a whole number of cores above zero"),
+                       (dict(mav, ZKP_MEM="200GB"), f"ZKP_MEM=200GB {mem}"),
+                       (dict(mav, ZKP_MEM="0"), f"ZKP_MEM=0 {mem}"),
+                       ({"ZKP_MEM": "2.5G"}, f"ZKP_MEM=2.5G {mem}")):
+        for dry in ([], ["--dry-run"]):
+            done = zkp.run(*dry, zkp.entry, zkp.proof, **extra)
+            assert (done.returncode, done.stdout, done.stderr) == (1, "", f"zkp-prove: no proof: {why}\n"), extra
+    assert not zkp.work.exists() and os.listdir(zkp.rec) == []
+
+
+def test_zkp_prove_maverick_cancels_its_own_job_only(zkp):
+    """Stopped (the stack's timeout), a call cancels the queued or running job whose comment is its directory's name,
+    not the others under the shared name; killed, its watchdog does the same and removes the directory."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        p = zkp.start(zkp.entry, zkp.proof, ZKP_DRIVER="maverick", ZKP_TEST_HOLD="1")
+        soon(lambda: (zkp.rec / "sbatch.json").exists())
+        work = json.loads((zkp.rec / "sbatch.json").read_text())["export"]["ZKP_DIR"]
+        time.sleep(0.5)                                     # past the job id's line
+        p.send_signal(sig)
+        p.communicate(timeout=30)
+        assert p.returncode == (143 if sig == signal.SIGTERM else -9)
+        soon(lambda: not os.path.exists(work), wait=15)
+        # the watchdog's cancel after the call's end (a second one after the stop's)
+        lines = 2 if sig == signal.SIGTERM else 1
+        soon(lambda: len((zkp.rec / "scancel.log").read_text().splitlines()) >= lines, wait=15)
+        time.sleep(0.5)
+        assert (zkp.rec / "scancel.log").read_text().splitlines() == ["4242"] * lines
+        assert json.loads((zkp.rec / "squeue.json").read_text()) == ["--me", "-h", "-t", "PD,CF,R,S", "-o", "%i %k"]
+        assert not os.path.exists(zkp.proof)
+        for f in os.listdir(zkp.rec):
+            os.unlink(zkp.rec / f)
+
+
+ZKP_ROOT = "ab" * 32
+ZKP_SEED = "SEED-0f1e2d3c4b5a69788796a5b4c3d2e1f0"      # the seed's place in the enrolment file: never in the output
+ZKP_RECORD = """\
+    import json, os, sys, time
+    ENV = ("LIGERO_T_QUERIES", "LIGERO_ELL", "LIGERO_KDEG", "LIGERO_NLIG", "TMPDIR", "DEMO_SELF_POLICY", "VERINF_MODEL",
+           "ILK_ENTRY", "LIGERO_VERIFY_PROOF", "HF_HUB_OFFLINE", "PYTHONPATH")
+    a, fail = sys.argv[1:], os.environ.get("ZKP_TEST_FAIL", "")
+    val = lambda o: a[a.index(o) + 1]
+    rec = {"prog": os.path.basename(sys.argv[0]), "argv": a, "cwd": os.getcwd(),
+           "env": {k: os.environ.get(k) for k in ENV}}
+    if "--tokens" in a:
+        rec["tokens"] = open(val("--tokens")).read()
+    if "--weight-commitment" in a:
+        st = os.stat(val("--weight-commitment"))
+        rec["wc"] = {"nlink": st.st_nlink, "mode": st.st_mode & 0o777, "text": open(val("--weight-commitment")).read()}
+    with open(os.environ["ZKP_TEST_RUNS"], "a") as f:
+        f.write(json.dumps(rec) + "\\n")
+    """
+ZKP_DEMO = """\
+    # a stand-in for demo/demo_maverick_full.py: the witness pass's lines the job reads; an enrolment and its root
+    if "--witness-only" in a:
+        if fail == "1":
+            sys.exit("CUDA out of memory")
+        print("[maverick-full +1.0s] witness pass 12.5s peakGPU=23.98GB", file=sys.stderr)
+        if fail != "1-nosz":
+            print("[maverick-full +2.0s] UI: Sz=123456  ->  10.0 bits total", file=sys.stderr)
+        sys.exit(0)
+    if "--enroll-weights" in a:
+        if fail == "enrol":
+            sys.exit("CUDA out of memory")
+        with open(val("--enroll-weights"), "w") as f:
+            f.write(SEED + " ledger:")
+        print("[maverick-full +9.0s] enrolled 7 weight rows in 1.0s", file=sys.stderr)
+        if fail != "enrol-noroot":
+            print("root=" + ROOT)
+        sys.exit(0)
+    sys.exit(9)
+    """
+ZKP_CHALLENGE = """\
+    # a stand-in for analysis/interlock_challenge.py: the admission report, or a proof; with the Maverick driver the
+    # proof books its opened columns in the enrolment first, as the driver's ledger save does (a new file renamed in)
+    if "--admission-out" in a:
+        if fail == "2":
+            sys.exit("NOT ADMISSIBLE")
+        if fail != "2-noreport":
+            with open(val("--admission-out"), "w") as f:
+                f.write('{"report": 1}')
+        sys.exit(0)
+    if "--maverick" in a:
+        wc = val("--weight-commitment")
+        text = open(wc).read()
+        with open(wc + ".tmp", "w") as f:
+            f.write(text + "[opened]")
+        os.replace(wc + ".tmp", wc)
+        if fail == "3":
+            sys.exit("CHALLENGE_RESULT verdict=FAIL")
+        if fail == "3-hold":
+            open(os.environ["ZKP_TEST_RUNS"] + ".held", "w").close()
+            time.sleep(30)
+            sys.exit(1)
+    with open(val("--proof-out"), "w") as f:
+        f.write("a proof")
+    print("CHALLENGE_RESULT verdict=PASS")
+    """
+
+
+@pytest.fixture
+def zkp_job(tmp_path):
+    """zkp-prove.sbatch and zkp-enrol.sbatch run here with bash, against a VerInf clone of stand-ins and a virtualenv
+    whose python is this one; runs() gives the stand-ins' records (argv, directory, environment, the tokens file,
+    the enrolment's link count, mode and content as they saw it); built() puts the clone's built verifier (a stand-in
+    never run) in place."""
+    clone, venv, enrol, gguf = tmp_path / "VerInf", tmp_path / "venv", tmp_path / "enrol", tmp_path / "m-Q4.gguf"
+    verifier = clone / "verifier" / "target" / "release" / "verify_proof"
+    for d in (clone / "prover", clone / "demo", clone / "analysis", verifier.parent, venv / "bin"):
+        d.mkdir(parents=True)
+    (venv / "bin" / "python").symlink_to(sys.executable)
+    (venv / "bin" / "activate").write_text(f'PATH="{venv / "bin"}:$PATH"\n')
+    head = f"SEED, ROOT = {ZKP_SEED!r}, {ZKP_ROOT!r}\n" + textwrap.dedent(ZKP_RECORD)
+    (clone / "demo" / "demo_maverick_full.py").write_text(head + textwrap.dedent(ZKP_DEMO))
+    (clone / "analysis" / "interlock_challenge.py").write_text(head + textwrap.dedent(ZKP_CHALLENGE))
+    gguf.write_text("weights")
+
+    def built():
+        verifier.write_text("#!/bin/sh\nexit 9\n")
+        verifier.chmod(0o755)
+
+    built()
+    zdir = tmp_path / "work" / "zkp-testtest"
+    zdir.mkdir(parents=True, mode=0o700)
+    runs_file = tmp_path / "runs.jsonl"
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("IL_", "TAP_", "ZKP_", "LIGERO_", "VERINF_", "DEMO_", "TORCH_", "CUDA_"))}
+    env.update(HOME=str(tmp_path), ZKP_DIR=str(zdir), ILK_APP=VERINF, IL_VERINF=str(clone), IL_VERINF_ENV=str(venv),
+               IL_MODEL=str(tmp_path / "Llama-2-7b-hf"), IL_MAVERICK_GGUF=str(gguf), IL_MAVERICK_ENROL=str(enrol),
+               TORCH_EXTENSIONS_DIR=str(tmp_path / "ext"), ZKP_TEST_RUNS=str(runs_file))
+
+    def enrolled():
+        enrol.mkdir(mode=0o700)
+        (enrol / "maverick.wcommit").write_text(ZKP_SEED + " ledger:")
+        (enrol / "maverick.wcommit").chmod(0o600)
+        (enrol / "root").write_text(ZKP_ROOT + "\n")
+
+    def job(name, args=(), hold=False, **extra):
+        (zdir / "driver.args").write_bytes(b"".join(x.encode() + b"\0" for x in args))
+        (zdir / "entry.json").write_text(json.dumps(ZKP_ENTRY))
+        cmd, e = ["bash", os.path.join(VERINF, name)], dict(env, IL_SUBMITTED=name, **extra)
+        if hold:
+            return subprocess.Popen(cmd, env=e, cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, start_new_session=True)
+        return subprocess.run(cmd, env=e, cwd=tmp_path, capture_output=True, text=True, timeout=60)
+
+    def runs():
+        if not runs_file.exists():
+            return []
+        got = [json.loads(line) for line in runs_file.read_text().splitlines()]
+        runs_file.unlink()
+        return got
+
+    return types.SimpleNamespace(tmp=tmp_path, clone=clone, enrol=enrol, gguf=str(gguf), zdir=zdir, env=env,
+                                 verifier=verifier, built=built, enrolled=enrolled, job=job, runs=runs,
+                                 held=str(runs_file) + ".held")
+
+
+def zkp_local(run):
+    """The job's node-local directory, from a stand-in's record."""
+    a = run["argv"]
+    for o in ("--tokens", "--weight-commitment", "--proof-out", "--enroll-weights"):
+        if o in a:
+            local = os.path.dirname(a[a.index(o) + 1])
+            assert local.startswith("/tmp/zkp-")
+            return local
+    raise AssertionError(a)
+
+
+def test_zkp_job_llama7b_branch_as_before(zkp_job):
+    """ZKP_DRIVER unset or llama7b: the driver once, with the arguments and --proof-out, in the environment of before;
+    the Maverick settings and the clone's built verifier play no part."""
+    for verifier, extra in itertools.product(
+            (True, False), ({}, {"ZKP_DRIVER": "llama7b"}, {"IL_MAVERICK_GGUF": "", "IL_MAVERICK_ENROL": "/nonexistent"})):
+        if not verifier and zkp_job.verifier.exists():
+            zkp_job.verifier.unlink()
+        done = zkp_job.job("zkp-prove.sbatch", ZKP_7B_ARGS, **extra)
+        assert done.returncode == 0, done.stdout + done.stderr
+        [run] = zkp_job.runs()
+        local = zkp_local(run)
+        assert run["prog"] == "interlock_challenge.py" and run["cwd"] == str(zkp_job.clone / "prover")
+        assert run["argv"] == ZKP_7B_ARGS + ["--proof-out", f"{local}/proof.json"]
+        assert run["env"] == {
+            "LIGERO_T_QUERIES": None, "LIGERO_ELL": "8192", "LIGERO_KDEG": "16384", "LIGERO_NLIG": "65536",
+            "TMPDIR": os.environ.get("TMPDIR"), "DEMO_SELF_POLICY": "1", "VERINF_MODEL": zkp_job.env["IL_MODEL"],
+            "ILK_ENTRY": str(zkp_job.zdir / "entry.json"), "HF_HUB_OFFLINE": "1", "PYTHONPATH": None,
+            "LIGERO_VERIFY_PROOF": str(zkp_job.clone / "verifier" / "target" / "release" / "verify_proof")}
+        assert (zkp_job.zdir / "proof.json").read_text() == "a proof"
+        assert not os.path.exists(local) and sorted(os.listdir(zkp_job.zdir)) == ["driver.args", "proof.json"]
+        assert "step 1" not in done.stdout + done.stderr and not zkp_job.enrol.exists()
+        (zkp_job.zdir / "proof.json").unlink()
+
+
+def test_zkp_job_maverick_three_steps(zkp_job):
+    """The witness pass on the entry's tokens, the admission report with its Sz and cold sweep time, the proof against
+    the enrolment's root, all on a node-local copy of the enrolment (one link, mode 0600), 54 opened columns in the
+    environment; the copy with the proof's opened columns goes back, the proof to the call's directory, nothing stays
+    on the node, the seed is never in the output."""
+    zkp_job.enrolled()
+    done = zkp_job.job("zkp-prove.sbatch", ZKP_MAV_ARGS, ZKP_DRIVER="maverick")
+    assert done.returncode == 0, done.stdout + done.stderr
+    demo, adm, prove = zkp_job.runs()
+    local, g = zkp_local(demo), zkp_job.gguf
+    wc = f"{local}/maverick.wcommit"
+    assert demo["prog"] == "demo_maverick_full.py"
+    assert demo["argv"] == ["--from-gguf", g, "--tokens", f"{local}/tokens.json", "--witness-only"]
+    assert json.loads(demo["tokens"]) == {"prompt": [1, 2, 3], "continuation": [4, 5]}
+    assert adm["argv"] == ZKP_MAV_ARGS + ["--admission-out", f"{local}/admission.json", "--from-gguf", g,
+                                          "--weight-commitment", wc, "--public-sz", "123456", "--egress-dir", local,
+                                          "--cold-sweep-s", "12.5"]
+    assert prove["argv"] == ZKP_MAV_ARGS + ["--from-gguf", g, "--weight-commitment", wc, "--expected-weight-root",
+                                            ZKP_ROOT, "--public-sz", "123456", "--admission-report",
+                                            f"{local}/admission.json", "--proof-out", f"{local}/proof.json"]
+    for run in (demo, adm, prove):
+        assert run["cwd"] == str(zkp_job.clone / "prover")
+        assert {k: run["env"][k] for k in ("LIGERO_T_QUERIES", "LIGERO_ELL", "LIGERO_KDEG", "LIGERO_NLIG", "TMPDIR",
+                                           "DEMO_SELF_POLICY")} == {
+            "LIGERO_T_QUERIES": "54", "LIGERO_ELL": "8192", "LIGERO_KDEG": "16384", "LIGERO_NLIG": "65536",
+            "TMPDIR": local, "DEMO_SELF_POLICY": "1"}
+    assert adm["wc"] == prove["wc"] == {"nlink": 1, "mode": 0o600, "text": ZKP_SEED + " ledger:"}
+    shared = zkp_job.enrol / "maverick.wcommit"
+    assert shared.read_text() == ZKP_SEED + " ledger:[opened]" and shared.stat().st_mode & 0o777 == 0o600
+    assert sorted(os.listdir(zkp_job.enrol)) == ["maverick.wcommit", "root"]
+    assert (zkp_job.zdir / "proof.json").read_text() == "a proof"
+    assert not os.path.exists(local) and sorted(os.listdir(zkp_job.zdir)) == ["driver.args", "proof.json"]
+    out = done.stdout + done.stderr
+    assert ZKP_SEED not in out
+    for line in ("zkp-prove.sbatch: step 1 (witness pass)", "zkp-prove.sbatch: step 2 (admission report), Sz=123456, "
+                 "cold sweep 12.5 s", "zkp-prove.sbatch: step 3 (proof)", "zkp-prove.sbatch: the enrolment, with this "
+                 f"proof's opened columns, copied back to {zkp_job.enrol}"):
+        assert line in out.splitlines()
+    assert re.search(r"^step 1: WALL [0-9.]+ s", out, re.M) and re.search(r"^step 2: WALL [0-9.]+ s", out, re.M)
+
+
+@pytest.mark.parametrize("fail, why, ran", [
+    ("1", "step 1 (witness pass) failed", 1),
+    ("1-nosz", "step 1 (witness pass) failed: its output gives no Sz or no witness pass time", 1),
+    ("2", "step 2 (admission report) failed (a report the gate would refuse ends the job too)", 2),
+    ("2-noreport", "step 2 (admission report) failed: no report", 2),
+    ("3", "step 3 (proof) failed: no proof", 3)])
+def test_zkp_job_maverick_a_failing_step(zkp_job, fail, why, ran):
+    """A failing step ends the job with a line naming it, no later step runs, no proof; the enrolment comes back only
+    once the proof has started, and then also when it failed."""
+    zkp_job.enrolled()
+    done = zkp_job.job("zkp-prove.sbatch", ZKP_MAV_ARGS, ZKP_DRIVER="maverick", ZKP_TEST_FAIL=fail)
+    assert done.returncode == 1
+    assert done.stderr.splitlines()[-1] == "zkp-prove.sbatch: " + why
+    runs = zkp_job.runs()
+    assert len(runs) == ran
+    back = "zkp-prove.sbatch: the enrolment, with this proof's opened columns, copied back to " + str(zkp_job.enrol)
+    assert (back in done.stdout.splitlines()) == (ran == 3)
+    assert (zkp_job.enrol / "maverick.wcommit").read_text() == ZKP_SEED + " ledger:" + ("[opened]" if ran == 3 else "")
+    assert sorted(os.listdir(zkp_job.enrol)) == ["maverick.wcommit", "root"]
+    assert not os.path.exists(zkp_local(runs[0])) and sorted(os.listdir(zkp_job.zdir)) == ["driver.args"]
+    assert ZKP_SEED not in done.stdout + done.stderr
+
+
+def test_zkp_job_maverick_cancelled_in_the_proof(zkp_job):
+    """TERM to the job's processes (scancel, the time limit) during the proof: the enrolment still comes back."""
+    zkp_job.enrolled()
+    p = zkp_job.job("zkp-prove.sbatch", ZKP_MAV_ARGS, hold=True, ZKP_DRIVER="maverick", ZKP_TEST_FAIL="3-hold")
+    try:
+        soon(lambda: os.path.exists(zkp_job.held), wait=30)
+        os.killpg(p.pid, signal.SIGTERM)
+        out, _ = p.communicate(timeout=30)
+    finally:
+        if p.poll() is None:
+            os.killpg(p.pid, signal.SIGKILL)
+    assert p.returncode == 143
+    assert (zkp_job.enrol / "maverick.wcommit").read_text() == ZKP_SEED + " ledger:[opened]"
+    assert ("zkp-prove.sbatch: the enrolment, with this proof's opened columns, copied back to " + str(zkp_job.enrol)
+            in out.splitlines())
+    runs = zkp_job.runs()
+    assert len(runs) == 3 and not os.path.exists(zkp_local(runs[0]))
+    assert sorted(os.listdir(zkp_job.zdir)) == ["driver.args"] and sorted(os.listdir(zkp_job.enrol)) == [
+        "maverick.wcommit", "root"]
+
+
+def test_zkp_job_maverick_refuses_without_its_settings(zkp_job):
+    """A clone without a built verifier or without the Maverick path, no GGUF, no enrolment, or a root file that is
+    no root: one line, nothing run."""
+    hook = zkp_job.clone / "analysis" / "interlock_challenge.py"
+    with_hook = hook.read_text()
+    no_verifier = f"the clone IL_VERINF={zkp_job.clone} has no built verifier (verifier/target/release/verify_proof)"
+    for extra, setup, why in (
+            ({}, "noverifier", no_verifier),
+            ({}, "verifier644", no_verifier),
+            ({}, "nohook", f"the clone IL_VERINF={zkp_job.clone} has no Maverick path (the hook's branch)"),
+            ({"IL_MAVERICK_GGUF": ""}, True, "the layout's IL_MAVERICK_GGUF (the 4-bit GGUF) is unset"),
+            ({"IL_MAVERICK_GGUF": "/nonexistent.gguf"}, False,
+             "the layout's IL_MAVERICK_GGUF (the 4-bit GGUF) is not at /nonexistent.gguf"),
+            ({}, False, f"no weight enrolment in {zkp_job.enrol}; verinf/zkp-enrol.sbatch makes it, once"),
+            ({"IL_MAVERICK_ENROL": ""}, False,
+             "no weight enrolment in IL_MAVERICK_ENROL (unset); verinf/zkp-enrol.sbatch makes it, once"),
+            ({}, "badroot", f"{zkp_job.enrol}/root is not one line of 64 hex digits")):
+        if setup and not zkp_job.enrol.exists():
+            zkp_job.enrolled()
+        if setup == "badroot":
+            (zkp_job.enrol / "root").write_text(ZKP_ROOT.upper() + "\n")
+        if setup == "noverifier":
+            zkp_job.verifier.unlink()
+        if setup == "verifier644":
+            zkp_job.verifier.chmod(0o644)
+        if setup == "nohook":    # a clone before the hook; the option only in a comment does not count
+            hook.write_text(with_hook.replace('"--maverick"', '"--other"') + "# a --maverick to come\n")
+        done = zkp_job.job("zkp-prove.sbatch", ZKP_MAV_ARGS, ZKP_DRIVER="maverick", **extra)
+        assert (done.returncode, done.stdout, done.stderr) == (1, "", f"zkp-prove.sbatch: no proof: {why}\n"), (setup, extra)
+        assert zkp_job.runs() == [] and os.listdir(zkp_job.zdir) == ["driver.args"]
+        zkp_job.built()
+        hook.write_text(with_hook)
+        if zkp_job.enrol.exists() and setup != "badroot":
+            for f in os.listdir(zkp_job.enrol):
+                os.unlink(zkp_job.enrol / f)
+            zkp_job.enrol.rmdir()
+
+
+def test_zkp_enrol(zkp_job):
+    """The driver enrols on node-local disk in the target configuration; the file (0600) and its root go to the
+    enrolment directory (0700), the root is printed, the seed is not; a second enrolment is refused; a failing driver
+    leaves nothing."""
+    done = zkp_job.job("zkp-enrol.sbatch")
+    assert done.returncode == 0, done.stdout + done.stderr
+    [run] = zkp_job.runs()
+    local = zkp_local(run)
+    assert run["argv"] == ["--from-gguf", zkp_job.gguf, "--enroll-weights", f"{local}/maverick.wcommit"]
+    assert run["cwd"] == str(zkp_job.clone / "prover")
+    assert {k: run["env"][k] for k in ("LIGERO_T_QUERIES", "LIGERO_ELL", "LIGERO_KDEG", "LIGERO_NLIG", "TMPDIR")} == {
+        "LIGERO_T_QUERIES": "54", "LIGERO_ELL": "8192", "LIGERO_KDEG": "16384", "LIGERO_NLIG": "65536", "TMPDIR": local}
+    e = zkp_job.enrol
+    assert e.stat().st_mode & 0o777 == 0o700 and sorted(os.listdir(e)) == ["maverick.wcommit", "root"]
+    assert (e / "maverick.wcommit").stat().st_mode & 0o777 == 0o600
+    assert (e / "maverick.wcommit").read_text() == ZKP_SEED + " ledger:" and (e / "root").read_text() == ZKP_ROOT + "\n"
+    assert done.stdout.splitlines()[-1] == f"zkp-enrol.sbatch: the enrolment is in {e}, weight root {ZKP_ROOT}"
+    assert ZKP_SEED not in done.stdout + done.stderr and not os.path.exists(local)
+    # there is one: refused, the driver not run; a root alone counts
+    for keep in (("maverick.wcommit", "root"), ("root",)):
+        for f in set(os.listdir(e)) - set(keep):
+            os.unlink(e / f)
+        done = zkp_job.job("zkp-enrol.sbatch")
+        assert (done.returncode, done.stdout, done.stderr) == (1, "", (
+            f"zkp-enrol.sbatch: no enrolment: {e} holds one already; a new one has a new root (move the old one away "
+            "first)\n"))
+        assert zkp_job.runs() == [] and sorted(os.listdir(e)) == sorted(keep)
+    os.unlink(e / "root")
+    # the driver fails, or gives no root: nothing in the directory
+    for fail, why in (("enrol", "the driver failed"), ("enrol-noroot", "the driver gave no root or no enrolment file")):
+        done = zkp_job.job("zkp-enrol.sbatch", ZKP_TEST_FAIL=fail)
+        assert (done.returncode, done.stderr.splitlines()[-1]) == (1, f"zkp-enrol.sbatch: no enrolment: {why}")
+        [run] = zkp_job.runs()
+        assert os.listdir(e) == [] and not os.path.exists(zkp_local(run)) and ZKP_SEED not in done.stdout + done.stderr
+    # no GGUF: refused before anything
+    e.rmdir()
+    done = zkp_job.job("zkp-enrol.sbatch", IL_MAVERICK_GGUF="")
+    assert (done.returncode, done.stdout, done.stderr) == (
+        1, "", "zkp-enrol.sbatch: no enrolment: the layout's IL_MAVERICK_GGUF (the 4-bit GGUF) is unset\n")
+    assert zkp_job.runs() == [] and not e.exists()

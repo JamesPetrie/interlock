@@ -10,6 +10,12 @@
 #   IL_MODEL       the model's directory: the engine's and the prover's (default ~/models/Llama-2-7b-hf)
 #   IL_VERINF      the VerInf clone the proofs are made and checked with (default ~/VerInf-il)
 #   IL_VERINF_ENV  the virtualenv the proof jobs run in (default ~/VerInf/venv)
+#   IL_MAVERICK_GGUF   Llama 4 Maverick's 4-bit GGUF the Maverick proofs are made from: a file, one shard of a set, or
+#                  a directory of shards (no default: the Maverick proof jobs refuse without it)
+#   IL_MAVERICK_ENROL  the directory of the Maverick weight enrolment, made once by verinf/zkp-enrol.sbatch:
+#                  maverick.wcommit (the prover's seed among it: mode 0600, never printed or copied into logs or
+#                  records) and root (its weight root, one line of hex); the directory is 0700 (default
+#                  ~/ilstack/maverick-enrolment)
 #   IL_FPE         FlashPro Express, the board's programming tool, on the programmer node (default ~/fpe/Libero)
 # Everything it sets is exported, IL_SITE too (a relative path as an absolute one), so that jobs submitted from here
 # find the same. Returns 1 with one line on standard error when IL_SITE is unset or names no site file, or a line of
@@ -58,4 +64,6 @@ export IL_KEYS="${IL_KEYS:-$HOME/ilstack/keys}"
 export IL_MODEL="${IL_MODEL:-$HOME/models/Llama-2-7b-hf}"
 export IL_VERINF="${IL_VERINF:-$HOME/VerInf-il}"
 export IL_VERINF_ENV="${IL_VERINF_ENV:-$HOME/VerInf/venv}"
+export IL_MAVERICK_GGUF="${IL_MAVERICK_GGUF:-}"
+export IL_MAVERICK_ENROL="${IL_MAVERICK_ENROL:-$HOME/ilstack/maverick-enrolment}"
 export IL_FPE="${IL_FPE:-$HOME/fpe/Libero}"

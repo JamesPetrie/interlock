@@ -14,7 +14,21 @@
 # GPU type, so that jobs on different types do not rebuild each other's:
 # ~/.cache/torch_extensions_il_sm<the compute capability nvidia-smi gives,
 # less its dot>, or ~/.cache/torch_extensions_il when it gives none.
+# With ZKP_DRIVER=maverick (zkp-prove.py's), the model is Llama 4 Maverick:
+# the layout's IL_MAVERICK_GGUF, on the weight enrolment in IL_MAVERICK_ENROL
+# (verinf/zkp-enrol.sbatch), which the job copies to node-local disk. Three
+# runs, each ending the job with a line naming it when it fails: 1. the
+# driver's witness pass on the entry's tokens, for Sz and the cold sweep time;
+# 2. the admission report (interlock_challenge.py --admission-out), its egress
+# bench on node-local disk; 3. the proof. Once step 3 has started, the job's
+# copy of the enrolment, where the driver books the columns a proof opens, is
+# copied back (also when the proof fails or the job is cancelled; not after
+# a SIGKILL). The clone must have the Maverick path (the hook's branch) and a
+# built verifier (the driver checks with its own clone's, after the proof):
+# the job refuses at once without either.
 # The time limit below is zkp-prove.py's default; it passes ZKP_TL with --time.
+# Cores and memory below are the 7B defaults; zkp-prove.py passes ZKP_CPUS and
+# ZKP_MEM when set, and the Maverick defaults always.
 #SBATCH --gpus=1
 #SBATCH -c 16
 #SBATCH --mem=96G
@@ -49,6 +63,89 @@ export DEMO_SELF_POLICY=1
 
 mapfile -d '' ARGS < "$ZKP_DIR/driver.args"
 cd "$SRC/prover"
+if [ "${ZKP_DRIVER:-llama7b}" = maverick ]; then
+  if [ ! -f "$SRC/verifier/target/release/verify_proof" ] || [ ! -x "$SRC/verifier/target/release/verify_proof" ]; then
+    echo "zkp-prove.sbatch: no proof: the clone IL_VERINF=$SRC has no built verifier (verifier/target/release/verify_proof)" >&2; exit 1
+  fi
+  if ! grep -qF -- '"--maverick"' "$SRC/analysis/interlock_challenge.py" 2>/dev/null; then
+    echo "zkp-prove.sbatch: no proof: the clone IL_VERINF=$SRC has no Maverick path (the hook's branch)" >&2; exit 1
+  fi
+  G=${IL_MAVERICK_GGUF:-} E=${IL_MAVERICK_ENROL:-}
+  if [ -z "$G" ] || [ ! -e "$G" ]; then
+    echo "zkp-prove.sbatch: no proof: the layout's IL_MAVERICK_GGUF (the 4-bit GGUF) is ${G:+not at }${G:-unset}" >&2; exit 1
+  fi
+  if [ -z "$E" ] || [ ! -f "$E/maverick.wcommit" ] || [ ! -f "$E/root" ]; then
+    echo "zkp-prove.sbatch: no proof: no weight enrolment in ${E:-IL_MAVERICK_ENROL (unset)}; verinf/zkp-enrol.sbatch makes it, once" >&2; exit 1
+  fi
+  read -r ROOT < "$E/root" || :
+  if ! [[ ${ROOT:-} =~ ^[0-9a-f]{64}$ ]]; then
+    echo "zkp-prove.sbatch: no proof: $E/root is not one line of 64 hex digits" >&2; exit 1
+  fi
+  REQ= RSP= TQ=
+  for ((i = 0; i + 1 < ${#ARGS[@]}; i++)); do
+    case "${ARGS[i]}" in
+      --request) REQ=${ARGS[i+1]} ;; --response) RSP=${ARGS[i+1]} ;; --t-queries) TQ=${ARGS[i+1]} ;;
+    esac
+  done
+  export TMPDIR=$LOCAL LIGERO_T_QUERIES=$TQ           # the driver's temporary files go with $LOCAL
+  umask 077
+  WC=$LOCAL/maverick.wcommit                          # the job's copy: the driver books the opened columns in it
+  if ! cp "$E/maverick.wcommit" "$WC"; then
+    echo "zkp-prove.sbatch: no proof: the enrolment could not be copied to the node" >&2; exit 1
+  fi
+  STEP3=
+  copy_back() {                                       # once, whenever step 3 was started
+    [ -n "$STEP3" ] || return 0
+    STEP3=
+    if rm -f "$E/maverick.wcommit.part" && cp "$WC" "$E/maverick.wcommit.part" &&
+        mv "$E/maverick.wcommit.part" "$E/maverick.wcommit"; then
+      echo "zkp-prove.sbatch: the enrolment, with this proof's opened columns, copied back to $E"
+    else
+      echo "zkp-prove.sbatch: the enrolment was NOT copied back: $E/maverick.wcommit lacks this proof's opened columns" >&2
+    fi
+  }
+  trap 'copy_back; rm -f "$ILK_ENTRY"; rm -rf "$LOCAL"' EXIT
+
+  echo "zkp-prove.sbatch: step 1 (witness pass)"
+  if ! [[ $REQ =~ ^[0-9]+(,[0-9]+)*$ && $RSP =~ ^[0-9]+(,[0-9]+)*$ ]]; then
+    echo "zkp-prove.sbatch: step 1 (witness pass) failed: the driver arguments carry no token lists" >&2; exit 1
+  fi
+  printf '{"prompt": [%s], "continuation": [%s]}\n' "$REQ" "$RSP" > "$LOCAL/tokens.json"
+  if ! /usr/bin/time -f "step 1: WALL %e s, max RSS %M KB" python ../demo/demo_maverick_full.py --from-gguf "$G" \
+      --tokens "$LOCAL/tokens.json" --witness-only 2>&1 | tee "$LOCAL/step1.log"; then
+    echo "zkp-prove.sbatch: step 1 (witness pass) failed" >&2; exit 1
+  fi
+  rm -f "$LOCAL/tokens.json"
+  field() { grep -oE "$2" "$1" | tail -1 | grep -oE '[0-9.]+$'; }
+  SZ=$(field "$LOCAL/step1.log" 'UI: Sz=[0-9]+') || SZ=
+  CS=$(field "$LOCAL/step1.log" 'witness pass [0-9.]+') || CS=
+  if [ -z "$SZ" ] || [ -z "$CS" ]; then
+    echo "zkp-prove.sbatch: step 1 (witness pass) failed: its output gives no Sz or no witness pass time" >&2; exit 1
+  fi
+
+  echo "zkp-prove.sbatch: step 2 (admission report), Sz=$SZ, cold sweep ${CS} s"
+  if ! /usr/bin/time -f "step 2: WALL %e s, max RSS %M KB" python ../analysis/interlock_challenge.py "${ARGS[@]}" \
+      --admission-out "$LOCAL/admission.json" --from-gguf "$G" --weight-commitment "$WC" \
+      --public-sz "$SZ" --egress-dir "$LOCAL" --cold-sweep-s "$CS"; then
+    echo "zkp-prove.sbatch: step 2 (admission report) failed (a report the gate would refuse ends the job too)" >&2; exit 1
+  fi
+  if [ ! -s "$LOCAL/admission.json" ]; then
+    echo "zkp-prove.sbatch: step 2 (admission report) failed: no report" >&2; exit 1
+  fi
+
+  echo "zkp-prove.sbatch: step 3 (proof)"
+  STEP3=1
+  if ! /usr/bin/time -f "WALL %e s, max RSS %M KB" python ../analysis/interlock_challenge.py "${ARGS[@]}" \
+      --from-gguf "$G" --weight-commitment "$WC" --expected-weight-root "$ROOT" --public-sz "$SZ" \
+      --admission-report "$LOCAL/admission.json" --proof-out "$LOCAL/proof.json"; then
+    copy_back
+    echo "zkp-prove.sbatch: step 3 (proof) failed: no proof" >&2; exit 1
+  fi
+  copy_back
+  cp "$LOCAL/proof.json" "$ZKP_DIR/proof.json.part"
+  mv "$ZKP_DIR/proof.json.part" "$ZKP_DIR/proof.json"
+  exit 0
+fi
 /usr/bin/time -f "WALL %e s, max RSS %M KB" python ../analysis/interlock_challenge.py "${ARGS[@]}" --proof-out "$LOCAL/proof.json"
 cp "$LOCAL/proof.json" "$ZKP_DIR/proof.json.part"
 mv "$ZKP_DIR/proof.json.part" "$ZKP_DIR/proof.json"

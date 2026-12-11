@@ -1464,7 +1464,9 @@ and the points below marked so read by me.
   the three steps of 17.4 and the verdict for an honest challenge and for a
   model fed another request token than the ciphertext's; and the
   Llama-2-7b path with the old and the new file on one exchange. The job's
-  script read by me.
+  script read by me. It keeps the honest challenge's proof, when that is
+  accepted and no larger than 1 GB, for building `zkp-verify`'s reading of
+  a Maverick proof (17.4); the enrolment and the other proof are not kept.
 
 #### 17.3 For the ZKP people
 
@@ -1503,8 +1505,8 @@ The agent's list, checked by me only where said:
 - the 4-bit copy on the cluster's storage, a proof of tens of GB, and about
   two hours on an 80 GB GPU (upstream's figures);
 - the stack's side for another model (17.5), and the scripts under
-  `deploy/verinf` that go through VerInf's Llama-2-7b path (read by me;
-  what changes is below);
+  `deploy/verinf` that go through VerInf's Llama-2-7b path: a Maverick
+  mode is built for the proof and checked without a GPU (below);
 - our `zkp-verify.py` has not read a Maverick proof.
 
 **What the driver wants before a proof.** The agent's study of 2026-12-11;
@@ -1513,8 +1515,13 @@ the full model on one A100 (`analysis/routed-projected-status.md`).
 
 - **The enrolment**, once per model: a commitment to the weights, whose
   root is the model's identity for the verifier (the runbook: "Record the
-  printed `root=` in verifier policy"). 26 min. It does not depend on the
-  tokens. Every proof opens 54 of its columns and the enrolment file keeps
+  printed `root=` in verifier policy"). 26 min. It commits the weights, not
+  the tokens. Not tried: an enrolment made at one length serving a proof of
+  another. The runbook enrols with the tokens file of its one statement, and
+  the driver builds the model for some tokens in any case (eight made-up
+  ones when given none; read by me). A length that did not fit would stop
+  the proof at its start, not make a wrong one (the agent's reading of the
+  driver's check, not tried). Every proof opens 54 of its columns and the enrolment file keeps
   count: at 4096 the driver refuses and the model is enrolled again, so one
   enrolment serves at least 75 proofs (my arithmetic; point 8). A proof
   holds a lock on the enrolment file, so two proofs on one enrolment do not
@@ -1548,14 +1555,82 @@ prover's side, an honest prover assumed (points 8 and 9). New on Maverick:
 there is an enrolment's root to hold, and it changes when the model is
 enrolled again.
 
-**The stack's scripts** (the agent's list; nothing made): `zkp-prove.py`
-passes the Maverick arguments and no scale; the prove job runs the three
-steps, with a full-size proof's memory, time and node-local space (the
-driver sets 64 GB aside for the proof file before it starts); `zkp-verify`
-reads the claims out of a proof of tens of GB and runs for hours, where it
-is sized for minutes now; the check then runs twice, in the prove job and
-in `zkp-verify` (mine to settle before the full size); `zkp-positions` is
-for Llama-2-7b only.
+**The stack's scripts.** A Maverick mode for the proof scripts under
+`deploy/verinf`, built on 2026-12-11 by the coding agent; the change and
+its tests read in full by me, and the two test files pass in my run (60
+tests). It is checked without a GPU only, against stand-ins for Slurm and
+for the two drivers: nothing of it has run against the real driver.
+
+- **The setting.** `ZKP_DRIVER=maverick` on `zkp-prove.py`. Unset, or
+  `llama7b`, is the Llama-2-7b path as before: the command to Slurm and the
+  job's lines for it are unchanged, and a test holds them to the old
+  output. In Maverick mode the call hands on `--maverick` and the 54 opened
+  columns and no scale; a scale from the caller is refused, since the
+  driver's own applies (Settings, above).
+- **The prove job** runs the three steps on one GPU: the pass, from whose
+  log it takes the bound and the pass's time; the admission report; the
+  proof, with the enrolled root as the one the driver must find. A step
+  that fails ends the job with a line that names it. Before the first step
+  the job refuses without the model file, the enrolment or its root, and
+  with a clone that has no Maverick path or no built verifier: the
+  challenge script takes the verifier from its own clone and looks for it
+  only after the proof is made (my review; read in the script).
+- **The enrolment** is a job of its own, `zkp-enrol.sbatch` through
+  `submit.sh`, once per model, into a directory of its own
+  (`IL_MAVERICK_ENROL`): the enrolment file and the root beside it. The
+  file holds the driver's secret seed, so the directory is the user's alone
+  and the file is never copied into a record. The job refuses when the
+  directory holds an enrolment already, since a new one has a new root. A
+  proof works on a copy on the node and copies it back, with the columns
+  that proof opened, once the proof step has started, also when the job is
+  cancelled there. A job that is killed outright loses the copy-back; its
+  proof is lost with it. When the copy-back fails the proof is still
+  handed over, with a line that says so, and the count is then short by
+  that proof's columns (the agent's choice; the count guards the prover's
+  own weights, so it is the prover's to weigh).
+- **One at a time.** The Maverick jobs, proofs and enrolment, share one
+  job name and Slurm's `--dependency=singleton`, so a second one waits for
+  the first. The driver's lock on the enrolment file would not do that
+  here, since each job works on its own copy. Tried on the cluster with two
+  CPU jobs (1731, 1732): the second stayed pending, reason `Dependency`. A
+  call finds its own job by a comment and no longer by its name, to cancel
+  it; tried with the same two jobs, each cancel took its own job only.
+- **The job's size**, not tried: a limit of 300 min, 32 CPUs, 200 GB of
+  memory (the agent's estimate from upstream's figures: the witness, the
+  64 GB the driver sets aside for the proof file, the check inside the job,
+  and a proof file on a memory-backed `/tmp`).
+
+Left for later, mine:
+
+- `zkp-verify` has not read a Maverick proof: it reads the claims out of a
+  proof of tens of GB and runs for hours, where it is sized for minutes
+  now. Its reading waits for the toy proof the GPU job keeps (17.2). The
+  check then runs twice, in the prove job and in `zkp-verify`; to settle
+  before the full size.
+- The caller's wait. `exchange.sh` and the frontend wait 3600 s for a
+  proof by default; a Maverick job is some four hours, plus its wait in
+  the queue behind another one.
+- `exchange.sh` finds and cancels a run's proof jobs by their names, which
+  the Maverick jobs no longer carry.
+- Where proofs of tens of GB go: the calls' work directory is on the home
+  by default, and the frontend keeps its last eight proofs.
+- Which clone `IL_VERINF` names: the hook is on a branch of its own, not in
+  the `vcf-integration` clone the site's layout points to, and the hook's
+  clone on the cluster has no built verifier. The verifier's source is the
+  same on the two branches (compared by me), so the one built serves both.
+- The job writes to `/tmp` on the node. On `h100-sxm-1` a job's `/tmp` is
+  its own and held in memory (a one-minute CPU job's look, 1733; the node
+  has about 2 TB of memory), so the proof file counts against the job's
+  memory, as the 200 GB assume. The admission report compares the file
+  system it measured with the one the proof is written to (read by me);
+  both are that `/tmp` in one job.
+- `zkp-positions` is for Llama-2-7b only.
+
+Not tried before a GPU run: the three steps against the real driver and
+the lines of its log the job reads; reading the model file from the
+cluster's storage; the memory and time figures; an enrolment made at one
+length serving a proof of another; the copy-back under a real cancel;
+handing over a proof of the full size.
 
 #### 17.5 The stack's side
 

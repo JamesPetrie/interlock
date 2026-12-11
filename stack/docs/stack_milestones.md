@@ -121,10 +121,18 @@ high. Storage for the two copies and access to the FP8 copy are requested
 (Peter, 2026-12-11). Our integration uses VerInf's Llama-2-7b path, where
 PR 17 (Wayne's demo branch) has a hook for our key and ciphertext claims.
 The Maverick driver has no such hook; we add it ourselves on our VerInf
-branch (Peter, 2026-12-11), first on a toy-size model. The hook is written,
-on a branch of its own, and has proven nothing yet: the toy model needs a
-GPU too (`verinf_open_points.md`, 17). Until a Maverick proof carries our
-claims, a challenge on a Maverick response ends at the opening.
+branch (Peter, 2026-12-11), first on a toy-size model. On the toy model the
+hook holds: a proof with it is accepted, and one with a wrong ciphertext or
+key commitment is not. Maverick's proof hides the model's input, so there
+the hook ties the request to it without showing it, from the second token
+on (Peter, 2026-12-11; that upstream has no such tie goes to the ZKP people
+as a gap). The driver's path for a
+challenged packet is written and has proven nothing yet
+(`verinf_open_points.md`, 17). Until a Maverick proof of one of our packets
+is accepted, a challenge on a Maverick response ends at the opening. For a
+rehearsal of the engine test before the storage is there, a small Llama
+chat model is on the cluster and checked without a GPU; the rehearsal has
+not run.
 
 ## Not built yet
 

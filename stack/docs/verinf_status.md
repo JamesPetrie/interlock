@@ -93,3 +93,27 @@ the ZKP people), under the point number given here.
   (which hashes, which positions, what U). Today it can only compare against
   a statement the prover wrote.
 - Point 10: a charge in U for where the response stops.
+
+## Llama 4 Maverick
+
+The large model of the new location (2026-12-11). Upstream proves it with a
+driver of its own, on main; PR 17 does not reach that driver, so the key and
+ciphertext claims come from a hook we added on a branch of our own. Read and
+tried on 2026-12-11, the hook on a toy-size model only; no packet of ours
+has been proven on this path. By the table's steps:
+
+- Input hash → input tokens: the request's ciphertext is tied to the model's
+  input inside the proof, from the second token on, and the tokens are not
+  shown. The first token is not tied.
+- Model hash → weights used: by enrolment, as on main. The binding is
+  complete only with upstream's branch `maverick-binding`, which is not
+  merged; our branch carries its commits.
+- Tokens + weights → predictions: upstream reports a proof of the full
+  model. Not run by us.
+- Predictions → U: the settings are the driver's own, and the bound is a
+  public value fixed before proving, which the prover gets from a pass of
+  its own.
+- Output tokens → output hash: as with PR 17 on Llama-2-7b.
+
+All of it is worked out in [verinf_open_points.md](verinf_open_points.md),
+point 17.
