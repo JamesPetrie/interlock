@@ -1360,18 +1360,35 @@ the points below marked so read by me.
   and a wrong key commitment are not.
 - **Nothing is proven yet.** The toy model needs a GPU even to be built
   (CPU job 1605: `No CUDA GPUs are available` at the first allocation). The
-  GPU run waits for Peter's go.
+  GPU run is one job on the toy model: the repair's test, the hook's and the
+  variant's below, at most 11 proofs. It waits for Peter's go.
 - **The request side.** The hook as it stands shows the request tokens to
-  the verifier, which costs nothing on Llama-2-7b, where they are public
-  anyway, and would undo Maverick's hiding. Since the scored tokens there
-  are the model's input, the request could be tied the way the response is,
-  without showing it, which would also answer points 7 and 12 for this
+  the verifier. On Llama-2-7b that costs nothing and ties them, since the
+  model's input is public there too. On Maverick the model's input is
+  hidden: the shown request is then tied to the ciphertext and not to what
+  the model read, and showing it undoes Maverick's hiding (read in the code
+  by the agent and by me; no proof has shown it). Since the scored tokens
+  there are the model's input, the request can be tied the way the response
+  is, without showing it, which would also answer points 7 and 12 for this
   model. Read by me in the driver, `prover/max_claim.py` and
   `prover/crypto_binding.py`: the handle the hook gets is tied to the
   model's input from the second token on; the first token is a commitment
-  of its own that the hook does not get, so it would have to be handed to
-  the hook or left untied. Not tried, and not decided: which of the two the
-  hook does is a design question.
+  of its own that the hook does not get.
+- **A variant that ties it** (the agent's, at my asking; not decided: which
+  of the two the hook does is a design question). A setting of the hook, off
+  by default, in two more commits on the branch; the change is in
+  `interlock_challenge.py` only, 24 lines in and 3 out (read by me). The
+  request's tokens from the second on are tied to the model's input and not
+  shown. The first is pinned to its public value on the ciphertext's side,
+  and the model's own first token stays untied; the agent describes a way to
+  tie it from the hook, not built. A third test file: an honest proof
+  accepted, a changed request ciphertext rejected, a model fed another
+  request token than the ciphertext's rejected, and the same with the hook
+  as it stands accepted, which would show the gap. The variant's calls were
+  checked on a stand-in without a GPU (CPU job 1608). It is not for the
+  Llama-2-7b driver, where the scored tokens are a commitment apart from
+  the model's input (`demo_llama7b.py` calls the bound without `O_ext`; read
+  by me).
 
 #### 17.3 For the ZKP people
 
@@ -1381,7 +1398,8 @@ The assistant's additions, 2026-12-11, for when the asks are collected:
   PR 17's Llama-2-7b driver (our change is 17.2);
 - the binding repair is not on main, and its toy test no longer passes
   main's check as it stands (the agent's inference);
-- the request tied to the hidden input (17.2), once tried;
+- the request tied to the hidden input, and the model's first token with
+  it (17.2), once tried;
 - the sampled-audit mode's fixed claim count.
 
 #### 17.4 Between the toy test and a proof of one of our packets
