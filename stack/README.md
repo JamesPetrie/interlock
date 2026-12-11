@@ -276,8 +276,10 @@ Besides the stack, a run needs:
   says, or from the Hugging Face hub in a CPU job that fetches a repository
   at one commit and checks every file against the hub's list
   (`deploy/submit.sh fetch.sbatch`; the job file's header has the settings).
-  The job takes no token: for a gated repository, `hf auth login` once in
-  the stack's environment;
+  A job that ran out of time, or whose check found a wrong file (it removes
+  it), is submitted again and fetches what is not there. The job takes no
+  token: for a gated repository, `hf auth login` once in the stack's
+  environment;
 - to program the board, the image and FlashPro Express on the programmer
   node (`IL_FPE`).
 

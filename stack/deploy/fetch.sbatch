@@ -21,8 +21,12 @@
 # gated one without access) the last line says so and nothing is fetched; the check alone needs no access.
 # A second run fetches only what is not there yet: hf download skips a file it fetched at this commit and that has
 # not been changed since; a file removed or changed is fetched again, and a file that was being fetched when a run
-# ended starts over (what such files left behind is removed at the start). One job per FETCH_DIR at a time: once the
-# hub has answered, the job holds a lock in FETCH_DIR/.cache until it ends.
+# ended starts over (what such files left behind is removed at the start). A file the check after a fetch finds of a
+# wrong size or hash is removed (a file of the hub's list, inside FETCH_DIR; a path in the list that is not inside it
+# stops the job before anything is fetched or checked), and the last line says to submit the job again, which fetches
+# it; a check alone removes nothing. One job per FETCH_DIR at a time: once the hub has answered, the job holds a lock
+# in FETCH_DIR/.cache until it ends. The line before the last gives the job's peak memory, page cache included: the
+# memory.peak of its cgroup (cgroup v2), where the kernel has it.
 # hf's data stays in FETCH_DIR/.cache, never in the home: hf download's own (.cache/huggingface: the file list, a
 # metadata file per file fetched, the files being fetched), Xet's (.cache/xet, HF_XET_CACHE: its shard cache, at most
 # 16 GB, and logs; its chunk cache is off) and the hub cache's (.cache/hub, HF_HUB_CACHE).
@@ -73,7 +77,9 @@ IL_STACK="${IL_STACK:-$HOME/ilstack/stack}"
 if [ "${FETCH_CHECK_ONLY:-0}" = 1 ]; then NOTHING="nothing checked"; else NOTHING="nothing fetched"; fi
 refuse() { echo "fetch.sbatch: $*; $NOTHING" >&2; exit 1; }
 if ! why=$(settings); then refuse "$why"; fi
-trap 'echo "fetch.sbatch: stopped by TERM (the time limit, or scancel); submitted again, it goes on" >&2; exit 143' TERM
+peak() { [ -z "${PROGRAM:-}" ] || "$PY" -P -c "$PROGRAM" memory 2>/dev/null; }   # the memory line, if any
+trap 'peak; echo "fetch.sbatch: stopped by TERM (the time limit, or scancel); submitted again, it goes on" >&2
+      exit 143' TERM
 
 STREAMS=${FETCH_STREAMS:-4} PY=$IL_ENV/bin/python HF=$IL_ENV/bin/hf CACHE=$FETCH_DIR/.cache
 if [ ! -x "$PY" ] || [ ! -x "$HF" ]; then refuse "no python or no hf in IL_ENV=$IL_ENV"; fi
@@ -91,8 +97,9 @@ say "$FETCH_REPO at $FETCH_REVISION${PATTERNS[*]:+, files ${PATTERNS[*]},} in $F
 
 # The hub's list of the files at the commit, those the patterns select (as hf download selects them), into $LIST;
 # to fetch, also the hub's answer on one of them (the list of a gated repository is open to all); then (check) each
-# of them in the directory against the list. Python's own lines: "fetch.sbatch: ..." when the hub refuses or nothing
-# matches (exit 1), and the check's line per file and its last line.
+# of them in the directory against the list, after a fetch removing those of a wrong size or hash; or (memory) the
+# job's memory line. Python's own lines: "fetch.sbatch: ..." when the hub refuses, nothing matches or a path is not
+# inside FETCH_DIR (exit 1), and the check's line per file, the memory line and its last line.
 PROGRAM=$(cat <<'PY'
 import concurrent.futures, hashlib, json, os, sys, time
 
@@ -114,6 +121,9 @@ def listing(fetching, repo, rev, out, patterns):
         refuse(f"no file of {repo} at {rev} matches FETCH_INCLUDE={' '.join(patterns)}" if patterns else
                f"the hub lists no file of {repo} at {rev}")
     files.sort(key=lambda f: f.path)
+    for f in files:     # each path stays inside FETCH_DIR: relative, no .. (nor . or an empty part)
+        if any(part in ("", ".", "..") for part in f.path.split("/")):
+            refuse(f"the hub lists a file at {f.path!r}, not a path inside FETCH_DIR")
     if fetching:        # a gated repository's list is open to all, its files are not: ask for one of them
         asked(repo, rev, lambda: get_hf_file_metadata(hf_hub_url(repo, files[0].path, revision=rev)))
     with open(out, "w") as f:
@@ -140,9 +150,25 @@ def asked(repo, rev, ask):      # the hub's answer, or the job's last line when 
         refuse(f"no answer from the hub on {repo}: {type(e).__name__}: {str(e).splitlines()[0][:200]}"
                if str(e) else f"no answer from the hub on {repo}: {type(e).__name__}")
 
-def check_one(top, entry):
+def check_one(top, entry, remove):     # (state, detail, removed); a fetch removes a file of a wrong size or hash
+    path = os.path.join(top, entry["path"])
+    state, detail = examine(path, entry)
+    if state == "unreadable":
+        return "WRONG", f"not readable ({detail})", False
+    if state != "WRONG" or not remove:
+        return state, detail, False
+    real = os.path.realpath(top)
+    if not (os.path.realpath(os.path.dirname(path)) + os.sep).startswith(real + os.sep):
+        return state, f"{detail}; not removed: a link leads its directory out of FETCH_DIR", False
     try:
-        with open(os.path.join(top, entry["path"]), "rb") as f:
+        os.remove(path)
+    except OSError as e:
+        return state, f"{detail}; not removed ({e.strerror})", False
+    return state, f"{detail}, removed", True
+
+def examine(path, entry):
+    try:
+        with open(path, "rb") as f:
             size = os.fstat(f.fileno()).st_size
             if size != entry["size"]:
                 return "WRONG", f"{size} bytes, the hub lists {entry['size']}"
@@ -159,33 +185,52 @@ def check_one(top, entry):
     except FileNotFoundError:
         return "MISSING", ""
     except OSError as e:
-        return "WRONG", f"not readable ({e.strerror})"
+        return "unreadable", e.strerror
     if h.hexdigest() != want:
         return "WRONG", f"{kind} {h.hexdigest()}, the hub lists {want}"
     return "ok", f"{size} bytes, {kind} as listed"
 
-def check(rev, listed, top):
+def check(rev, listed, top, remove):
     with open(listed) as f:
         entries = json.load(f)
-    start, bad = time.monotonic(), {"WRONG": 0, "MISSING": 0}
+    start, bad, removed = time.monotonic(), {"WRONG": 0, "MISSING": 0}, 0
     workers = max(1, min(len(os.sched_getaffinity(0)), len(entries)))
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
-        for entry, (state, detail) in zip(entries, pool.map(lambda e: check_one(top, e), entries)):
+        for entry, (state, detail, gone) in zip(entries, pool.map(lambda e: check_one(top, e, remove), entries)):
             print(f"{state:8} {entry['path']}" + (f": {detail}" if detail else ""), flush=True)
             if state in bad:
                 bad[state] += 1
-    verdict = ", ".join(f"{n} {s.lower()}" for s, n in bad.items() if n) or "OK"
+            removed += gone
+    verdict = [f"{n} {s.lower()}" for s, n in bad.items() if n]
+    if removed:
+        verdict[0] += " (removed)" if removed == bad["WRONG"] else f" ({removed} of them removed)"
+        verdict[-1] += f"; submit the job again to fetch {'it' if removed == 1 else 'them'} again"
+    memory()
     print(f"fetch.sbatch: {files_(len(entries))}, {sum(e['size'] for e in entries)} bytes, revision {rev}, checked in"
-          f" {time.monotonic() - start:.0f} s: {verdict}", flush=True)
-    sys.exit(0 if verdict == "OK" else 1)
+          f" {time.monotonic() - start:.0f} s: {', '.join(verdict) or 'OK'}", flush=True)
+    sys.exit(1 if verdict else 0)
+
+def memory():   # the job's peak memory: memory.peak of its cgroup (v2: /job_<id> in the path), else no line
+    try:
+        job = f"/job_{os.environ['SLURM_JOB_ID']}/"
+        with open("/proc/self/cgroup") as f:
+            path = next(line[3:].rstrip("\n") for line in f if line.startswith("0::")) + "/"
+        with open(f"/sys/fs/cgroup{path[:path.index(job) + len(job)]}memory.peak") as f:
+            peak = int(f.read())
+    except (KeyError, OSError, StopIteration, ValueError):
+        return
+    print(f"fetch.sbatch: the job's peak memory {peak / 2**30:.1f} GiB ({peak} bytes, memory.peak of its cgroup: page"
+          f" cache included)", flush=True)
 
 if sys.argv[1] in ("list", "list-to-fetch"):
     listing(sys.argv[1] == "list-to-fetch", sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[6:])
+elif sys.argv[1] == "memory":
+    memory()
 else:
-    check(sys.argv[3], sys.argv[4], sys.argv[6])
+    check(sys.argv[3], sys.argv[4], sys.argv[6], sys.argv[1] == "check-and-remove")
 PY
 )
-if [ "${FETCH_CHECK_ONLY:-0}" = 1 ]; then STEP=list; else STEP=list-to-fetch; fi
+if [ "${FETCH_CHECK_ONLY:-0}" = 1 ]; then STEP=list CHECK=check; else STEP=list-to-fetch CHECK=check-and-remove; fi
 "$PY" -P -u -c "$PROGRAM" "$STEP" "$FETCH_REPO" "$FETCH_REVISION" "$LIST" "$NOTHING" "${PATTERNS[@]}" || exit 1
 mkdir -p "$CACHE" || refuse "no directory $CACHE"
 exec 9>> "$CACHE/fetch.lock" || refuse "no lock file $CACHE/fetch.lock"
@@ -203,6 +248,7 @@ if [ "${FETCH_CHECK_ONLY:-0}" != 1 ]; then
   "$HF" download "$FETCH_REPO" --revision "$FETCH_REVISION" "${INCLUDE[@]}" --local-dir "$FETCH_DIR" --max-workers 1
   STATUS=$?
   if [ "$STATUS" -ne 0 ]; then
+    peak
     say "hf download ended with status $STATUS (its lines above); submitted again, the job goes on: the files" \
         "it finished stay" >&2
     exit 1
@@ -210,4 +256,4 @@ if [ "${FETCH_CHECK_ONLY:-0}" != 1 ]; then
   say "hf download done in $((SECONDS - START)) s; in $CACHE: $(cd "$CACHE" && du -sh -- */ 2>/dev/null |
       awk '{ printf "%s%s %s", (NR > 1 ? ", " : ""), $2, $1 }')"
 fi
-"$PY" -P -u -c "$PROGRAM" check "$FETCH_REPO" "$FETCH_REVISION" "$LIST" "$NOTHING" "$FETCH_DIR"
+"$PY" -P -u -c "$PROGRAM" "$CHECK" "$FETCH_REPO" "$FETCH_REVISION" "$LIST" "$NOTHING" "$FETCH_DIR"

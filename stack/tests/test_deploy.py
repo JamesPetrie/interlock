@@ -450,6 +450,16 @@ FETCH_HUB = """\
 
     huggingface_hub.HfApi.list_repo_tree = list_repo_tree
     huggingface_hub.get_hf_file_metadata = get_hf_file_metadata
+
+    if os.environ.get("FAKE_CGROUP"):       # a stand-in for the kernel's cgroup files: those under FAKE_CGROUP
+        import builtins
+        kernel_open = builtins.open
+
+        def cgroup_open(file, *args, **kwargs):
+            if isinstance(file, str) and (file == "/proc/self/cgroup" or file.startswith("/sys/fs/cgroup/")):
+                file = os.environ["FAKE_CGROUP"] + file
+            return kernel_open(file, *args, **kwargs)
+        builtins.open = cgroup_open
     """
 # a repository: its files, and how the hub keeps each (git; LFS, with a sha256, in Xet; Xet without an LFS sha256)
 FETCH_FILES = {"README.md": "# a model\n", "config.json": '{"layers": 2}\n', "sub/w-1.gguf": "weights one\n",
@@ -602,7 +612,7 @@ def test_fetch_fetches_with_hf_then_checks(fetch):
 def test_fetch_check_finds_wrong_and_missing_files(fetch):
     """The check alone: no hf, no access needed (the hub refuses the files); a size, a sha256 or a git blob sha1
     other than listed is wrong, a file not there missing; a line each, the count on the last line, status 1. The same
-    after a fetch that left a wrong file."""
+    after a fetch that left a wrong file, which the job removes."""
     for path, text in FETCH_FILES.items():
         (fetch.dest / path).parent.mkdir(parents=True, exist_ok=True)
         (fetch.dest / path).write_text(text)
@@ -630,10 +640,114 @@ def test_fetch_check_finds_wrong_and_missing_files(fetch):
     done = fetch.job(FAKE_FILES=json.dumps(dict(FETCH_FILES, **{"sub/w-1.gguf": "w\n"})))
     assert (done.returncode, done.stderr) == (1, "")
     assert fetch_lines(done)[-4:] == [
-        "WRONG    sub/w-1.gguf: 2 bytes, the hub lists 12",
+        "WRONG    sub/w-1.gguf: 2 bytes, the hub lists 12, removed",
         "ok       sub/w-2.gguf: 20 bytes, sha256 as listed",
         "ok       sub/x.bin: 9 bytes as listed (the hub lists no sha256)",
-        f"fetch.sbatch: 5 files, {size} bytes, revision {FETCH_REV}, checked in 0 s: 1 wrong"]
+        f"fetch.sbatch: 5 files, {size} bytes, revision {FETCH_REV}, checked in 0 s: 1 wrong (removed); submit the job"
+        " again to fetch it again"]
+    assert not (fetch.dest / "sub" / "w-1.gguf").exists()
+
+
+def test_fetch_removes_a_wrong_file_the_next_fetch_fetches_it(fetch):
+    """A check alone removes nothing. A fetch removes each file of its selection that the check finds of a wrong size
+    or hash, says so on its line and on the last line, status 1; files not selected, not listed or not readable stay.
+    The next fetch fetches the file again."""
+    for path, text in FETCH_FILES.items():
+        (fetch.dest / path).parent.mkdir(parents=True, exist_ok=True)
+        (fetch.dest / path).write_text(text)
+    (fetch.dest / "README.md").write_text("# A model\n")                   # wrong, and not in the fetch's selection
+    (fetch.dest / "sub" / "w-2.gguf").write_text("weights two, LONGER\n")   # wrong, the same size
+    (fetch.dest / "sub" / "notes.txt").write_text("not listed\n")
+    sha256 = hashlib.sha256(b"weights two, LONGER\n").hexdigest()
+    listed =hub_entry("sub/w-2.gguf", FETCH_FILES["sub/w-2.gguf"])["lfs"]["oid"]
+    wrong = f"WRONG    sub/w-2.gguf: sha256 {sha256}, the hub lists {listed}"
+    done = fetch.job(FETCH_CHECK_ONLY="1")
+    assert (done.returncode, done.stderr) == (1, "")
+    assert fetch_lines(done)[-3:] == [wrong, "ok       sub/x.bin: 9 bytes as listed (the hub lists no sha256)",
+                                      f"fetch.sbatch: 5 files, {sum(len(t) for t in FETCH_FILES.values())} bytes,"
+                                      f" revision {FETCH_REV}, checked in 0 s: 2 wrong"]
+    assert ((fetch.dest / "README.md").read_text(), (fetch.dest / "sub" / "w-2.gguf").read_text()) == (
+        "# A model\n", "weights two, LONGER\n")
+    # a fetch of sub/ that leaves w-2.gguf as it is (hf skips it); x.bin a directory: not readable, not removed
+    (fetch.dest / "sub" / "x.bin").unlink()
+    (fetch.dest / "sub" / "x.bin").mkdir()
+    size = sum(len(t) for p, t in FETCH_FILES.items() if p.startswith("sub/"))
+    done = fetch.job(FETCH_INCLUDE="sub/", FAKE_FILES="{}")
+    assert (done.returncode, done.stderr) == (1, "")
+    assert fetch_lines(done)[-4:] == [
+        "ok       sub/w-1.gguf: 12 bytes, sha256 as listed",
+        wrong + ", removed",
+        "WRONG    sub/x.bin: not readable (Is a directory)",
+        f"fetch.sbatch: 3 files, {size} bytes, revision {FETCH_REV}, checked in 0 s: 2 wrong (1 of them removed);"
+        " submit the job again to fetch it again"]
+    assert sorted(os.listdir(fetch.dest / "sub")) == ["notes.txt", "w-1.gguf", "x.bin"]
+    assert (fetch.dest / "README.md").read_text() == "# A model\n"
+    # the next fetch fetches it (x.bin set right by hand)
+    (fetch.dest / "sub" / "x.bin").rmdir()
+    done = fetch.job(FETCH_INCLUDE="sub/", FAKE_FILES=json.dumps({p: FETCH_FILES[p] for p in ("sub/w-2.gguf",
+                                                                                               "sub/x.bin")}))
+    assert (done.returncode, done.stderr) == (0, "")
+    assert fetch_lines(done)[-3:] == [
+        "ok       sub/w-2.gguf: 20 bytes, sha256 as listed",
+        "ok       sub/x.bin: 9 bytes as listed (the hub lists no sha256)",
+        f"fetch.sbatch: 3 files, {size} bytes, revision {FETCH_REV}, checked in 0 s: OK"]
+
+
+def test_fetch_stays_inside_fetch_dir(fetch, tmp_path):
+    """A path in the hub's list that is not inside FETCH_DIR stops the job before anything is fetched or checked, with
+    one line; a wrong file that a link to a directory leads out of FETCH_DIR is not removed."""
+    fetch.dest.mkdir(parents=True)
+    for path in ("../outside.txt", "/etc/outside.txt", "sub/../../outside.txt", "./config.json", "sub//w-3.gguf"):
+        tree = json.dumps(json.loads(FETCH_TREE) + [hub_entry(path, "out\n")])
+        for check_only, nothing in (("0", "nothing fetched"), ("1", "nothing checked")):
+            done = fetch.job(FAKE_TREE=tree, FETCH_CHECK_ONLY=check_only, FAKE_FILES=json.dumps(FETCH_FILES))
+            assert (done.returncode, done.stderr) == (
+                1, f"fetch.sbatch: the hub lists a file at {path!r}, not a path inside FETCH_DIR; {nothing}\n")
+    assert ({a["what"] for a in fetch.hub()}, fetch.hf(), os.listdir(fetch.dest)) == ({"tree"}, [], [])
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "w-1.gguf").write_text("weights\n")
+    (fetch.dest / "sub").symlink_to(outside)
+    done = fetch.job(FETCH_INCLUDE="sub/w-1.gguf", FAKE_FILES="{}")
+    assert (done.returncode, done.stderr) == (1, "")
+    assert fetch_lines(done)[-2:] == [
+        "WRONG    sub/w-1.gguf: 8 bytes, the hub lists 12; not removed: a link leads its directory out of FETCH_DIR",
+        f"fetch.sbatch: 1 file, 12 bytes, revision {FETCH_REV}, checked in 0 s: 1 wrong"]
+    assert (outside / "w-1.gguf").read_text() == "weights\n"
+
+
+def test_fetch_prints_its_peak_memory(fetch, tmp_path):
+    """The line before the last: the memory.peak of the job's cgroup (cgroup v2), page cache included; after the
+    check, after hf download failing, on TERM. Where the kernel has none for the job: no line, no error."""
+    kernel = tmp_path / "kernel"
+    job = kernel / "sys/fs/cgroup/system.slice/slurmstepd.scope/job_7"
+    (job / "step_batch/user/task_0").mkdir(parents=True)
+    (job / "memory.peak").write_text("3435973836\n")
+    (job / "step_batch/user/task_0/memory.peak").write_text("1048576\n")
+    (kernel / "proc/self").mkdir(parents=True)
+    (kernel / "proc/self/cgroup").write_text("0::/system.slice/slurmstepd.scope/job_7/step_batch/user/task_0\n")
+    line = ("fetch.sbatch: the job's peak memory 3.2 GiB (3435973836 bytes, memory.peak of its cgroup: page cache"
+            " included)")
+    files = json.dumps(FETCH_FILES)
+    for check_only in ("0", "1"):
+        done = fetch.job(FAKE_CGROUP=str(kernel), FAKE_FILES=files, FETCH_CHECK_ONLY=check_only)
+        assert (done.returncode, done.stderr) == (0, "")
+        assert fetch_lines(done)[-2] == line and fetch_lines(done)[-1].endswith(": OK")
+    done = fetch.job(FAKE_CGROUP=str(kernel), FAKE_HF_STATUS="2")
+    assert (done.returncode, done.stdout.splitlines()[-1], done.stderr.count("\n")) == (1, line, 1)
+    p = fetch.popen(FAKE_CGROUP=str(kernel), FAKE_HF_SLEEP="30")
+    soon(lambda: len(fetch.hf()) == 3, wait=30)
+    os.killpg(p.pid, signal.SIGTERM)
+    out, err = p.communicate(timeout=20)
+    assert (p.returncode, out.splitlines()[-1], err.splitlines()[-1]) == (
+        143, line, "fetch.sbatch: stopped by TERM (the time limit, or scancel); submitted again, it goes on")
+    # no memory.peak, or a cgroup of another job: no line
+    for gone in (dict(SLURM_JOB_ID="8"), dict(SLURM_JOB_ID=None), {}):
+        if not gone:
+            (job / "memory.peak").unlink()
+        done = fetch.job(FAKE_CGROUP=str(kernel), FAKE_FILES=files, **gone)
+        assert (done.returncode, done.stderr) == (0, "")
+        assert "peak memory" not in done.stdout and fetch_lines(done)[-1].endswith(": OK")
 
 
 def test_fetch_refuses_when_the_hub_refuses(fetch):

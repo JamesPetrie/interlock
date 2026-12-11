@@ -1337,8 +1337,8 @@ by a study agent and then by me; what I did not check myself is marked.
 
 #### 17.2 The hook: state
 
-The coding agent's work of 2026-12-11; the kept change, the job's output and
-the points below marked so read by me.
+The coding agent's work of 2026-12-11; the kept change, the jobs' outputs
+and the points below marked so read by me.
 
 - **Where.** A branch of its own (`mav-hook-try`) in a second working tree
   of the clone on our side, from `vcf-integration`. Nothing pushed;
@@ -1357,17 +1357,48 @@ the points below marked so read by me.
   nothing changes.
 - **A test file** beside it, not meant for upstream: the enrolled root is
   the same with the hook, an honest proof is accepted, a wrong ciphertext
-  and a wrong key commitment are not.
-- **Nothing is proven yet.** The toy model needs a GPU even to be built
-  (CPU job 1605: `No CUDA GPUs are available` at the first allocation). The
-  GPU run is one job on the toy model: the repair's test, the hook's and the
-  variant's below, at most 11 proofs. It waits for Peter's go.
+  (the request's or the response's) and a wrong key commitment are not.
+- **On the toy model the hook holds.** The toy model needs a GPU even to be
+  built (CPU job 1605). GPU jobs 1664 and 1672, each on one H100 of
+  `h100-sxm-1`, 2 min 36 s and 2 min 54 s, on Peter's go of 2026-12-11 for
+  the offered run ("yeah, you can run GPU jobs now"). Every proof went
+  through VerInf's Rust verifier; the verdict lines of both outputs read by
+  me. In job 1672:
+  - the repair's test, 5 of 5: a changed output gain and a changed layer
+    gain are rejected on the enrolled weight root, a `bc_ones` entry other
+    than 1 on the proof's sum check (`lin_sum`);
+  - the hook's test, 7 of 7: the honest proof accepted; a wrong request
+    ciphertext, a wrong response ciphertext and a wrong key commitment each
+    rejected on the sum check; a key commitment that the key does not hash
+    to refused when the proof is built; the enrolled root the same with the
+    hook;
+  - the honest proof against a statement in which one bit of a ciphertext
+    is changed, three ways: the changed statement's digest given as the
+    trusted one (rejected: the proof's digest is not the trusted one); the
+    changed claims put into the proof file, under the honest digest
+    (rejected on both statement checks); the changed claims with their own
+    digest, and that digest trusted (both statement checks pass, the proof
+    is rejected on its transcript). So the statement goes into the proof's
+    challenges and is not only compared beside it.
+- **Job 1672 was a correction.** In job 1664 the two changed-statement
+  tests passed without testing anything: they gave the verifier no trusted
+  digest, which it rejects whatever the claims are (the agent's finding; the
+  test and `verify_proof.rs` read by me; I had read that test before the run
+  and missed it). The other verdicts of job 1664 are those of job 1672. I
+  took the go to cover the corrected run inside the 30 minutes announced, on
+  the same GPU: my reading, not asked. 5 min 30 s of them are used.
+- **What the toy model does not show** (the agent's list, not checked by
+  me): its size, two layers and four tokens; a proof's security settings,
+  which the test sets low; the 4-bit weights' path, which did not run (the
+  toy's weights are 8-bit and float); the worst-case section of the bound;
+  ciphertexts of a real exchange (the test's are fixed).
 - **The request side.** The hook as it stands shows the request tokens to
   the verifier. On Llama-2-7b that costs nothing and ties them, since the
   model's input is public there too. On Maverick the model's input is
   hidden: the shown request is then tied to the ciphertext and not to what
   the model read, and showing it undoes Maverick's hiding (read in the code
-  by the agent and by me; no proof has shown it). Since the scored tokens
+  by the agent and by me; the first half shown by a proof on the toy model,
+  next bullet). Since the scored tokens
   there are the model's input, the request can be tied the way the response
   is, without showing it, which would also answer points 7 and 12 for this
   model. Read by me in the driver, `prover/max_claim.py` and
@@ -1387,11 +1418,13 @@ the points below marked so read by me.
   the cheaper of the two ways the agent describes, would not hold: another
   entry can still win the selection (read by me in `prover/routing_claim.py`
   and the driver; nothing tried). The hook gets neither the mask nor that
-  commitment today. A third test file: an honest proof
-  accepted, a changed request ciphertext rejected, a model fed another
-  request token than the ciphertext's rejected, and the same with the hook
-  as it stands accepted, which would show the gap. The variant's calls were
-  checked on a stand-in without a GPU (CPU job 1608). It is not for the
+  commitment today. A third test file, 4 of 4 in jobs 1664 and 1672 (the
+  lines read by me): the variant's honest proof accepted; a model fed
+  another request token than the ciphertext's rejected on the sum check;
+  the same case with the hook as it stands accepted, which is the gap of
+  the bullet above shown by a proof; and the changed-statement cases with
+  the same three results as for the hook. One request token is tied in the
+  toy, which has four. The variant is not for the
   Llama-2-7b driver, where the scored tokens are a commitment apart from
   the model's input (`demo_llama7b.py` calls the bound without `O_ext`; read
   by me).
@@ -1404,8 +1437,9 @@ The assistant's additions, 2026-12-11, for when the asks are collected:
   PR 17's Llama-2-7b driver (our change is 17.2);
 - the binding repair is not on main, and its toy test no longer passes
   main's check as it stands (the agent's inference);
-- the request tied to the hidden input, and the model's first token with
-  it (17.2), once tried;
+- the request tied to the hidden input (tried on the toy model, 17.2), and
+  the model's first token with it (not tried), if that is the design
+  chosen;
 - the sampled-audit mode's fixed claim count.
 
 #### 17.4 Between the toy test and a proof of one of our packets
@@ -1475,7 +1509,7 @@ before the engine's copy was decided, so it covers both copies.
   and 100 GiB on the scratch storage, so neither fits before the 1 TB asked
   for. The compute nodes reach the hub: one stream ran at about 67 MB/s
   (CPU job 1615, 2 GiB of the open copy to nowhere, once), so the two
-  copies are a few hours in a CPU job.
+  copies are a few hours in a CPU job with one stream (with four, below).
 - **The download job** (`deploy/fetch.sbatch`, built 2026-12-11; a coding
   agent's, the script and its tests read by me, the tests pass in my run):
   a CPU job, submitted like the stack's other jobs, that fetches a hub
@@ -1488,14 +1522,38 @@ before the engine's copy was decided, so it covers both copies.
   open copy: a fetch, a second run that fetched nothing, a cut and a
   removed file found by the check and fetched again; and on the FP8
   repository without access, which ends with one line saying so and makes
-  nothing (CPU jobs 1642 to 1646; 1662 and 1663 in the job's final form).
+  nothing (CPU jobs 1642 to 1646, 1662 and 1663).
   The commits to fetch (read by me from the hub, 2026-12-11): the open
   copy's `41032e5471dd6ea5b349062d978626215d6c5bba`, the FP8 copy's
-  `94125d2bd83076b21eed33119525e29eaf3894f4` (99 files). Not tried: a
-  large file on the cluster (the largest fetched was 216 MB, on the box,
-  with the same tool); several streams at once on the cluster (the job's
-  default is four, and whether the rate grows with them is not measured);
-  the job's memory while a file of tens of GB is written.
+  `94125d2bd83076b21eed33119525e29eaf3894f4` (99 files).
+- **The download job with files of a few GB** (2026-12-11, CPU jobs 1665
+  to 1677 on `b300-cc-1`, without a token; the agent's runs, the outputs
+  read by me). The model is a small open chat model, kept on the cluster
+  as the stand-in for rehearsals of the engine test
+  (`microsoft/Phi-3-mini-4k-instruct`, MIT licence, 7.6 GB; my choice).
+  - **Rate.** One file of 4.97 GB took 53 s with one stream and 14 s with
+    four (94 and 355 MB/s, once each, minutes apart); the whole model, 20
+    files, 32 s with four. At the four-stream rate the two Maverick copies
+    are about half an hour together, if the rate holds for them: not known
+    are the scatter, the rate above four streams, and whether a token
+    changes it.
+  - **A damaged file whose time is unchanged** is not fetched again by the
+    hub's tool: it keeps a note per file and takes the file as it is when
+    the file is not newer than the note (one byte changed and the time put
+    back: the check found it, a fetch run fetched nothing, job 1673; with
+    the time changed the tool fetched it again, job 1669). The check never
+    passed the file. My decision, built by the agent: a fetch run removes
+    each file its check finds of a wrong size or hash, and the next run
+    fetches it as a missing one; a check alone removes nothing. Tried with
+    a file of 2.67 GB (jobs 1675 to 1677: found, removed, fetched again
+    and right).
+  - **Memory.** The cluster's accounting records none, so the job prints
+    the peak of its own memory group, page cache included: about the size
+    of the file fetched plus 0.3 GB with these files, most of it cache the
+    kernel can take back (the agent's reading). With a file of tens of GB
+    it is not tried.
+  - The check hashes a file on one core: 5 to 19 s for the 4.97 GB file,
+    depending on what the node had cached (the agent's reading).
 - **First test without the board** (the agent's proposal): the engine alone
   on several GPUs; a short chat request twice, the two answers identical and
   ending in an end token; then a response of three full packets twice,
