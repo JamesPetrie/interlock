@@ -6,7 +6,7 @@
 Turns one exported entry (ilstack/export.py) into the arguments of VerInf's
 challenge driver (analysis/interlock_challenge.py), submits one GPU job
 (zkp-prove.sbatch, next to this file) with `sbatch --wait` through
-deploy/submit.sh (the site's GPU partition and node), and moves the proof
+deploy/submit.sh (the site's GPU partition, its node for proofs), and moves the proof
 it leaves to <proof-out>. Exit status 0 only with the proof there.
 Standard library only.
 

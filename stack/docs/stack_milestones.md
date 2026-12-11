@@ -82,9 +82,7 @@ a drawn challenge that ends in a proof. It comes at the new location, with
 `verify` in a CPU job. Also for the new location (Peter, 2026-12-09): a
 large model through the board, first one response of several packets, then
 requests side by side as in run `ex1209c`. A model that needs several GPUs
-needs the engine job's `TP` setting, which has never been run. VerInf proves
-Llama-2-7b only, so a challenge on another model's response ends at the
-opening.
+needs the engine job's `TP` setting, which has never been run.
 
 Status 2026-12-10: the cluster is back at its new location, as Beta 2, with
 an empty home and the old home's files kept as a copy. The stack is set up
@@ -101,6 +99,32 @@ The board's nodes are not in the scheduler yet, so the board's lines in the
 settings file are empty or carried over, and nothing ran through the board.
 Next, once the board's nodes are back: the board's settings, a restart of
 the board and the rehearsal.
+
+Status 2026-12-11: the board's nodes are still not in the scheduler. The
+board's programmer is visible on one of the GPU nodes, where our user has no
+access to it; at Beta 1 the board's three nodes were virtual machines, and
+the admins are asked when these return with their reservation. Meanwhile the
+proof of 2026-12-10 ran once more, on an H100 node with the same clone and
+environment: it proves there as it did at Beta 1, so the B300's longer
+proving belongs to that node (`stack_measurements.md`, Proofs;
+`verinf_open_points.md`, finding 85).
+
+The large model is Llama 4 Maverick (Peter, 2026-12-11), the one VerInf's
+README reports a proof of the full model for. VerInf proves it from a 4-bit
+quantized copy (`UD-Q4_K_XL`), which vLLM does not serve (its GGUF plug-in
+refuses this model's expert layers). The engine stays vLLM and serves the
+model's FP8 copy on several GPUs, and U then also charges the difference
+between the two copies, not measured yet (Peter's proposal, 2026-12-11).
+Serving the proven copy itself would take llama.cpp's server and an engine
+adapter in the stack; that is kept for the case that the charge is too
+high. Storage for the two copies and access to the FP8 copy are requested
+(Peter, 2026-12-11). Our integration uses VerInf's Llama-2-7b path, where
+PR 17 (Wayne's demo branch) has a hook for our key and ciphertext claims.
+The Maverick driver has no such hook; we add it ourselves on our VerInf
+branch (Peter, 2026-12-11), first on a toy-size model. The hook is written,
+on a branch of its own, and has proven nothing yet: the toy model needs a
+GPU too (`verinf_open_points.md`, 17). Until a Maverick proof carries our
+claims, a challenge on a Maverick response ends at the opening.
 
 ## Not built yet
 

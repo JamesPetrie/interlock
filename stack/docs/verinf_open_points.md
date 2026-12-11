@@ -599,6 +599,7 @@ made it. List of 2026-12-03, continued on 2026-12-04.
 | 82 | The drawn run's `ilstack verify` used up our user's memory allowance on the login node, and everything of ours there crawled. Run `ex1209c` (2026-12-09): `verify -n 40000` with `--zkp-verify`, started by `exchange.sh` on `vcf-login-0`. The node gives each user's slice two cores and 3 GB (`memory.high`; `memory.max` 4 GB; no swap). Ours peaked at 3524 MB, with 827,145 `high` events and 143 minutes of memory stall on the slice's own counter; a login took five minutes and each command in it minutes more (the node's `/proc/pressure` and the slices' cgroup files, read by me over one session, 12:27 to 12:48 UTC). Peter, while out: "I'm worried we make the login node useless for other users as well, please check and fix if that is the case". | **For the other users: the figures say no.** Over the five minutes in which our slice stood at 75 % memory pressure, five other users' slices and the system slice stood at 0.00, with totals of seconds since the node's start. A sixth user's slice stands at its own 3 GB limit with a steady 25 %, before and after our stop; a slice is charged its own memory only (my reading of the accounting, not tested). The node-wide figure (88 % of the time some task stalled on memory) reads like a stalled node and misled me at first: it counts stalled tasks wherever they are, and fell to 48 % when ours went. CPU pressure on the node was 1 %; a listing and a write in the home took milliseconds. **For us: the run was lost.** I stopped it: TERM to `exchange.sh` at 12:36:25 UTC, its finish trap done at 12:43:43 (the pair stopped, no job of ours left in the queue, the run's line `FAILED at verify: stopped by TERM`). A fresh login took 3 s at 12:46; our slice was at 94 MB with no pressure at 12:48. | **Not shown: what in `verify` held the memory.** Its size was never read. That it was `verify` follows from the slice falling from its peak to 20 MB as `verify` ended, with no other large process of ours, and from the node's free memory rising by 3.4 GB with its page cache unchanged. The proofs are not it: `verify` writes a download to its file in pieces. My suspect: with `--zkp-verify` every challenge is sent before any reply is waited for, and each reply is held until its turn. **What the run's records show** (the frontend's output, the exchange log and the accounting, read by me): `verify` never got past sending. 28,672 of the 40,000 challenges reached the frontend, 25,876 of them in the first two and a half minutes (up to 12,079 a minute), then 382 in a minute, then tens, five a minute at the end; the fall at 10:02 UTC is where I place the allowance being reached (inferred). The frontend answered every one, its loop's longest stall 11 ms. `verify` asked for no challenge's state and for no proof, printed no challenge line and started no check. Six of the sent draws held a response packet (3.1 expected: 138 packets among 1,280,000 positions), one position twice, and the frontend's prover command made all ten proofs in GPU jobs, 4 h 19 min of GPU time; each job's own check accepted its proof, and `verify` fetched none. So the run gave the proofs' times, sizes and U ([stack_measurements.md](stack_measurements.md), Proofs, run `ex1209c`) and no verdict. Two more things to mend in `verify` with the memory: it collects no reply before its last challenge is sent, and a position drawn twice is proven twice (four of the ten jobs). Mended the same day (mine, software; a coding agent's change, the diff read and the suite run by me, the figures the agent's on the tests' stand-in). `verify` kept every challenge's reply until its line was printed, and a reply carries a digest for every bucket of its certificate: about 113 KB each with a thousand buckets, 1.19 GB at 10,000 draws, so about 4.6 GB at 40,000. A reply that comes whole, with no proof to wait for, is now checked as it comes and only its outcome kept: 44 MB at 40,000 draws. A position drawn again is challenged once and proven once, and each of its draws stays a line and a count of its own. Left as it is: no proof is collected before the first pass of sending ends. With no reply held that pass takes a minute or two against a proof's quarter of an hour, and the path goes with Proofs outside the frontend ([stack_milestones.md](stack_milestones.md)). The call was mine too: the 40,000 draws were sized for the chance of landing on packets, not for what `verify` holds, and `verify` ran on the login node (Peter, the same day: "yeah, please don't run any intensive task on the login"). No second drawn run on this cluster: at the new location `verify` goes into a CPU job first. **In CPU jobs, the same day** (mine, software; a coding agent's change, the diff read and its tests run by me): `deploy/cpu-job.sh` runs a command in a Slurm CPU job of its own and passes its output and exit status on, and `deploy/rehearse.sh` runs its four load phases and its `verify` through it. Run once on this cluster before the shutdown (run `rc1209`, [stack_measurements.md](stack_measurements.md), Timing): `done`, five jobs, each started at once. A job's ways to fail (out of time, out of memory, a stop by a signal) are covered by tests against stand-ins for srun and scancel only. `deploy/exchange.sh` got the same minutes before the shutdown: its `verify`, drawn or on one packet, and its requests side by side each in a CPU job, and each proof's check always in a job (the setting `ZKP_CHECK` is gone). Not run: an exchange needs the engine's GPU job, and the cluster closed minutes later. What it rests on was tried in the last minutes, with two jobs of a few seconds: a job submitted from inside a CPU job ran as a job of its own beside it, with the environment of the outer one, as a check started by `verify` in its job would. |
 | 83 | The example exchange shows the bound's minimum and nothing else: every token of `ex1209b`'s response pays one unit of the log table, so each of its packets comes to the same U (point 6). Peter, 2026-12-09, first asked for an example "where at least a few tokens flip naturally between the workload and the proof", then: "close tokens are also good, just not have the same minimum charge for each token in the example", and that the example be a response of several packets with the proof "on a packet other than the first". | Run `pp1209` scored eight greedy responses position by position without a proof or the board ([stack_measurements.md](stack_measurements.md), Proofs; the tool is `stack/deploy/verinf/zkp-positions.py`). Inside a list of numbers nearly every token is at the minimum. What is above it sits where compute fills the last packet after the answer's end (full-length packets only; the frontend cuts the client's text at the end): there the model writes on freely, with close calls and a few flips. So nothing in the engine has to be forced (Peter's question: "can't we force the model to go on?"): a response that ends inside its last packet is the example. | The example: `Count from 35 to 900. Write every number on one line, separated by commas.`, three packets, the challenge on the third (the assistant's proposal; Peter: "yes, soounds good"). By `pp1209` its packets come to 8.34, 8.09 and 19.63 bits, if the board run writes the same tokens: at one exact tie the engine's token depends on its batch. Run `ex1209d` (2026-12-09, through the board, the last run on this cluster): the board run wrote the same tokens (the proof logs' token hashes equal those of `pp1209`'s tokens, worked out by me), and the third packet came out VERIFIED on two accepted proofs with U 19.6342 bits over its 359 tokens, 871 units where the minimum is 359; `pp1209`'s position-by-position figures are this packet's ([stack_measurements.md](stack_measurements.md), Proofs). |
 | 84 | The engine and VerInf's prover on Beta 2's GPU node, without the board (2026-12-10, run `gpu-b2`; Peter: "can we do GPU testing without the FPGA?", and to one GPU on `b300-cc-1` for up to an hour: "yes"). The node has Python 3.14 only, B300 GPUs, gcc 15 and no CUDA compiler, and the old home's environments (Python 3.12) do not carry over. Three things stood in the way, none of them in the stack's code or in VerInf's. **(a) The engine:** on the B300 vLLM uses FlashInfer's attention and builds its kernel in the warm-up, which needs a CUDA compiler: `RuntimeError: Could not find nvcc and default cuda_home='/usr/local/cuda' doesn't exist` (job 1405). **(b) VerInf's environment from its unpinned requirements** gets torch 2.15, whose headers refuse the `-std=c++17` that VerInf builds its kernels with: `#error C++20 or later compatible compiler is required to use ATen.` **(c) The CUDA compiler from wheels,** as at Beta 1, needs its companions at its own version (`nv/target: No such file or directory` without `nvidia-cuda-cccl`; `nvidia-nvvm` had come in at 13.5 beside a compiler at 13.0) and a link `libcudart.so` to `libcudart.so.13` in the toolkit's `lib` (`ld: cannot find -lcudart`); Beta 1's environment had that link too. | Without (a) no engine at such a location, without (b) and (c) no proof. (a) shows only in a GPU job. (b) and (c) show without one: VerInf's kernels build on CPU, which is how the test agent found them before any GPU time was spent. | **Done at Beta 2 (the test agent's work; the environment listings, the clone's state and the results read by me).** (a) FlashInfer's precompiled kernels in the stack's environment, installed without a GPU (`stack/README.md`; the site's freeze file). (b) torch at 2.13.0 in VerInf's environment, the version this commit proved with at Beta 1. (c) The toolkit wheels (`nvidia-cuda-nvcc`, `-crt`, `-cccl`, `nvidia-nvvm`) at 13.0 and the link made by hand; `IL_CUDA_HOME` in the site file. VerInf's clone is unchanged (`4e782d2`, clean); its verify command was built there with a Rust toolchain in the home. **Result ([stack_measurements.md](stack_measurements.md), Proofs, 2026-12-10):** the engine wrote `ex1209b`'s 1077 tokens token for token, and the proof of the first 718 was accepted with `ex1209b`'s U to the last digit. Proving took about half as long again as on the H100, with three times the GPU memory; not explained. **For the ZKP people:** (b). (c) is the location's: VerInf's README asks for nvcc on the PATH, and a node without a toolkit gets one from wheels. **Not in the repo:** the steps of VerInf's environment beyond this row; the scripts as run are with the run's records. |
+| 85 | The same proof on an H100 node at Beta 2, to tell the node from the software (2026-12-11, run `gpu-h100`; Peter, to one GPU on `h100-sxm-1`: "yep, you can try the h100"). Finding 84's proof had come from a new node type and a new software set at once. On the H100 node, with the same clone, environment and entries, it proved in the time and the memory of Beta 1's H100 ([stack_measurements.md](stack_measurements.md), Proofs, 2026-12-11). On the way: VerInf builds its kernels for the GPU type of the node (`-arch=sm_…` from the card's compute capability; `prover/cuda_primitives.py` and `prover/kquant_cuda.py`, read by me), and our proof job kept them in one directory whatever the node. | On the B300 node a proof takes two thirds more proving time and three times the memory on the card. With one kernel directory, jobs on two GPU types would rebuild each other's kernels (my reading of torch's build cache, not tried: the test agent gave the H100 run a directory of its own). | **Read by me:** the proof's log, the chain's log and the accounting. **Not shown:** why the B300 proves slower. Its memory is likely VerInf's weight cache, which takes a share of the memory that is free on the card (0.4 by default, `LIGERO_WEIGHT_CACHE_GPU_FRACTION` in `prover/core.py`), so a larger card shows a larger peak; no other value tried. **Built 2026-12-11** (mine, software; a coding agent's change, the diff read by me, the suite passes in the agent's run, the scripts' tests run by me): the proof jobs have a node setting of their own, `IL_ZKP_NODE` (unset: the engine's node), which Beta 2's site file sets to the H100 node, and they keep their kernels in a directory per GPU type. Not run in a GPU job yet. |
 
 ### 5. The scratch merge
 
@@ -874,6 +875,9 @@ the testing is done. Seven things recorded above go to them as well:
 - VerInf builds its kernels with `-std=c++17`, which torch's headers refuse
   from 2.15 on: an environment made from its unpinned requirements no longer
   builds them (finding 84; the assistant's addition, 2026-12-10).
+
+What the large model adds for them is listed with it (17.3; the assistant's
+addition, 2026-12-11).
 
 Held back on a condition (4.1, finding 52): a proof for a response drawn from
 a seeded generator, which the proof would recompute. Peter, 2026-12-05: "only
@@ -1261,3 +1265,136 @@ VerInf's architecture note says the hiding is not secured in the current code:
 the seed behind its blinding rows is a fixed placeholder, "safe for
 correctness tests but not for confidential proofs". Until that is fixed, a
 proof should not go to a party that must not learn the weights.
+
+## The large model
+
+### 17. Llama 4 Maverick
+
+Decided on 2026-12-11 (Peter):
+
+- **The model.** The large model for the new location is Llama 4 Maverick.
+  Peter: "I think VerInf run some benchmarks on a large on?"; to the
+  assistant's proposal of the model of VerInf's full-model proof: "I guess
+  that makes most sense". The stack's side and the proof's side go ahead side
+  by side ("can't we do them in parallel?").
+- **The copy the engine serves.** VerInf proves Maverick from a 4-bit
+  quantized copy (17.1). Which copy the prover serves is its choice, and U
+  charges what the served tokens differ by, as for Llama-2-7b, where the
+  engine computes in half precision and VerInf in fixed point on the same
+  weights file. vLLM does not serve the 4-bit copy: it reads that file
+  format through a separate plug-in, whose code for mixture-of-experts layers
+  refuses a setting that vLLM's Llama 4 layers switch on (read in both
+  sources by me, not tried). Peter: "shall we just run a different one in
+  vllm then?" So the engine stays vLLM and serves the model's FP8 copy
+  (`meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8`); the charge for the
+  difference between the two copies is not measured. Serving the proven copy
+  itself would take llama.cpp's server and an engine adapter in the stack,
+  kept for the case that the charge is too high.
+- **Storage and access.** The two copies and a proof do not fit our
+  allowance. Peter asked the admins for 1 TB and Meta for access to the FP8
+  copy (both 2026-12-11; no answer yet).
+- **The hook.** VerInf's Maverick path has no place for our key and
+  ciphertext claims (17.1). Peter: "I think PR 17 was created by Wayne for
+  the demo, so not the ZKP people, if we need the same change for 400B, I
+  think we can try to do it ourselves". State in 17.2.
+
+#### 17.1 VerInf's Maverick path as found
+
+Read in the clone on 2026-12-11 (`4e782d2`, whose Maverick files are main's),
+by a study agent and then by me; what I did not check myself is marked.
+
+- **What upstream reports.** The README: "a sound, four-round proof of a
+  1000-token forward pass of the full 48-layer Llama 4 Maverick (a
+  400B-parameter mixture of experts, all 128 experts committed per layer)".
+  `README-routed-projected.md` gives the newer method's run on one
+  A100-80GB: proving 2 h 02 min, the check 1 h 51 min, proof 35.46 GB, peak
+  65 GB on the GPU, 54 opened columns, enrolment once 1401 s, on a synthetic
+  token set. The older method's proof of the same size was 93.6 GB.
+- **The copy.** `unsloth/Llama-4-Maverick-17B-128E-Instruct-GGUF`, folder
+  `UD-Q4_K_XL`, five files, 232 GB, pinned by revision and hashes in
+  `profiler/data/maverick-ud-q4_k_xl-shards.json`. Public, no approval
+  needed (the study's reading of the model page).
+- **What the driver insists on.** `demo/demo_maverick_full.py` refuses to
+  prove without an enrolled model, a public bound fixed beforehand
+  (`--public-sz`) and an admission report made on the proving machine. Our
+  Llama-2-7b flow has none of the three.
+- **Tokens.** All tokens are hidden in the proof, the request's too, and the
+  scored tokens are the model's own input shifted by one position, through
+  one committed variable. On Llama-2-7b the request tokens are public
+  (points 7 and 12).
+- **The bound's settings** differ from ours: scale 2^12 where our runs set
+  64 (point 6).
+- **The model binding is incomplete on main.** The repair is on the branch
+  `maverick-binding`, 8 commits ahead of main and 44 behind, last commit
+  2026-10-20: "every RMSNorm gain and g_out enrolled; every bc_ones entry
+  pinned to 1 by a public constraint". One of its commits marks the earlier
+  Maverick proofs "as lacking complete model binding". The branch also has a
+  toy-size model with Maverick's structure (`prover/tests/test_maverick_binding.py`).
+- **No hook.** `pre_prove_hook` exists in `demo/demo_llama7b.py` only, and
+  there only through PR 17.
+- **Sampled-audit mode** expects a fixed number of claims (2597), so a proof
+  with our claims added would not pass it. We do not use that mode.
+
+#### 17.2 The hook: state
+
+The coding agent's work of 2026-12-11; the kept change, the job's output and
+the points below marked so read by me.
+
+- **Where.** A branch of its own (`mav-hook-try`) in a second working tree
+  of the clone on our side, from `vcf-integration`. Nothing pushed;
+  `vcf-integration` is unchanged. The patches are with the run's records.
+- **From the repair branch:** six commits taken over one by one (the binding
+  repair, the toy model's test, the verify harness they need). A merge of
+  the whole branch conflicts with main in four files (the agent's finding).
+- **The toy test's geometry** had to change to pass a check main added
+  after the branch was made (the agent's inference, not run).
+- **The kept change** (read by me): three files, 51 lines in and 29 out.
+  `build_model` takes the hook and calls it after the bound's claims, with
+  the same arguments as the Llama-2-7b driver; `main` and the admission
+  report's script pass it through, since the report must describe the same
+  claims as the proof; `interlock_challenge.py`'s hook moves out of its
+  `main` unchanged, so that another driver can take it. Without a hook
+  nothing changes.
+- **A test file** beside it, not meant for upstream: the enrolled root is
+  the same with the hook, an honest proof is accepted, a wrong ciphertext
+  and a wrong key commitment are not.
+- **Nothing is proven yet.** The toy model needs a GPU even to be built
+  (CPU job 1605: `No CUDA GPUs are available` at the first allocation). The
+  GPU run waits for Peter's go.
+- **The request side.** The hook as it stands shows the request tokens to
+  the verifier, which costs nothing on Llama-2-7b, where they are public
+  anyway, and would undo Maverick's hiding. Since the scored tokens there
+  are the model's input, the request could be tied the way the response is,
+  without showing it, which would also answer points 7 and 12 for this
+  model. Read by me in the driver, `prover/max_claim.py` and
+  `prover/crypto_binding.py`: the handle the hook gets is tied to the
+  model's input from the second token on; the first token is a commitment
+  of its own that the hook does not get, so it would have to be handed to
+  the hook or left untied. Not tried, and not decided: which of the two the
+  hook does is a design question.
+
+#### 17.3 For the ZKP people
+
+The assistant's additions, 2026-12-11, for when the asks are collected:
+
+- a hook in the Maverick driver and in the admission report's script, as in
+  PR 17's Llama-2-7b driver (our change is 17.2);
+- the binding repair is not on main, and its toy test no longer passes
+  main's check as it stands (the agent's inference);
+- the request tied to the hidden input (17.2), once tried;
+- the sampled-audit mode's fixed claim count.
+
+#### 17.4 Between the toy test and a proof of one of our packets
+
+The agent's list, not checked:
+
+- `interlock_challenge.py` drives the Llama-2-7b driver only; it needs a
+  path that calls the Maverick driver with its arguments;
+- one enrolment, a first pass for the public bound, and an admission report
+  made with the hook on the proving machine;
+- the 4-bit copy on the cluster's storage, a proof of tens of GB, and about
+  two hours on an 80 GB GPU (upstream's figures);
+- the stack's side for another model: the tokenizer's settings, the engine's
+  flags for several GPUs, and the three scripts under `deploy/verinf` that
+  call VerInf's Llama-2-7b path;
+- our `zkp-verify.py` has not read a Maverick proof.

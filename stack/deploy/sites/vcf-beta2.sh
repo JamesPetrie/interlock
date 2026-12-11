@@ -24,10 +24,14 @@ TAP_CLIENT_NODE=fpga-net-1
 TAP_SERVER_NODE=fpga-net-2
 TAP_DEV=fpga0
 
-# The GPU node and its partition: the engine (eng.sbatch), the proof jobs (verinf/zkp-prove.sbatch) and the timing
-# stub (timing-stub.sbatch).
+# The GPU node and its partition: the engine (eng.sbatch) and the timing stub (timing-stub.sbatch); the partition
+# is the proof jobs' too.
 IL_GPU_PARTITION=main
 IL_GPU_NODE=b300-cc-1
+
+# The proof jobs' node (verinf/zkp-prove.sbatch, verinf/zkp-positions.sbatch; unset: IL_GPU_NODE, empty: any node of
+# IL_GPU_PARTITION). Here an H100 node: proofs ran faster there than on the B300 node (2026-12-11).
+IL_ZKP_NODE=h100-sxm-1
 
 # The proof jobs' CUDA toolkit (verinf/zkp-prove.sbatch: CUDA_HOME; empty: none set): the VerInf virtualenv's (the
 # nodes have no nvcc).

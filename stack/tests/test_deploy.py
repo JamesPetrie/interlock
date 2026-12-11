@@ -82,6 +82,13 @@ def test_submit_puts_the_site_options_first(tmp_path):
     # a setting in the environment wins over the site file's line, an empty one too, and an empty one adds nothing
     assert given("timing-stub.sbatch", IL_GPU_NODE="gpu-2", IL_GPU_PARTITION="")["argv"] == [
         "--nodelist=gpu-2", f"--output={run}/tstub-%j.out", os.path.join(DEPLOY, "timing-stub.sbatch")]
+    # the proof jobs on IL_ZKP_NODE: unset, IL_GPU_NODE's; empty, any node; the engine stays on IL_GPU_NODE
+    for name in ("zkp-prove.sbatch", "zkp-positions.sbatch"):
+        zkp = os.path.join(DEPLOY, "verinf", name)
+        for extra, node in (({}, ["--nodelist=gpu-0"]), ({"IL_ZKP_NODE": "gpu-3"}, ["--nodelist=gpu-3"]),
+                            ({"IL_ZKP_NODE": ""}, [])):
+            assert given(zkp, **extra)["argv"] == ["--partition=gpu-part"] + node + [zkp]
+    assert given("eng.sbatch", IL_ZKP_NODE="gpu-3")["argv"][:2] == ["--partition=gpu-part", "--nodelist=gpu-0"]
     # no site, a site that is not there, a file that is no job of the stack's: nothing submitted, one line why
     sites = sorted(f[:-3] for f in os.listdir(os.path.join(DEPLOY, "sites")) if f.endswith(".sh"))
     for extra, why in (({"IL_SITE": ""}, "site.sh: IL_SITE is not set; "),

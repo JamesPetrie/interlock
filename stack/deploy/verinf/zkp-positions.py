@@ -9,7 +9,7 @@ JSON with its tokens_in and tokens_out). Only the token ids are used; ct_in
 and ct_out (4 bytes a token) and H1_in and H1_out are checked when there.
 No key material goes to the job. One GPU job (zkp-positions.sbatch, next to
 this file, submitted with `sbatch --wait` through deploy/submit.sh: the
-site's GPU partition and node) runs, for each entry in a process of its own,
+site's GPU partition, its node for proofs) runs, for each entry in a process of its own,
 VerInf's forward pass over the request and response with the challenge
 driver's settings (analysis/interlock_challenge.py: its UI_LM_SOUT, UI_LM_OW
 and UI_S_C, its positions; s_b ZKP_S_B, default 64, as zkp-prove.py). That
