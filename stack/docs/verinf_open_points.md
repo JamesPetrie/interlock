@@ -1613,4 +1613,12 @@ before the engine's copy was decided, so it covers both copies.
   then an open copy, at his asking ("can we just download a copy of the 3B
   model?"): `unsloth/Llama-3.2-3B-Instruct`, whose weight files have the
   hashes of Meta's list (the hub's public lists, compared by me); its
-  tokenizer and configuration files are the uploader's.
+  tokenizer and configuration files are the uploader's. Fetched by the
+  download job and checked, all 11 files as listed (CPU job 1717, 29 s),
+  and the check without a GPU repeated with it (CPU job 1718, 34 s; both
+  the agent's, the lines named here read by me in their outputs): the
+  stack's tokenizer accepts this model's template as it is, so the
+  rehearsal runs this model and needs no changed copy. The prompts of the
+  probe are 42 and 69 tokens. The template writes the day's date into every
+  prompt, so the same chat gives other tokens on another day. Still not
+  run: the rehearsal waits for Peter's go.
