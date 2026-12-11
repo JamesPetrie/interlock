@@ -115,7 +115,8 @@ def standins(tmp_path, **scripts):
     (tmp_path / "run").mkdir(exist_ok=True)
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("IL_", "TAP_", "ENGINE", "PROG_", "UART_", "CHECK_", "REHEARSE", "ANCHOR_", "STANDIN_"))
-           and k not in ("MAC_KEY", "DEVICE", "TL", "WAIT")}
+           and k not in ("MAC_KEY", "DEVICE", "TL", "WAIT", "TP", "GPU_MEM", "MODEL_HASH", "ENDPOINT", "ENG_GPUS",
+                         "ENG_CORES", "ENG_MEM")}
     env.update(PATH=f"{bin_}{os.pathsep}{os.environ['PATH']}", IL_SITE=str(tmp_path / "site.sh"), IL_STACK=STACK,
                IL_RUN=str(tmp_path / "run"), IL_KEYS=str(tmp_path / "keys"), STANDIN_LOG=str(tmp_path / "calls"),
                TMPDIR=str(tmp_path))
@@ -543,6 +544,20 @@ def test_load_py_once_sends_its_requests_at_once_unchecked(tmp_path, frontend):
     assert done.returncode == 1 and done.stderr.startswith("phase S: 1 requests, ok 0, status {\"401\": 1}, ")
 
 
+def test_load_py_once_to_the_chat_api_sends_the_prompt_as_a_user_message(tmp_path, frontend):
+    """once with a --url ending in /chat/completions: each prompt one user message, the answer's message recorded
+    (sha256)."""
+    (tmp_path / "api.key").write_text("apikey\n")
+    out = tmp_path / "load.jsonl"
+    done = load(tmp_path, "--url", frontend.url, "--keys", str(tmp_path), "--out", str(out), "once", "C", "2", "Q{i}")
+    assert done.returncode == 0, done.stderr
+    recs = [json.loads(line) for line in out.read_text().splitlines()]
+    assert sorted(r["i"] for r in recs) == [1, 2] and frontend.prompts == []       # no completions request
+    for r in recs:
+        assert (r["status"], r["finish_reason"], r["tokens"]) == (200, "stop", 1007)
+        assert r["sha256"] == hashlib.sha256(f"<user>Q{r['i']}"[::-1].encode()).hexdigest()
+
+
 def test_load_py_sends_checks_and_summarises(tmp_path, frontend):
     (tmp_path / "api.key").write_text("apikey\n")
     out = tmp_path / "load.jsonl"
@@ -794,8 +809,10 @@ EXCHANGE_ILSTACK = NOTE + textwrap.dedent("""\
         sys.exit(0 if how == "pass" else 1)
     """)
 EXCHANGE_CURL = NOTE + textwrap.dedent("""\
-    # curl: the frontend's answer, and its exchange line in the frontend's log
+    # curl: the frontend's answer, and its exchange line in the frontend's log; the request's body kept in curl.body
     a = sys.argv[1:]
+    with open(a[a.index("--data-binary") + 1][1:]) as f, open(os.path.join(os.environ["IL_RUN"], "curl.body"), "w") as g:
+        g.write(f.read())
     with open(a[a.index("-o") + 1], "w") as f:
         json.dump({"choices": [{"text": " Hello", "finish_reason": "stop"}], "usage": {"completion_tokens": 2}}, f)
     with open(os.path.join(os.environ["IL_RUN"], "fe-101.out"), "a") as f:
@@ -887,6 +904,54 @@ def test_exchange_sh_ends_as_verify_ends(tmp_path, how, status, last):
     assert job[5][:4] == ["env", "PYTHONUNBUFFERED=1", "ilstack", "verify"] and "--position" in job[5]
     zkp = job[5][job[5].index("--zkp-verify") + 1]
     assert zkp == str(tmp_path / "stack" / "deploy" / "verinf" / "zkp-verify-job.sh")    # each check a job of its own
+
+
+@pytest.mark.parametrize("given, sbatch, export, model_hash, api, body", [
+    ({}, ["--gpus=1"], "TP=1,GPU_MEM=0.3,ENGINE_ARGS=", "llama-2-7b-hf", "/v1/completions", {"prompt": "Hi\nAnswer:"}),
+    ({"TP": "8", "ENG_CORES": "32", "ENG_MEM": "512G", "GPU_MEM": "0.9", "MODEL_HASH": "other",
+      "ENGINE_ARGS": "max_model_len=8192 language_model_only=true", "ENDPOINT": "chat", "PROMPT": "Hi"},
+     ["--gpus=8", "-c", "32", "--mem=512G"], "TP=8,GPU_MEM=0.9,ENGINE_ARGS=max_model_len=8192 language_model_only=true",
+     "other", "/v1/chat/completions", {"messages": [{"role": "user", "content": "Hi"}]}),
+])
+def test_exchange_sh_passes_the_engine_jobs_and_the_requests_settings(tmp_path, given, sbatch, export, model_hash,
+                                                                      api, body):
+    """The engine job's GPUs (TP's by default), cores and memory go to sbatch (not given: eng.sbatch's own), TP,
+    GPU_MEM and ENGINE_ARGS into its environment; MODEL_HASH to verify; ENDPOINT chat sends the prompt as one user
+    message to the chat API."""
+    rc, progress = exchange(tmp_path, STANDIN_VERIFY="pass", **given)
+    assert rc == 0, progress
+    model = os.path.join(os.environ["HOME"], "models", "Llama-2-7b-hf")                # site.sh's IL_MODEL
+    assert calls(tmp_path, "submit.sh") == [["submit.sh", "eng.sbatch", "--parsable", "-t", "10", *sbatch,
+                                             f"--export=ALL,ENGINE=vllm,MODEL={model},{export}"]]
+    (job,) = cpu_jobs(tmp_path)
+    assert job[5][job[5].index("--model-hash") + 1] == model_hash
+    (curl,) = calls(tmp_path, "curl")
+    assert curl[-1] == "http://net-client:8000" + api
+    assert json.loads((tmp_path / "run" / "curl.body").read_text()) == body
+
+
+@pytest.mark.parametrize("given, said", [
+    ({}, "; engine job: TP 1, GPU_MEM 0.3, ENG_GPUS 1, ENG_CORES eng.sbatch default, ENG_MEM eng.sbatch default, ENGINE_ARGS ;"),
+    ({"TP": "4", "ENG_GPUS": "8", "GPU_MEM": "1", "ENGINE_ARGS": "a=1 b=x"},
+     "; engine job: TP 4, GPU_MEM 1, ENG_GPUS 8, ENG_CORES eng.sbatch default, ENG_MEM eng.sbatch default, ENGINE_ARGS a=1 b=x;"),
+    ({"TP": "8", "ENG_GPUS": "4"}, "FAILED at settings: ENG_GPUS=4: fewer GPUs than the engine's tensor-parallel size "
+                                   "TP (8)"),
+    ({"GPU_MEM": "30"}, "FAILED at settings: GPU_MEM=30: a share above 0, at most 1, please (e.g. 0.9)"),
+    ({"GPU_MEM": "0.0"}, "FAILED at settings: GPU_MEM=0.0: a share above 0, at most 1, please (e.g. 0.9)"),
+    ({"ENG_CORES": "0"}, "FAILED at settings: ENG_CORES=0: a whole number above zero, please"),
+    ({"ENG_MEM": "64GB"}, "FAILED at settings: ENG_MEM=64GB: as srun's --mem, please (e.g. 8192 or 8G)"),
+    ({"ENGINE_ARGS": "a=[1,2]"}, "FAILED at settings: ENGINE_ARGS=a=[1,2]: a comma would split sbatch's --export"),
+    ({"ENGINE_ARGS": "a=1 max_model_len"}, "FAILED at settings: ENGINE_ARGS: max_model_len is not KEY=VALUE"),
+    ({"ENDPOINT": "responses"}, "FAILED at settings: ENDPOINT=responses: completions or chat, please"),
+])
+def test_exchange_sh_takes_its_engine_jobs_settings(tmp_path, given, said):
+    """The engine job's settings in the settings line, or a refusal."""
+    last, settings = exchange_settings(tmp_path, **given)
+    if said.startswith("FAILED"):
+        assert (last, settings) == (said, [])
+    else:
+        assert last == "FAILED at mac key: keygen exit 1: " and len(settings) == 1, (last, settings)
+        assert said in settings[0] and ", MODEL_HASH llama-2-7b-hf, ENDPOINT completions, PROMPT " in settings[0]
 
 
 def test_exchange_sh_says_why_verify_did_not_run(tmp_path):
@@ -1036,6 +1101,28 @@ def test_each_node_job_takes_extra_and_then_flags_of_its_own(tmp_path, job, host
     assert given[1] == plain[1] == ("compute" if job == "co.sbatch" else "frontend")
     assert given == plain + ["--a", "1", {"CO_EXTRA": "--co", "FE_EXTRA": "--fe"}[own], env[own].split()[1]]
     assert plain[-2:] == ["--spin-us", "inf"]
+
+
+def test_the_engine_job_takes_its_gpu_memory_share_and_engine_arguments(tmp_path):
+    """eng.sbatch: GPU_MEM is --gpu-mem (default 0.3), each word of ENGINE_ARGS an --engine-arg, as given (no
+    globbing); not set, no --engine-arg."""
+    env = standins(tmp_path, ilstack=NOTE)
+    (tmp_path / "env" / "bin").mkdir(parents=True)
+    (tmp_path / "env" / "bin" / "activate").write_text("")
+    (tmp_path / "run" / "a=1").write_text("")                                    # what a glob of a=* would find
+    env.update(IL_ENV=str(tmp_path / "env"), IL_SUBMITTED="eng.sbatch", SLURM_JOB_ID="9",
+               ENGINE_LISTEN="127.0.0.1:8100", ENGINE="vllm", MODEL="m")
+    given = dict(env, TP="8", GPU_MEM="0.9", ENGINE_ARGS=" max_model_len=8192  language_model_only=true a=* ")
+    runs = [subprocess.run(["bash", os.path.join(DEPLOY, "eng.sbatch")], env=e, capture_output=True, text=True,
+                           timeout=30) for e in (env, given)]
+    assert [r.returncode for r in runs] == [0, 0], [r.stderr for r in runs]
+    plain, flags = calls(tmp_path, "ilstack")
+    head = ["ilstack", "engine", "--keys", str(tmp_path / "keys"), "--listen", "127.0.0.1:8100", "--engine", "vllm",
+            "--model", "m", "--tensor-parallel"]
+    tail = ["--max-new-tokens", "256", "--packet-tokens", "0"]
+    assert plain == head + ["1", "--gpu-mem", "0.3"] + tail
+    assert flags == head + ["8", "--gpu-mem", "0.9", "--engine-arg=max_model_len=8192",
+                            "--engine-arg=language_model_only=true", "--engine-arg=a=*"] + tail
 
 
 EXCHANGE_DRAWN = NOTE + textwrap.dedent("""\

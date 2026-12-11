@@ -6,8 +6,10 @@ against the mock's answer, which is the prompt as the mock tokenizer frames it (
                                                   one after the other for SECONDS (none started after)
     load.py [options] health LABEL                the frontend's /health, its counters
     load.py [options] once PHASE CLIENTS PROMPT   CLIENTS processes from the same moment, each sending one completions
-                                                  request (body {"prompt": ...}), request i (1 to CLIENTS) with PROMPT
-                                                  where {i} is i and a literal \n a newline; for the real engine
+                                                  request (body {"prompt": ...}; to a --url ending in
+                                                  /chat/completions a chat request, PROMPT its one user message),
+                                                  request i (1 to CLIENTS) with PROMPT where {i} is i and a literal \n
+                                                  a newline; for the real engine
 
 Each request is a new connection with a 1000-character prompt naming the phase and the request. The mock's answer
 is 1007 tokens with its EOS: the pair's MAX_NEW_TOKENS must be at least that, or every answer is cut and mismatches.
@@ -77,8 +79,10 @@ def request(url: str, key: str, timeout: float, phase: str, client: int, i: int)
 def completion(args: tuple) -> dict:
     """One completions request of once, sent at `start` (epoch); its record."""
     url, key, timeout, phase, i, prompt, start = args
-    body = json.dumps({"prompt": prompt.replace("{i}", str(i)).replace("\\n", "\n")}).encode()
     u = urllib.parse.urlsplit(url)
+    chat = u.path.endswith("/chat/completions")
+    prompt = prompt.replace("{i}", str(i)).replace("\\n", "\n")
+    body = json.dumps({"messages": [{"role": "user", "content": prompt}]} if chat else {"prompt": prompt}).encode()
     time.sleep(max(0.0, start - time.time()))
     rec = {"phase": phase, "i": i, "t0": round(time.time(), 3)}
     t = time.monotonic()
@@ -95,7 +99,8 @@ def completion(args: tuple) -> dict:
         if r.status == 200:
             out = json.loads(data)
             ch = out["choices"][0]
-            rec["sha256"] = hashlib.sha256(ch["text"].encode()).hexdigest()
+            text = ch["message"]["content"] if chat else ch["text"]
+            rec["sha256"] = hashlib.sha256(text.encode()).hexdigest()
             rec["finish_reason"] = ch.get("finish_reason")
             rec["tokens"] = (out.get("usage") or {}).get("completion_tokens")
         else:

@@ -244,3 +244,36 @@ def test_the_vllm_engine_is_greedy_by_default(monkeypatch):
         assert (made[-1]["temperature"], made[-1]["top_p"], made[-1]["seed"]) == (temperature, 1.0, None)
     VllmEngine("model", FORMAT)
     assert made[-1]["temperature"] == 0.0
+
+
+def test_the_vllm_engine_takes_engine_arguments_from_the_command_line(monkeypatch):
+    """--engine-arg KEY=VALUE, repeatable: each reaches vLLM's AsyncEngineArgs, the value as JSON reads it and
+    otherwise the string; none given, the engine arguments are the flags' alone. A key with a flag of its own, or
+    given twice, is refused."""
+    vllm = types.ModuleType("vllm")
+    vllm.AsyncEngineArgs = dict
+    vllm.SamplingParams = lambda **kw: kw
+    engine = types.ModuleType("vllm.engine.async_llm_engine")
+    engine.AsyncLLMEngine = types.SimpleNamespace(from_engine_args=lambda args: args)
+    for name, module in (("vllm", vllm), ("vllm.engine", types.ModuleType("vllm.engine")),
+                         ("vllm.engine.async_llm_engine", engine)):
+        monkeypatch.setitem(sys.modules, name, module)
+    p = argparse.ArgumentParser()
+    cli._add_engine(p, ["mock", "vllm"])
+    plain = cli._engine(p.parse_args(["--engine", "vllm", "--model", "m"]), FORMAT).engine
+    assert plain == {"model": "m", "tensor_parallel_size": 1, "gpu_memory_utilization": 0.5}
+    a = p.parse_args(["--engine", "vllm", "--model", "m", "--tensor-parallel", "8", "--gpu-mem", "0.9",
+                      "--engine-arg", "max_model_len=8192", "--engine-arg=language_model_only=true",
+                      "--engine-arg", "tokenizer_mode=auto", "--engine-arg", "limit_mm_per_prompt={\"image\": 0}"])
+    assert cli._engine(a, FORMAT).engine == dict(plain, tensor_parallel_size=8, gpu_memory_utilization=0.9,
+                                                 max_model_len=8192, language_model_only=True, tokenizer_mode="auto",
+                                                 limit_mm_per_prompt={"image": 0})
+    for given, refusal in ((["gpu_memory_utilization=0.9"], "--engine-arg gpu_memory_utilization: set by --gpu-mem"),
+                           (["seed=1"], "--engine-arg seed: the sampling's, set by --seed"),
+                           (["max_model_len=1", "max_model_len=2"], "--engine-arg max_model_len: given twice")):
+        a = p.parse_args(["--engine", "vllm", *[f"--engine-arg={g}" for g in given]])
+        with pytest.raises(SystemExit, match=refusal):
+            cli._engine(a, FORMAT)
+    for bad in ("max_model_len", "=1", "max-model-len=1"):
+        with pytest.raises(SystemExit):                                   # argparse's usage error
+            p.parse_args(["--engine-arg", bad])

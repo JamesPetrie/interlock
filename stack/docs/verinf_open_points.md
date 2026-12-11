@@ -1380,8 +1380,14 @@ the points below marked so read by me.
   `interlock_challenge.py` only, 24 lines in and 3 out (read by me). The
   request's tokens from the second on are tied to the model's input and not
   shown. The first is pinned to its public value on the ciphertext's side,
-  and the model's own first token stays untied; the agent describes a way to
-  tie it from the hook, not built. A third test file: an honest proof
+  and the model's own first token stays untied. Tying it has to go through
+  the mask that selects the model's first input, which VerInf constrains to
+  one position whatever is committed behind it. That commitment
+  (`tok_ind0`) is not constrained so itself, and a pin on one entry of it,
+  the cheaper of the two ways the agent describes, would not hold: another
+  entry can still win the selection (read by me in `prover/routing_claim.py`
+  and the driver; nothing tried). The hook gets neither the mask nor that
+  commitment today. A third test file: an honest proof
   accepted, a changed request ciphertext rejected, a model fed another
   request token than the ciphertext's rejected, and the same with the hook
   as it stands accepted, which would show the gap. The variant's calls were
@@ -1404,15 +1410,67 @@ The assistant's additions, 2026-12-11, for when the asks are collected:
 
 #### 17.4 Between the toy test and a proof of one of our packets
 
-The agent's list, not checked:
+The agent's list, checked by me only where said:
 
-- `interlock_challenge.py` drives the Llama-2-7b driver only; it needs a
-  path that calls the Maverick driver with its arguments;
+- `interlock_challenge.py` drives the Llama-2-7b driver only (read by me);
+  it needs a path that calls the Maverick driver with its arguments;
 - one enrolment, a first pass for the public bound, and an admission report
   made with the hook on the proving machine;
 - the 4-bit copy on the cluster's storage, a proof of tens of GB, and about
   two hours on an 80 GB GPU (upstream's figures);
-- the stack's side for another model: the tokenizer's settings, the engine's
-  flags for several GPUs, and the three scripts under `deploy/verinf` that
-  call VerInf's Llama-2-7b path;
+- the stack's side for another model (17.5), and the scripts under
+  `deploy/verinf` that go through VerInf's Llama-2-7b path (read by me);
 - our `zkp-verify.py` has not read a Maverick proof.
+
+#### 17.5 The stack's side
+
+A study agent's reading on 2026-12-11 of the model's pages, vLLM 0.35.0's
+source and our code; not checked by me except where said. It was written
+before the engine's copy was decided, so it covers both copies.
+
+- **Token ids** stay below 2^18 (the start token is 200000, the end tokens
+  are 200001, 200007 and 200008) and fit the stack's 4-byte unit: packets,
+  encryption, verifier and export stay as they are. A full packet is 359
+  tokens. The chat template writes the start token itself, so a chat
+  request's first token is always that one, which the hook's variant relies
+  on (17.2).
+- **vLLM** 0.35.0 serves the model and fits our environment's pinned
+  versions. It needs two settings we do not pass yet: the context length
+  (left alone it is the model's own, a million tokens) and text-only serving
+  (the model has an image part). The split over GPUs is 1, 2, 4 or 8. The
+  FP8 copy is 417 GB, so per GPU about 208 GB on two, 104 GB on four and
+  52 GB on eight (the agent's arithmetic): eight H100 or two B300. vLLM's
+  own published setting is the FP8 copy on eight H100.
+- **The context length changes outputs.** Above 32768, vLLM switches on a
+  correction to the attention that acts from position 8191 on. VerInf's
+  driver: "attention temperature tuning is exactly 1 below position 8192
+  (llama-graph.cpp) — not modeled" (read by me). Below that position the two
+  agree whatever the setting; beyond it VerInf does not follow, and U would
+  charge it. Our tests stay far below.
+- **The stack's changes are small. Built 2026-12-11** (mine, software; a
+  coding agent's change, the diff read by me, the suite passes in the
+  agent's run, the tests of the touched files in mine). Everything is a
+  setting whose default is what ran before: vLLM's further engine arguments
+  on the command line (`--engine-arg`), and in the engine job and
+  `exchange.sh` the engine's share of GPU memory, its GPUs, cores and
+  memory, the model's name for the proof's check, and the request sent
+  through the chat template (`ENDPOINT=chat`). The last is needed: a plain
+  prompt is tokenized as it is, and the frontend refuses a request that
+  does not end in the template's suffix. The tokenizer code is unchanged.
+  Checked without a GPU: our tokenizer class on Maverick's tokenizer files
+  (the end tokens, the start token first, the suffix last, ids through the
+  packet encoding and back; the agent's run), and that the scheduler hands
+  the engine arguments to a job intact (CPU job 1611, mine).
+- **Not tried, and waiting for the first GPU run**: vLLM taking these
+  arguments, the model split over several GPUs, the memory, the loading
+  time, and a chat request end to end.
+- **Risks the study names** (not tried either): several vLLM worker
+  processes under our Python version; the GPUs of the confidential-computing
+  node working together; how long the weights take to load from the scratch
+  storage; the host's memory.
+- **First test without the board** (the agent's proposal): the engine alone
+  on several GPUs; a short chat request twice, the two answers identical and
+  ending in an end token; then a response of three full packets twice,
+  compared position by position. There is no reference for Maverick, so
+  this shows repeatability only. It needs the copy on the cluster and
+  Peter's go.

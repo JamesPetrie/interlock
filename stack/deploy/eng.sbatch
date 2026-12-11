@@ -9,12 +9,16 @@
 # reverse tunnel that puts the port on the ingress box's loopback, for a compute node that brings it to itself
 # with tunnel.sh -L (the box must allow ~/.ssh/iltunnel permitlisten="127.0.0.1:$ENGINE_PORT"); ENGINE_PORT
 # (default 8100) is the port then.
-# ENGINE=mock|vllm, MODEL, TP (pass --gpus=$TP to sbatch as well; --gpus=0 for the mock engine) and EXTRA
+# ENGINE=mock|vllm, MODEL, TP (pass --gpus=$TP to sbatch as well; --gpus=0 for the mock engine), GPU_MEM (the share
+# of each GPU's memory vLLM may take, default 0.3), ENGINE_ARGS (vLLM's further engine arguments: KEY=VALUE words,
+# each passed as --engine-arg) and EXTRA
 # (further flags, last, so it overrides; sampling is set here, deployment-wide, and is greedy by default, the
 # setting a proof explains; EXTRA="--temperature 0.7 --top-p 0.9 --seed 1" would sample). MAX_NEW_TOKENS and
 # PACKET_TOKENS must match compute's and the frontend's, and compute's MODEL this one's (mock for the mock engine);
 # compute refuses an engine whose completion rules differ from its own.
 # Nothing here has a deadline: no pacer.
+# The GPUs, cores and memory below are the job's defaults; whoever submits it gives others on sbatch's command line
+# (--gpus, -c, --mem there win over these).
 #SBATCH --job-name=ilstack-eng
 #SBATCH --gpus=1
 #SBATCH -c 8
@@ -44,6 +48,8 @@ else
   echo "eng.sbatch: neither ENGINE_AT (the site's) nor ENGINE_LISTEN is set: no address to listen at" >&2; exit 1
 fi
 echo "engine on $(hostname -s) at $LISTEN"
+read -ra ENGINE_ARG <<< "${ENGINE_ARGS:-}"      # split at blanks, not globbed
 exec ilstack engine --keys "$IL_KEYS" --listen "$LISTEN" \
-  --engine "${ENGINE:-mock}" --model "${MODEL:-Qwen/Qwen2.5-0.5B-Instruct}" --tensor-parallel "${TP:-1}" --gpu-mem 0.3 \
+  --engine "${ENGINE:-mock}" --model "${MODEL:-Qwen/Qwen2.5-0.5B-Instruct}" --tensor-parallel "${TP:-1}" \
+  --gpu-mem "${GPU_MEM:-0.3}" "${ENGINE_ARG[@]/#/--engine-arg=}" \
   --max-new-tokens "${MAX_NEW_TOKENS:-256}" --packet-tokens "${PACKET_TOKENS:-0}" ${EXTRA:-}

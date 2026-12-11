@@ -125,6 +125,10 @@ def _add_engine(p: argparse.ArgumentParser, engines: list[str]) -> None:
         "; with --engine remote the model the engine there serves (mock for its mock engine)" if "remote" in engines else ""))
     p.add_argument("--tensor-parallel", type=int, default=1)
     p.add_argument("--gpu-mem", type=float, default=0.5)
+    p.add_argument("--engine-arg", type=_engine_arg, action="append", default=[], metavar="KEY=VALUE",
+                   help="--engine vllm: one of vLLM's engine arguments (AsyncEngineArgs), the value read as JSON "
+                   "and otherwise taken as a string (max_model_len=8192, language_model_only=true); repeatable. "
+                   "The model, --tensor-parallel and --gpu-mem have flags of their own")
     _add_format(p)
     p.add_argument("--temperature", type=float, default=0.0, help="deployment-wide sampling, set where the engine runs; "
                    "the API's sampling fields are ignored. 0 is greedy, the setting a proof explains; a sampled "
@@ -338,7 +342,40 @@ def _engine(a, fmt):
     if a.engine == "remote":
         return RemoteEngine(_hostport(a.engine_at), fmt, _key(a.keys, "engine.key"), timeout=a.engine_timeout)
     return VllmEngine(a.model, fmt, tensor_parallel_size=a.tensor_parallel, temperature=a.temperature,
-                      top_p=a.top_p, seed=a.seed, gpu_memory_utilization=a.gpu_mem)
+                      top_p=a.top_p, seed=a.seed, gpu_memory_utilization=a.gpu_mem, **_engine_args(a.engine_arg))
+
+
+# keys --engine-arg does not take: vLLM's engine arguments that have flags of their own, and VllmEngine's own
+# keywords (the format and the sampling, which never reach AsyncEngineArgs)
+_ENGINE_ARG_FLAGS = {"model": "set by --model", "tensor_parallel_size": "set by --tensor-parallel",
+                     "gpu_memory_utilization": "set by --gpu-mem", "fmt": "the engine's own",
+                     "temperature": "the sampling's, set by --temperature", "top_p": "the sampling's, set by --top-p",
+                     "seed": "the sampling's, set by --seed"}
+
+
+def _engine_arg(s: str) -> tuple[str, object]:
+    """--engine-arg: KEY=VALUE, KEY a Python name, VALUE as JSON reads it
+    (numbers, true/false, null, lists, objects) and otherwise the string."""
+    key, eq, value = s.partition("=")
+    if not eq or not key.isidentifier():
+        raise argparse.ArgumentTypeError(f"not KEY=VALUE with KEY a name such as max_model_len: {s!r}")
+    try:
+        return key, json.loads(value)
+    except ValueError:
+        return key, value
+
+
+def _engine_args(pairs: list[tuple[str, object]]) -> dict:
+    """The --engine-arg pairs as keywords; a key given twice, or one with a
+    flag of its own, stops the command."""
+    args = {}
+    for key, value in pairs:
+        if key in _ENGINE_ARG_FLAGS:
+            raise SystemExit(f"--engine-arg {key}: {_ENGINE_ARG_FLAGS[key]}")
+        if key in args:
+            raise SystemExit(f"--engine-arg {key}: given twice")
+        args[key] = value
+    return args
 
 
 class _Stop:

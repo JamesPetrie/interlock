@@ -41,6 +41,14 @@
 #                 board is restarted); never chosen here
 #   PROMPT        the request's prompt, a literal \n is a newline (default Hi\nAnswer:); {i}: the request's number
 #   MODEL         the engine's model (default IL_MODEL, site.sh's); TOKENIZER and MODEL_NAME default to it
+#   MODEL_HASH    verify's --model-hash, handed to each proof's check (default llama-2-7b-hf)
+#   ENDPOINT      the API the request goes to: completions (default; the prompt is tokenized as it is, so it must
+#                 end with the model's generation prompt) or chat (the prompt is one user message in the model's chat
+#                 template)
+#   TP, GPU_MEM, ENGINE_ARGS    eng.sbatch's: the engine's tensor-parallel size (default 1), the share of each GPU's
+#                 memory vLLM may take (0.3) and vLLM's further engine arguments (none; no comma: sbatch's --export)
+#   ENG_GPUS, ENG_CORES, ENG_MEM    the engine job's GPUs (default TP), cores and memory as sbatch's --mem (default
+#                 eng.sbatch's own)
 #   TL, WAIT      start.sh's: the pair's time limit in minutes (default 120, or more as below), seconds to wait for
 #                 /health (300)
 #   ANCHOR_WAIT   seconds each anchor may take (default 300)
@@ -374,6 +382,19 @@ PROMPT="${PROMPT:-$DEFAULT_PROMPT}"
 MODEL="${MODEL:-$IL_MODEL}"
 case "$MODEL" in *,*) fail "MODEL=$MODEL: a comma would split sbatch's --export" ;; esac
 export ENGINE=remote MODEL TOKENIZER="${TOKENIZER:-$MODEL}" MODEL_NAME="${MODEL_NAME:-$MODEL}"
+MODEL_HASH="${MODEL_HASH:-llama-2-7b-hf}" ENDPOINT="${ENDPOINT:-completions}"
+case "$ENDPOINT" in
+  completions) API=/v1/completions ;; chat) API=/v1/chat/completions ;;
+  *) fail "ENDPOINT=$ENDPOINT: completions or chat, please" ;;
+esac
+TP="${TP:-1}" GPU_MEM="${GPU_MEM:-0.3}" ENGINE_ARGS="${ENGINE_ARGS:-}"
+ENG_GPUS="${ENG_GPUS:-$TP}"
+[[ "$GPU_MEM" =~ ^(0\.[0-9]*[1-9][0-9]*|1|1\.0*)$ ]] || fail "GPU_MEM=$GPU_MEM: a share above 0, at most 1, please (e.g. 0.9)"
+case "$ENGINE_ARGS" in *,*) fail "ENGINE_ARGS=$ENGINE_ARGS: a comma would split sbatch's --export" ;; esac
+read -ra ENGINE_ARG <<< "$ENGINE_ARGS"
+for w in "${ENGINE_ARG[@]}"; do
+  case "$w" in [A-Za-z_]*=*) ;; *) fail "ENGINE_ARGS: $w is not KEY=VALUE" ;; esac
+done
 export WAIT="${WAIT:-300}" ZKP_TL="${ZKP_TL:-40}"
 export PROVER_CMD="${PROVER_CMD:-$IL_STACK/deploy/verinf/zkp-prove.py}" PROOF_DIR="${PROOF_DIR:-$IL_RUN/proofs}"
 export PROVER_WORKERS="${PROVER_WORKERS:-1}"
@@ -389,12 +410,14 @@ VERIFY_CORES="${VERIFY_CORES:-2}" VERIFY_MEM="${VERIFY_MEM:-8G}"
 LOAD_CORES="${LOAD_CORES:-8}" LOAD_MEM="${LOAD_MEM:-4G}"
 for v in ${TL:+TL} WAIT ANCHOR_WAIT COMPUTE_WAIT ${ENG_TL:+ENG_TL} ENG_WAIT REQ_TIMEOUT REQUESTS ZKP_TL \
          ${VERIFY_WAIT:+VERIFY_WAIT} ${PACKET:+PACKET} ${VERIFY_N:+VERIFY_N} ${ZKP_TIMEOUT:+ZKP_TIMEOUT} \
-         PROVER_WORKERS ZKP_JOBS ZKP_VERIFY_TL VERIFY_CORES LOAD_CORES; do                     # those not set: below
+         PROVER_WORKERS ZKP_JOBS ZKP_VERIFY_TL VERIFY_CORES LOAD_CORES \
+         TP ENG_GPUS ${ENG_CORES:+ENG_CORES}; do                                              # those not set: below
   case "${!v}" in ''|*[!0-9]*|0*) fail "$v=${!v}: a whole number above zero, please" ;; esac    # Slurm: 0 is no limit
 done
-for v in VERIFY_MEM LOAD_MEM; do
+for v in VERIFY_MEM LOAD_MEM ${ENG_MEM:+ENG_MEM}; do
   case "${!v%[KMGT]}" in ''|*[!0-9]*|0*) fail "$v=${!v}: as srun's --mem, please (e.g. 8192 or 8G)" ;; esac
 done
+[ "$ENG_GPUS" -ge "$TP" ] || fail "ENG_GPUS=$ENG_GPUS: fewer GPUs than the engine's tensor-parallel size TP ($TP)"
 if [ "$REQUESTS" -gt 1 ] && [ -z "${VERIFY_N:-}" ]; then
   fail "REQUESTS=$REQUESTS without VERIFY_N: PACKET is a packet of one response"
 fi
@@ -450,14 +473,17 @@ VERIFY_JOB=(env CPU_JOB_NAME="$JPREFIX-verify" CPU_JOB_CORES="$VERIFY_CORES" CPU
 LOAD_JOB=(env CPU_JOB_NAME="$JPREFIX-requests" CPU_JOB_CORES="$LOAD_CORES" CPU_JOB_MEM="$LOAD_MEM"
           CPU_JOB_TL=$(((REQ_TIMEOUT + 10 + 59) / 60)) bash "$IL_STACK/deploy/cpu-job.sh")
 VPROOFS="$IL_RUN/vproofs"
-ZKP=(--zkp-verify "$CHECK_CMD" --model-hash llama-2-7b-hf --proof-dir "$VPROOFS"
+ZKP=(--zkp-verify "$CHECK_CMD" --model-hash "$MODEL_HASH" --proof-dir "$VPROOFS"
      --zkp-timeout "$ZKP_TIMEOUT" --zkp-jobs "$ZKP_JOBS")
 if [ -n "${VERIFY_N:-}" ]; then CHALLENGE="VERIFY_N $VERIFY_N (the times for $PROOFS proofs)"
 else CHALLENGE="PACKET $PACKET ($PROOFS proof(s))"; fi
-say "settings: MODEL $MODEL, PROMPT $PROMPT, TL $TL min, WAIT $WAIT s, ANCHOR_WAIT $ANCHOR_WAIT s," \
+say "settings: MODEL $MODEL, MODEL_HASH $MODEL_HASH, ENDPOINT $ENDPOINT, PROMPT $PROMPT, TL $TL min, WAIT $WAIT s," \
+    "ANCHOR_WAIT $ANCHOR_WAIT s," \
     "COMPUTE_WAIT $COMPUTE_WAIT s, ENG_TL $ENG_TL min, ENG_WAIT $ENG_WAIT s, REQ_TIMEOUT $REQ_TIMEOUT s," \
     "REQUESTS $REQUESTS, $CHALLENGE, ZKP_TL $ZKP_TL min, ZKP_TIMEOUT $ZKP_TIMEOUT s, VERIFY_WAIT $VERIFY_WAIT s," \
     "PROVER_WORKERS $PROVER_WORKERS, ZKP_JOBS $ZKP_JOBS, ZKP_VERIFY_TL $CHECK_TL min;" \
+    "engine job: TP $TP, GPU_MEM $GPU_MEM, ENG_GPUS $ENG_GPUS, ENG_CORES ${ENG_CORES:-eng.sbatch default}," \
+    "ENG_MEM ${ENG_MEM:-eng.sbatch default}, ENGINE_ARGS $ENGINE_ARGS;" \
     "MAX_NEW_TOKENS ${MAX_NEW_TOKENS:-} PACKET_TOKENS ${PACKET_TOKENS:-}; ZKP_WORK ${ZKP_WORK:-};" \
     "CPU jobs $JPREFIX-*: verify's $VERIFY_CORES cores $VERIFY_MEM, load.py's $LOAD_CORES cores $LOAD_MEM"
 say "flags: EXTRA ${EXTRA:-}; CO_EXTRA ${CO_EXTRA:-}; FE_EXTRA ${FE_EXTRA:-}"
@@ -508,8 +534,10 @@ done
 
 # --- 2. the engine -------------------------------------------------------------------------------------------------
 STEP="engine submission"
-say "submit.sh eng.sbatch"
-ENG=$("$IL_STACK/deploy/submit.sh" eng.sbatch --parsable -t "$ENG_TL" --export="ALL,ENGINE=vllm,MODEL=$MODEL"); RC=$?
+ENG_SB=(--parsable -t "$ENG_TL" --gpus="$ENG_GPUS" ${ENG_CORES:+-c "$ENG_CORES"} ${ENG_MEM:+--mem="$ENG_MEM"}
+        --export="ALL,ENGINE=vllm,MODEL=$MODEL,TP=$TP,GPU_MEM=$GPU_MEM,ENGINE_ARGS=$ENGINE_ARGS")
+say "submit.sh eng.sbatch ${ENG_SB[*]}"
+ENG=$("$IL_STACK/deploy/submit.sh" eng.sbatch "${ENG_SB[@]}"); RC=$?
 ENG=${ENG%%;*}
 case "$ENG" in ''|*[!0-9]*) Q=$ENG; ENG=; fail "submit.sh exit status $RC, no job id: $Q" ;; esac
 [ "$RC" = 0 ] || fail "submit.sh exit status $RC (job $ENG)"
@@ -543,7 +571,7 @@ if [ -n "${VERIFY_N:-}" ]; then STEP="anchor before the requests"; anchor "$STEP
 # --- 3. the request; 4. the engine cancelled as soon as the answer is back (VERIFY_N: after the next anchor) -------
 # (a run that fails here cancels the engine first thing on its way out, finish)
 STEP=request
-URL="http://$TAP_CLIENT_NODE:8000/v1/completions"
+URL="http://$TAP_CLIENT_NODE:8000$API"
 if [ "$REQUESTS" -gt 1 ]; then  # VERIFY_N only
   STEP=requests
   say "requests: $REQUESTS at once, POST $URL, prompt $PROMPT (load.py once, in a CPU job)"
@@ -559,8 +587,9 @@ else
   [ -n "$KEY" ] || fail "$IL_KEYS/api.key is empty or unreadable"
   (umask 077; printf 'header = "Authorization: Bearer %s"\n' "$KEY" > "$TMPD/curl.cfg")    # off the command line
   KEY=
-  python -c 'import json, sys; sys.stdout.write(json.dumps({"prompt": sys.argv[1].replace("\\n", "\n")}))' \
-    "$PROMPT" > "$TMPD/body.json" || fail "the request's body"
+  python -c 'import json, sys; p = sys.argv[1].replace("\\n", "\n"); sys.stdout.write(json.dumps(
+    {"messages": [{"role": "user", "content": p}]} if sys.argv[2] == "chat" else {"prompt": p}))' \
+    "$PROMPT" "$ENDPOINT" > "$TMPD/body.json" || fail "the request's body"
   if [ -z "${VERIFY_N:-}" ]; then                # VERIFY_N: the frontend's log is not read while the pair works
     FMARK=$(wc -c < "$FOUT" 2>/dev/null); FMARK=${FMARK:-0}      # the frontend's log from here on is this request's
   fi
