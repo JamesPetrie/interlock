@@ -17,24 +17,17 @@ compute node as packets in the interlock's format; the compute node runs the mod
 | Machine | Role | Standard software | Custom software |
 |---|---|---|---|
 | Hetzner box | public ingress | reverse proxy (Caddy or nginx) for TLS, sshd as tunnel endpoint | none, config only |
-| `fpga-net-1` | prover frontend | FastAPI + uvicorn (HTTP), HuggingFace tokenizers (chat template, encode/decode), request encryption, response decryption | dispatcher and release step, log |
-| `fpga-net-2` | prover compute | request decryption, response encryption | dispatcher and release step, log |
-| `h100-sxm-8-0` | engine; proof jobs | vLLM engine with tensor parallelism, model weights; the ZK prover | the engine's server (`ilstack engine`) |
+| frontend node | prover frontend | FastAPI + uvicorn (HTTP), HuggingFace tokenizers (chat template, encode/decode), request encryption, response decryption | dispatcher and release step, log |
+| compute node | prover compute | vLLM engine with tensor parallelism, model weights, request decryption, response encryption | dispatcher and release step, log |
 | FPGA board | interlock | none | gateware (`gateware/`) |
 
 Note: we also use the Hetzner box as the remote verifier.
 
 ## 1. The cluster
 
-Two nodes in separate racks, joined by a single 1 Gb/s link:
+Two nodes, each wired to one port of the FPGA board: the frontend node and
+the compute node, which has the GPUs.
 
-| | `h100-sxm-8-0` | `h100-nvl-1-0-cc` |
-|---|---|---|
-| Machine | bare metal, 8 GPUs | confidential VM, 1 GPU |
-| Role in this plan | **engine node** | none now |
-
-The two nodes sit on one flat Layer-2 segment: the inter-rack link is
-  switched, not routed, so raw non-IP frames can cross it.
 ## 2. Topology
 
 
@@ -130,20 +123,6 @@ normal stack; the interlock path is inserted into that line.
 | **Dispatcher** | custom | Stamps response packets with outbound IDs, in a bucket later than the request they reference, and sends them in their bucket, tracking the interlock's clock from the sync feedback on this port. |
 | **Release** | custom (process) | The pacer process: puts each built bucket on the wire at the instant the dispatcher picked, frames in order. It also reads the link and passes on what arrives. |
 | **Log** | custom | What compute keeps, and for how long: [packet_scheduling.md](packet_scheduling.md#how-a-loss-is-noticed-and-reissued). |
-
-### The engine on another machine
-
-On the cluster the engine is a job of its own on the GPU node. `ilstack
-engine` serves one engine on a TCP port, and `ilstack compute --engine
-remote` connects to it. On connect, both sides prove that they hold
-`engine.key`, and compute compares the engine's completion rules with its
-own and refuses an engine that differs. Requests share the one connection
-and are answered in any order.
-
-Token ids travel in the clear on this link: it is authenticated but not
-encrypted by `ilstack`, so it belongs on a network the operator trusts or
-inside a tunnel (`stack/deploy/tunnel.sh`). The GPU node is part of the
-prover.
 
 ### Models
 
