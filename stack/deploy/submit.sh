@@ -8,7 +8,7 @@
 # The job file is a name in deploy/ or a path; a relative path not there from the caller's directory is taken from
 # deploy/. The job files: co.sbatch, fe.sbatch (start.sh submits both), eng.sbatch
 # (exchange.sh), timing-send.sbatch, timing-stub.sbatch, verinf/zkp-prove.sbatch (zkp-prove.py),
-# verinf/zkp-positions.sbatch (zkp-positions.py), board/prog.sbatch (board/program.sh). Each of them
+# verinf/zkp-positions.sbatch (zkp-positions.py), board/prog.sbatch (board/program.sh), fetch.sbatch. Each of them
 # refuses to run unless submitted here (IL_SUBMITTED, the job file's name): a plain `sbatch <job file>` lacks the
 # site's options. The job takes this command's environment: IL_STACK (default the tree this file is in), the site's
 # settings and the layout; an --export of the caller's must keep ALL.
@@ -16,7 +16,8 @@
 # IL_PROGRAMMER_NODE, compute on TAP_SERVER_NODE, the frontend and the timing sender on TAP_CLIENT_NODE; the GPU's
 # (eng, timing-stub, zkp-prove, zkp-positions) to IL_GPU_PARTITION, the engine and the timing stub on IL_GPU_NODE,
 # the proof jobs (zkp-prove, zkp-positions) on IL_ZKP_NODE (unset: IL_GPU_NODE); the board's programming job (prog)
-# to the board's partition and reservation on IL_PROGRAMMER_NODE. An empty setting adds no option.
+# to the board's partition and reservation on IL_PROGRAMMER_NODE; the CPU job (fetch) to IL_CPU_PARTITION, on any of
+# its nodes. An empty setting adds no option.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ $# -lt 1 ]; then echo "usage: submit.sh <job file> [sbatch options]" >&2; exit 1; fi
 JOB=$1; shift
@@ -39,12 +40,15 @@ case "$NAME" in
   zkp-prove.sbatch)   CLASS=gpu NODE=${IL_ZKP_NODE-${IL_GPU_NODE:-}} ;;      # zkp-prove.py names its output
   zkp-positions.sbatch) CLASS=gpu NODE=${IL_ZKP_NODE-${IL_GPU_NODE:-}} ;;    # zkp-positions.py names its output
   prog.sbatch)        CLASS=prog NODE=${IL_PROGRAMMER_NODE:-} OUT=prog ;;
+  fetch.sbatch)       CLASS=cpu OUT=fetch ;;
   *) echo "submit.sh: $NAME is not one of the stack's job files" >&2; exit 1 ;;
 esac
 if [ "$CLASS" = board ]; then
   PART=${IL_BOARD_PARTITION:-} RES=${IL_BOARD_RESERVATION:-} EXCL=${IL_PROGRAMMER_NODE:-}
 elif [ "$CLASS" = prog ]; then
   PART=${IL_BOARD_PARTITION:-} RES=${IL_BOARD_RESERVATION:-} EXCL=
+elif [ "$CLASS" = cpu ]; then
+  PART=${IL_CPU_PARTITION:-} RES= EXCL=
 else
   PART=${IL_GPU_PARTITION:-} RES= EXCL=
 fi

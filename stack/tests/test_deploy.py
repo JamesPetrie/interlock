@@ -1,9 +1,13 @@
 """deploy/submit.sh: the site's options (deploy/site.sh, IL_SITE) reach sbatch ahead of the caller's; without a
 site nothing is submitted; a job file run without submit.sh stops before anything else. deploy/cpu-job.sh: a command
-in a CPU job of its own, against stand-ins for srun and scancel."""
+in a CPU job of its own, against stand-ins for srun and scancel. deploy/fetch.sbatch: a repository of the Hugging Face
+hub fetched with hf download and checked against the hub's list, against stand-ins for hf and the hub."""
+import fcntl
+import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import textwrap
@@ -13,7 +17,8 @@ import types
 import pytest
 
 DEPLOY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "deploy")
-JOBS = ("co.sbatch", "fe.sbatch", "eng.sbatch", "timing-send.sbatch", "timing-stub.sbatch", "verinf/zkp-prove.sbatch")
+JOBS = ("co.sbatch", "fe.sbatch", "eng.sbatch", "timing-send.sbatch", "timing-stub.sbatch", "verinf/zkp-prove.sbatch",
+        "fetch.sbatch")
 SBATCH = """\
     import json, os, sys
     # a stand-in for sbatch: what it was given, and some of the environment the job would take
@@ -31,6 +36,7 @@ SITE = """\
     TAP_DEV=tap0
     IL_GPU_PARTITION=gpu-part
     IL_GPU_NODE=gpu-0
+    IL_CPU_PARTITION=cpu-part
       IL_RTPRIO="rt --grant"    # indented, a comment after it
     """
 
@@ -89,6 +95,12 @@ def test_submit_puts_the_site_options_first(tmp_path):
                             ({"IL_ZKP_NODE": ""}, [])):
             assert given(zkp, **extra)["argv"] == ["--partition=gpu-part"] + node + [zkp]
     assert given("eng.sbatch", IL_ZKP_NODE="gpu-3")["argv"][:2] == ["--partition=gpu-part", "--nodelist=gpu-0"]
+    # the CPU job: the site's CPU partition, no reservation, no node, its output file; an empty partition adds nothing
+    fetch = os.path.join(DEPLOY, "fetch.sbatch")
+    assert given("fetch.sbatch", "-c", "2", "--mem=2G") == {
+        "argv": ["--partition=cpu-part", f"--output={run}/fetch-%j.out", "-c", "2", "--mem=2G", fetch],
+        "env": dict(given("eng.sbatch")["env"], IL_SUBMITTED="fetch.sbatch")}
+    assert given("fetch.sbatch", IL_CPU_PARTITION="")["argv"] == [f"--output={run}/fetch-%j.out", fetch]
     # no site, a site that is not there, a file that is no job of the stack's: nothing submitted, one line why
     sites = sorted(f[:-3] for f in os.listdir(os.path.join(DEPLOY, "sites")) if f.endswith(".sh"))
     for extra, why in (({"IL_SITE": ""}, "site.sh: IL_SITE is not set; "),
@@ -381,3 +393,313 @@ def test_cpu_job_cancels_the_job_when_stopped(cpu_job):
     soon(lambda: os.listdir(cpu_job.tmp) == [])
     out, err = p.communicate(timeout=10)        # the reader left behind ends after $TMP is gone: srun's lines, no error
     assert (out, err) == ("", "srun: error: node-1: task 0: Terminated\n")
+
+
+# --- fetch.sbatch --------------------------------------------------------------------------------------------------
+FETCH_REPO, FETCH_REV = "an-owner/a.model", "0123456789abcdef0123456789abcdef01234567"
+FETCH_TOKEN = "hf_fetchTestMarker0123456789"         # a token's place in the environment: never in the output
+FETCH_HF = """\
+    import json, os, sys, time
+    # a stand-in for the virtualenv's hf: what it was given and some of its environment into hf.jsonl; hf's own
+    # directory and the files of FAKE_FILES (path: text) in --local-dir, its path on stdout; then FAKE_HF_SLEEP
+    # seconds and the status FAKE_HF_STATUS
+    env = {k: os.environ.get(k) for k in ("HF_HOME", "HF_HUB_CACHE", "HF_XET_CACHE", "HF_XET_CHUNK_CACHE_SIZE_BYTES",
+                                         "HF_XET_FIXED_DOWNLOAD_CONCURRENCY", "HF_HUB_DISABLE_TELEMETRY", "NO_COLOR")}
+    env["token there"] = "HF_TOKEN" in os.environ
+    with open(os.path.join(os.environ["FAKE_OUT"], "hf.jsonl"), "a") as f:
+        f.write(json.dumps({"argv": sys.argv[1:], "env": env}) + "\\n")
+    top = sys.argv[sys.argv.index("--local-dir") + 1]
+    os.makedirs(os.path.join(top, ".cache", "huggingface", "download"), exist_ok=True)
+    for path, text in json.loads(os.environ.get("FAKE_FILES", "{}")).items():
+        os.makedirs(os.path.dirname(os.path.join(top, path)), exist_ok=True)
+        with open(os.path.join(top, path), "w") as f:
+            f.write(text)
+    print(top, flush=True)
+    time.sleep(float(os.environ.get("FAKE_HF_SLEEP", "0")))
+    sys.exit(int(os.environ.get("FAKE_HF_STATUS", "0")))
+    """
+FETCH_HUB = """\
+    # sitecustomize.py of the virtualenv's python, a stand-in for the hub: its list of a repository's files at a
+    # commit from FAKE_TREE (the hub's entries), its answer on a file from FAKE_HEAD (null: the file is there); either
+    # {"status": ..., "code": X-Error-Code} for a refusal, as the hub gives it, or {"error": text} for no answer; what
+    # was asked into hub.jsonl
+    import json, os
+    import httpx2
+    import huggingface_hub
+    from huggingface_hub.hf_api import RepoFile, RepoFolder
+    from huggingface_hub.utils import hf_raise_for_status
+
+    def answer(what, where, **asked):
+        with open(os.path.join(os.environ["FAKE_OUT"], "hub.jsonl"), "a") as f:
+            f.write(json.dumps(dict(asked, what=what)) + "\\n")
+        given = json.loads(os.environ.get("FAKE_" + what.upper()) or "null")
+        if isinstance(given, dict) and "error" in given:
+            raise ConnectionError(given["error"])
+        if isinstance(given, dict):
+            hf_raise_for_status(httpx2.Response(given["status"], request=httpx2.Request("GET", where),
+                                                headers={"X-Error-Code": given["code"]} if given.get("code") else {}))
+        return given
+
+    def list_repo_tree(self, repo_id, path_in_repo=None, *, recursive=False, revision=None, token=None, **_):
+        tree = answer("tree", f"https://huggingface.co/api/models/{repo_id}/tree/{revision}", repo=repo_id,
+                      revision=revision, recursive=recursive, token=token or self.token)
+        return iter([RepoFile(**e) if e["type"] == "file" else RepoFolder(**e) for e in tree])
+
+    def get_hf_file_metadata(url, token=None, **_):
+        answer("head", url, url=url, token=token)
+
+    huggingface_hub.HfApi.list_repo_tree = list_repo_tree
+    huggingface_hub.get_hf_file_metadata = get_hf_file_metadata
+    """
+# a repository: its files, and how the hub keeps each (git; LFS, with a sha256, in Xet; Xet without an LFS sha256)
+FETCH_FILES = {"README.md": "# a model\n", "config.json": '{"layers": 2}\n', "sub/w-1.gguf": "weights one\n",
+               "sub/w-2.gguf": "weights two, longer\n", "sub/x.bin": "xet only\n"}
+FETCH_STORE = {"sub/w-1.gguf": "lfs", "sub/w-2.gguf": "lfs", "sub/x.bin": "xet"}
+
+
+def hub_entry(path, text):
+    data = text.encode()
+    entry = {"type": "file", "path": path, "size": len(data),
+             "oid": hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()}
+    if FETCH_STORE.get(path) == "lfs":
+        entry.update(oid="f" * 40, xetHash="a" * 64,
+                     lfs={"oid": hashlib.sha256(data).hexdigest(), "size": len(data), "pointerSize": 134})
+    elif FETCH_STORE.get(path) == "xet":
+        entry.update(oid="f" * 40, xetHash="b" * 64)
+    return entry
+
+
+FETCH_TREE = json.dumps([{"type": "directory", "path": "sub", "oid": "d" * 40}] +
+                        [hub_entry(p, t) for p, t in FETCH_FILES.items()])
+
+
+@pytest.fixture
+def fetch(tmp_path):
+    """fetch.sbatch as the job submit.sh submits, with stand-ins for the virtualenv's hf and the hub (the virtualenv's
+    python is this one), a home, a site, the hub's list of FETCH_FILES, and HF_TOKEN set; job(**env) runs it,
+    popen(**env) starts it (an env value None: unset); each run checks that the token is not in its output. hub(),
+    hf(): what they were asked."""
+    venv, site_dir, out, home, tmp, work = (tmp_path / d for d in ("env", "site", "out", "home", "tmp", "work"))
+    for d in (venv / "bin", site_dir, out, home, tmp, work):
+        d.mkdir(parents=True)
+    for where, body in ((venv / "bin" / "hf", f"#!{sys.executable}\n" + textwrap.dedent(FETCH_HF)),
+                        (venv / "bin" / "python",
+                         f"#!/bin/sh\nPYTHONPATH='{site_dir}' exec '{sys.executable}' \"$@\"\n")):
+        where.write_text(body)
+        where.chmod(0o755)
+    (site_dir / "sitecustomize.py").write_text(textwrap.dedent(FETCH_HUB))
+    (tmp_path / "site.sh").write_text("# a site for the test\nIL_CPU_PARTITION=cpu-part\n")
+    (work / "x.json").write_text("{}\n")            # a file a pattern would match, were it globbed here
+    dest = tmp_path / "models" / "a-model"
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("SLURM_", "IL_", "FETCH_", "FAKE_", "HF_", "HUGGING", "PYTHON", "OMP_"))}
+    env.update(HOME=str(home), TMPDIR=str(tmp), IL_SITE=str(tmp_path / "site.sh"), IL_ENV=str(venv),
+               IL_RUN=str(tmp_path / "run"), FAKE_OUT=str(out), FAKE_TREE=FETCH_TREE, HF_TOKEN=FETCH_TOKEN,
+               FETCH_REPO=FETCH_REPO, FETCH_REVISION=FETCH_REV, FETCH_DIR=str(dest),
+               SLURM_JOB_ID="7", IL_SUBMITTED="fetch.sbatch", IL_STACK=os.path.dirname(DEPLOY))
+    script = os.path.join(DEPLOY, "fetch.sbatch")
+
+    def env_of(extra):
+        return {k: v for k, v in {**env, **extra}.items() if v is not None}
+
+    def quiet(done):
+        assert FETCH_TOKEN not in done.stdout + done.stderr
+        return done
+
+    def job(**extra):
+        return quiet(subprocess.run([script], env=env_of(extra), cwd=work, capture_output=True, text=True, timeout=60))
+
+    def popen(**extra):
+        return subprocess.Popen([script], env=env_of(extra), cwd=work, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, start_new_session=True)
+
+    def asked(name):
+        try:
+            return [json.loads(line) for line in (out / f"{name}.jsonl").read_text().splitlines()]
+        except FileNotFoundError:
+            return []
+    return types.SimpleNamespace(job=job, popen=popen, hub=lambda: asked("hub"),
+                                 hf=lambda: asked("hf"), dest=dest, home=home, tmp=tmp, run=tmp_path / "run")
+
+
+def fetch_lines(done):
+    """The output's lines, its times as 0 s."""
+    return [re.sub(r"(done|checked) in \d+ s", r"\1 in 0 s", line) for line in done.stdout.splitlines()]
+
+
+def test_fetch_refuses_wrong_settings(fetch):
+    """A setting missing or malformed: one line, nothing fetched (nothing checked, for a check alone); nothing asked
+    of the hub, no FETCH_DIR made. A token is no setting."""
+    for wrong, why in (
+            (dict(FETCH_REPO=None), "FETCH_REPO is not set: the repository, owner/name"),
+            (dict(FETCH_REPO="a-model"), "FETCH_REPO=a-model is not owner/name"),
+            (dict(FETCH_REPO="an-owner/../x"), "FETCH_REPO=an-owner/../x is not owner/name"),
+            (dict(FETCH_REPO="a/b/c"), "FETCH_REPO=a/b/c is not owner/name"),
+            (dict(FETCH_REVISION=None), "FETCH_REVISION is not set: the commit, its 40 hex digits"),
+            (dict(FETCH_REVISION="main"), "FETCH_REVISION=main is not a commit's 40 hex digits"),
+            (dict(FETCH_REVISION=FETCH_REV[:12]), f"FETCH_REVISION={FETCH_REV[:12]} is not a commit's 40 hex digits"),
+            (dict(FETCH_REVISION=FETCH_REV.upper()),
+             f"FETCH_REVISION={FETCH_REV.upper()} is not a commit's 40 hex digits"),
+            (dict(FETCH_DIR=None), "FETCH_DIR is not set: the directory the files go into"),
+            (dict(FETCH_DIR=""), "FETCH_DIR is not set: the directory the files go into"),
+            (dict(FETCH_DIR="models/m"), "FETCH_DIR=models/m is not an absolute path"),
+            (dict(FETCH_STREAMS="0"), "FETCH_STREAMS=0 is not a whole number above zero"),
+            (dict(FETCH_STREAMS="2x"), "FETCH_STREAMS=2x is not a whole number above zero"),
+            (dict(FETCH_CHECK_ONLY="yes"), "FETCH_CHECK_ONLY=yes is neither 0 nor 1"),
+            (dict(FETCH_CHECK_ONLY="1"), f"FETCH_DIR={fetch.dest} is not there to check"),
+            (dict(FETCH_TOKEN=FETCH_TOKEN), "FETCH_TOKEN is not a setting of fetch.sbatch (FETCH_REPO, FETCH_REVISION,"
+                                            " FETCH_DIR, FETCH_INCLUDE, FETCH_STREAMS, FETCH_CHECK_ONLY)")):
+        nothing = "nothing checked" if wrong.get("FETCH_CHECK_ONLY") == "1" else "nothing fetched"
+        done = fetch.job(**wrong)
+        assert (done.returncode, done.stdout, done.stderr) == (1, "", f"fetch.sbatch: {why}; {nothing}\n")
+    assert (fetch.hub(), fetch.hf(), fetch.dest.exists(), fetch.run.exists()) == ([], [], False, False)
+
+
+def test_fetch_fetches_with_hf_then_checks(fetch):
+    """The hub's list at the commit, those of its files the patterns select (never globbed here), the hub asked for
+    one of them; hf download at that commit with the patterns into FETCH_DIR, one file at a time in FETCH_STREAMS
+    streams, its caches in FETCH_DIR/.cache, the token left to hf's own lookup; then each file checked: its sha256,
+    its git blob sha1, or its size where the hub gives neither. Nothing left in $TMPDIR, nothing written in the home."""
+    picked = {p: t for p, t in FETCH_FILES.items() if p != "README.md"}
+    size = sum(len(t) for t in picked.values())
+    done = fetch.job(FETCH_INCLUDE="*.json sub/", FETCH_STREAMS="2", FAKE_FILES=json.dumps(FETCH_FILES))
+    assert (done.returncode, done.stderr) == (0, "")
+    cores, cache = len(os.sched_getaffinity(0)), fetch.dest / ".cache"
+    lines = fetch_lines(done)
+    assert lines[3].startswith(f"fetch.sbatch: hf download done in 0 s; in {cache}: huggingface/ ")
+    assert lines[:3] + lines[4:] == [
+        f"fetch.sbatch: {FETCH_REPO} at {FETCH_REV}, files *.json sub/, in {fetch.dest}: fetched (streams: 2), then"
+        f" checked (cores: {cores})",
+        f"fetch.sbatch: the hub lists 4 files, {size} bytes",
+        str(fetch.dest),
+        "ok       config.json: 14 bytes, git blob sha1 as listed",
+        "ok       sub/w-1.gguf: 12 bytes, sha256 as listed",
+        "ok       sub/w-2.gguf: 20 bytes, sha256 as listed",
+        "ok       sub/x.bin: 9 bytes as listed (the hub lists no sha256)",
+        f"fetch.sbatch: 4 files, {size} bytes, revision {FETCH_REV}, checked in 0 s: OK"]
+    assert fetch.hub() == [
+        {"what": "tree", "repo": FETCH_REPO, "revision": FETCH_REV, "recursive": True, "token": None},
+        {"what": "head", "url": f"https://huggingface.co/{FETCH_REPO}/resolve/{FETCH_REV}/config.json", "token": None}]
+    assert fetch.hf() == [{"argv": ["download", FETCH_REPO, "--revision", FETCH_REV, "--include", "*.json", "--include",
+                                    "sub/", "--local-dir", str(fetch.dest), "--max-workers", "1"],
+                           "env": {"HF_HOME": None, "HF_HUB_CACHE": f"{cache}/hub", "HF_XET_CACHE": f"{cache}/xet",
+                                   "HF_XET_CHUNK_CACHE_SIZE_BYTES": "0", "HF_XET_FIXED_DOWNLOAD_CONCURRENCY": "2",
+                                   "HF_HUB_DISABLE_TELEMETRY": "1", "NO_COLOR": "1", "token there": True}}]
+    assert (os.listdir(fetch.tmp), os.listdir(fetch.home)) == ([], [])
+    # the whole repository (FETCH_INCLUDE empty), in the default number of streams
+    done = fetch.job(FETCH_INCLUDE="", FAKE_FILES=json.dumps(FETCH_FILES))
+    assert (done.returncode, done.stderr) == (0, "")
+    lines = fetch_lines(done)
+    assert lines[0] == (f"fetch.sbatch: {FETCH_REPO} at {FETCH_REV} in {fetch.dest}: fetched (streams: 4), then"
+                        f" checked (cores: {cores})")
+    assert lines[4] == "ok       README.md: 10 bytes, git blob sha1 as listed" and lines[-1].endswith(": OK")
+    hf = fetch.hf()[-1]
+    assert hf["argv"] == ["download", FETCH_REPO, "--revision", FETCH_REV, "--local-dir", str(fetch.dest),
+                          "--max-workers", "1"]
+    assert hf["env"]["HF_XET_FIXED_DOWNLOAD_CONCURRENCY"] == "4"
+
+
+def test_fetch_check_finds_wrong_and_missing_files(fetch):
+    """The check alone: no hf, no access needed (the hub refuses the files); a size, a sha256 or a git blob sha1
+    other than listed is wrong, a file not there missing; a line each, the count on the last line, status 1. The same
+    after a fetch that left a wrong file."""
+    for path, text in FETCH_FILES.items():
+        (fetch.dest / path).parent.mkdir(parents=True, exist_ok=True)
+        (fetch.dest / path).write_text(text)
+    (fetch.dest / "README.md").write_text("# A model\n")            # the same size
+    (fetch.dest / "sub" / "w-1.gguf").write_text("weights\n")
+    (fetch.dest / "sub" / "w-2.gguf").write_text("weights two, LONGER\n")
+    (fetch.dest / "sub" / "x.bin").unlink()
+    done = fetch.job(FETCH_CHECK_ONLY="1", FAKE_HEAD=json.dumps({"status": 401, "code": "GatedRepo"}))
+    size, cores = sum(len(t) for t in FETCH_FILES.values()), len(os.sched_getaffinity(0))
+    listed = {e["path"]: e for e in json.loads(FETCH_TREE)}
+    sha1 = hashlib.sha1(b"blob 10\0# A model\n").hexdigest()
+    sha256 = hashlib.sha256(b"weights two, LONGER\n").hexdigest()
+    assert (done.returncode, done.stderr) == (1, "")
+    assert fetch_lines(done) == [
+        f"fetch.sbatch: {FETCH_REPO} at {FETCH_REV} in {fetch.dest}: the check only (cores: {cores})",
+        f"fetch.sbatch: the hub lists 5 files, {size} bytes",
+        f"WRONG    README.md: git blob sha1 {sha1}, the hub lists {listed['README.md']['oid']}",
+        "ok       config.json: 14 bytes, git blob sha1 as listed",
+        "WRONG    sub/w-1.gguf: 8 bytes, the hub lists 12",
+        f"WRONG    sub/w-2.gguf: sha256 {sha256}, the hub lists {listed['sub/w-2.gguf']['lfs']['oid']}",
+        "MISSING  sub/x.bin",
+        f"fetch.sbatch: 5 files, {size} bytes, revision {FETCH_REV}, checked in 0 s: 3 wrong, 1 missing"]
+    assert ([a["what"] for a in fetch.hub()], fetch.hf()) == (["tree"], [])
+    # a fetch that leaves a wrong file
+    done = fetch.job(FAKE_FILES=json.dumps(dict(FETCH_FILES, **{"sub/w-1.gguf": "w\n"})))
+    assert (done.returncode, done.stderr) == (1, "")
+    assert fetch_lines(done)[-4:] == [
+        "WRONG    sub/w-1.gguf: 2 bytes, the hub lists 12",
+        "ok       sub/w-2.gguf: 20 bytes, sha256 as listed",
+        "ok       sub/x.bin: 9 bytes as listed (the hub lists no sha256)",
+        f"fetch.sbatch: 5 files, {size} bytes, revision {FETCH_REV}, checked in 0 s: 1 wrong"]
+
+
+def test_fetch_refuses_when_the_hub_refuses(fetch):
+    """The hub refusing the list or the file it is asked for (a gated repository lists its files to all), a wrong
+    name or commit, no answer, no file the patterns select: the last line says which, status 1; hf not run, nothing
+    made in FETCH_DIR."""
+    gated = f"the hub refused {FETCH_REPO} (HTTP %d, a gated repository): access or token missing"
+    for tree, head, why in (
+            (None, {"status": 401, "code": "GatedRepo"}, gated % 401),
+            (None, {"status": 403, "code": "GatedRepo"}, gated % 403),
+            (None, {"status": 403}, f"the hub refused {FETCH_REPO} (HTTP 403): access or token missing"),
+            ({"status": 401}, None,
+             f"the hub shows no repository {FETCH_REPO} (HTTP 401): a wrong name, or access or token missing"),
+            ({"status": 404, "code": "RepoNotFound"}, None,
+             f"the hub shows no repository {FETCH_REPO} (HTTP 404): a wrong name, or access or token missing"),
+            ({"status": 404, "code": "RevisionNotFound"}, None, f"{FETCH_REPO} has no revision {FETCH_REV} (HTTP 404)"),
+            ({"status": 500}, None, f"the hub did not answer on {FETCH_REPO} (HTTP 500)"),
+            ({"error": "no route to the hub\nsecond line"}, None,
+             f"no answer from the hub on {FETCH_REPO}: ConnectionError: no route to the hub")):
+        done = fetch.job(FAKE_TREE=json.dumps(tree) if tree else FETCH_TREE, FAKE_HEAD=json.dumps(head))
+        assert (done.returncode, done.stderr) == (1, f"fetch.sbatch: {why}; nothing fetched\n")
+        assert done.stdout.count("\n") == 1
+    done = fetch.job(FETCH_INCLUDE="*.safetensors sub/*.bin.*")
+    assert (done.returncode, done.stderr) == (
+        1, f"fetch.sbatch: no file of {FETCH_REPO} at {FETCH_REV} matches FETCH_INCLUDE=*.safetensors sub/*.bin.*;"
+           " nothing fetched\n")
+    assert (fetch.hf(), fetch.dest.exists()) == ([], False)
+
+
+def test_fetch_goes_on_after_an_earlier_run(fetch):
+    """What hf download left of files it did not finish is removed first, its own metadata stays; hf download failing:
+    its status on the last line, status 1, no check."""
+    download = fetch.dest / ".cache" / "huggingface" / "download"
+    (download / "sub").mkdir(parents=True)
+    (download / "sub" / "w-1.gguf.0a1b2c3d.incomplete").write_text("weig")
+    (download / "config.json.metadata").write_text("meta\n")
+    done = fetch.job(FAKE_FILES=json.dumps(FETCH_FILES))
+    assert (done.returncode, done.stderr) == (0, "")
+    assert fetch_lines(done)[2] == (f"fetch.sbatch: removed what an earlier run left of files it did not finish in"
+                                    f" {download} (1)")
+    assert (sorted(os.listdir(download)), os.listdir(download / "sub")) == (["config.json.metadata", "sub"], [])
+    done = fetch.job(FAKE_FILES="{}", FAKE_HF_STATUS="2")
+    assert (done.returncode, done.stderr) == (1, "fetch.sbatch: hf download ended with status 2 (its lines above);"
+                                                 " submitted again, the job goes on: the files it finished stay\n")
+    assert fetch_lines(done)[-1] == str(fetch.dest)
+
+
+def test_fetch_one_job_per_directory(fetch):
+    (fetch.dest / ".cache").mkdir(parents=True)
+    with open(fetch.dest / ".cache" / "fetch.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        done = fetch.job()
+    assert (done.returncode, done.stderr) == (1, f"fetch.sbatch: another job holds {fetch.dest}/.cache/fetch.lock: one"
+                                                 " job per FETCH_DIR at a time; nothing fetched\n")
+    assert fetch.hf() == []
+    done = fetch.job(FAKE_FILES=json.dumps(FETCH_FILES))
+    assert (done.returncode, done.stderr) == (0, "")
+
+
+def test_fetch_stopped_by_term(fetch):
+    """TERM (the time limit, scancel) to the job's processes: its line last, status 143, nothing left in $TMPDIR."""
+    p = fetch.popen(FAKE_HF_SLEEP="30")
+    soon(lambda: fetch.hf() != [], wait=30)
+    os.killpg(p.pid, signal.SIGTERM)
+    out, err = p.communicate(timeout=10)
+    assert FETCH_TOKEN not in out + err
+    assert (p.returncode, err.splitlines()[-1]) == (
+        143, "fetch.sbatch: stopped by TERM (the time limit, or scancel); submitted again, it goes on")
+    assert os.listdir(fetch.tmp) == []

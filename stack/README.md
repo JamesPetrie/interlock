@@ -30,7 +30,8 @@ ilstack/zkp.py         the ZKP hook: the prover command behind the frontend, the
 ilstack/timing.py      the timing tools: stub receiver, sender, raw-frame counter
 ilstack/cli.py         ilstack keygen | compute | engine | frontend | anchor | verify | export | timing-*
 deploy/                the cluster scripts: the pair's jobs and their start, the rehearsal, one exchange with
-                       its proof, a command in a CPU job of its own (`cpu-job.sh`), the ingress tunnel, chat.sh
+                       its proof, a command in a CPU job of its own (`cpu-job.sh`), a model's download
+                       (`fetch.sbatch`), the ingress tunnel, chat.sh
 deploy/sites/          one settings file per location
 deploy/board/          programming and checking the board
 deploy/verinf/         the prover and verify commands for VerInf (`zkp-prove.py`, `zkp-verify.py`;
@@ -271,8 +272,12 @@ Besides the stack, a run needs:
 - for proofs, VerInf: a clone of the `vcf-integration` branch of our fork,
   set up as its README says (`IL_VERINF`, and `IL_VERINF_ENV` for its
   virtualenv);
-- with a model, its weights, downloaded as VerInf's README says
-  (`IL_MODEL`);
+- with a model, its weights (`IL_MODEL`): downloaded as VerInf's README
+  says, or from the Hugging Face hub in a CPU job that fetches a repository
+  at one commit and checks every file against the hub's list
+  (`deploy/submit.sh fetch.sbatch`; the job file's header has the settings).
+  The job takes no token: for a gated repository, `hf auth login` once in
+  the stack's environment;
 - to program the board, the image and FlashPro Express on the programmer
   node (`IL_FPE`).
 
@@ -425,6 +430,16 @@ ENGINE=vllm MODEL=$M bash ~/ilstack/stack/deploy/submit.sh eng.sbatch     # the 
 `MAX_NEW_TOKENS`, `PACKET_TOKENS` and `MODEL` of the engine job must match
 compute's. Either side restarts alone: compute connects to the engine again
 at the next request.
+
+For a model on several GPUs, `TP` is vLLM's tensor-parallel size, and the
+job's GPUs, cores and memory go at the end of the same line (`--gpus=<n> -c
+<cores> --mem=<size>`; they win over the script's own). `GPU_MEM` is the
+engine's share of each GPU's memory, and `ENGINE_ARGS` hands further
+arguments to vLLM, blank-separated (`ENGINE_ARGS="max_model_len=8192
+language_model_only=true"`; `ilstack engine --engine-arg` on the command
+line). `exchange.sh` takes the same through its own settings (its header),
+and with `ENDPOINT=chat` it sends the request through the model's chat
+template.
 
 Across networks the connection runs inside SSH tunnels that meet on the
 ingress box. With `INGRESS=user@host` the engine job listens on loopback and

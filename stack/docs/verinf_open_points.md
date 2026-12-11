@@ -1468,9 +1468,54 @@ before the engine's copy was decided, so it covers both copies.
   processes under our Python version; the GPUs of the confidential-computing
   node working together; how long the weights take to load from the scratch
   storage; the host's memory.
+- **The two copies and the storage** (read by me, 2026-12-11): the engine's
+  is Meta's FP8 copy (417 GB, behind Meta's access form); the proof's is the
+  4-bit copy VerInf's driver names, `UD-Q4_K_XL` of unsloth's GGUF
+  repository (232 GB, open). Our limit on the cluster is 100 GiB on the home
+  and 100 GiB on the scratch storage, so neither fits before the 1 TB asked
+  for. The compute nodes reach the hub: one stream ran at about 67 MB/s
+  (CPU job 1615, 2 GiB of the open copy to nowhere, once), so the two
+  copies are a few hours in a CPU job.
+- **The download job** (`deploy/fetch.sbatch`, built 2026-12-11; a coding
+  agent's, the script and its tests read by me, the tests pass in my run):
+  a CPU job, submitted like the stack's other jobs, that fetches a hub
+  repository, or the files that patterns select, at one commit into a
+  directory with the hub's own tool, then checks every file against the
+  hub's list (its size; for the large files their sha256). A later run
+  fetches only what is not there yet, so a job that ran out of time is
+  submitted again. The job takes no token: the hub's tool looks up the one
+  of whoever runs it. Tried on the cluster with three small files of the
+  open copy: a fetch, a second run that fetched nothing, a cut and a
+  removed file found by the check and fetched again; and on the FP8
+  repository without access, which ends with one line saying so and makes
+  nothing (CPU jobs 1642 to 1646; 1662 and 1663 in the job's final form).
+  The commits to fetch (read by me from the hub, 2026-12-11): the open
+  copy's `41032e5471dd6ea5b349062d978626215d6c5bba`, the FP8 copy's
+  `94125d2bd83076b21eed33119525e29eaf3894f4` (99 files). Not tried: a
+  large file on the cluster (the largest fetched was 216 MB, on the box,
+  with the same tool); several streams at once on the cluster (the job's
+  default is four, and whether the rate grows with them is not measured);
+  the job's memory while a file of tens of GB is written.
 - **First test without the board** (the agent's proposal): the engine alone
   on several GPUs; a short chat request twice, the two answers identical and
   ending in an end token; then a response of three full packets twice,
   compared position by position. There is no reference for Maverick, so
   this shows repeatability only. It needs the copy on the cluster and
   Peter's go.
+- **That test is prepared** (2026-12-11; a test agent's scripts, kept with
+  the run records and not in the repo, read by me; nothing ran on the
+  cluster). A launcher submits the engine job and a probe job behind it;
+  the probe waits for the engine for as long as its job lives, sends the
+  four requests over the engine link as compute does, reads the GPUs, and
+  cancels the engine job on every path. Tried on the box against the real
+  engine link, with stand-ins for Slurm and vLLM and no GPU: the full path,
+  a refused link, the engine job ending while the probe waits, a planted
+  difference, a stop by a signal. Two sizes are worked out: all eight GPUs
+  of `h100-sxm-1` (split over 8, vLLM's published setting), or two GPUs of
+  `b300-cc-1` (split over 2; one B300 does not hold the copy). The engine
+  job's limit is three hours because the loading time is not known: about
+  13 minutes if the storage reads as it did for the small model and the
+  copy is read once, about 100 if each of eight workers reads it for
+  itself. Expected 20 to 40 minutes (the agent's estimate, from that one
+  measurement). The engine's port on both nodes answers from a third node
+  (CPU job 1653, mine).
