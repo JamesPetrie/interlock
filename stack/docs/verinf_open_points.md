@@ -1297,6 +1297,12 @@ Decided on 2026-12-11 (Peter):
   ciphertext claims (17.1). Peter: "I think PR 17 was created by Wayne for
   the demo, so not the ZKP people, if we need the same change for 400B, I
   think we can try to do it ourselves". State in 17.2.
+- **The request side on Maverick.** The hook ties the request's ciphertext
+  to the model's hidden input and does not show the request (the variant of
+  17.2), where the Llama-2-7b hook shows it. The change is in
+  `analysis/interlock_challenge.py`, which is PR 17's. Peter: "I guess if
+  it's Wayne's file anyway, then we can modify but definitely flag this as
+  a gap to the ZKP people" (17.3).
 
 #### 17.1 VerInf's Maverick path as found
 
@@ -1405,8 +1411,8 @@ and the points below marked so read by me.
   `prover/crypto_binding.py`: the handle the hook gets is tied to the
   model's input from the second token on; the first token is a commitment
   of its own that the hook does not get.
-- **A variant that ties it** (the agent's, at my asking; not decided: which
-  of the two the hook does is a design question). A setting of the hook, off
+- **A variant that ties it** (the agent's, at my asking; taken for Maverick
+  by Peter on 2026-12-11, see the decisions above). A setting of the hook, off
   by default, in two more commits on the branch; the change is in
   `interlock_challenge.py` only, 24 lines in and 3 out (read by me). The
   request's tokens from the second on are tied to the model's input and not
@@ -1437,9 +1443,13 @@ The assistant's additions, 2026-12-11, for when the asks are collected:
   PR 17's Llama-2-7b driver (our change is 17.2);
 - the binding repair is not on main, and its toy test no longer passes
   main's check as it stands (the agent's inference);
-- the request tied to the hidden input (tried on the toy model, 17.2), and
-  the model's first token with it (not tried), if that is the design
-  chosen;
+- **a gap to flag** (Peter, 2026-12-11): the Maverick path hides the
+  model's input and gives no way to tie it to anything outside the proof.
+  With PR 17's hook as it is, a proof is accepted whose model input is not
+  the request (shown on the toy model, 17.2). Our change to the hook ties
+  the request from its second token on; it is ours, tried on the toy model
+  only, and not reviewed by them. The model's first token stays untied: the
+  hook does not get its commitment;
 - the sampled-audit mode's fixed claim count.
 
 #### 17.4 Between the toy test and a proof of one of our packets
@@ -1593,4 +1603,14 @@ before the engine's copy was decided, so it covers both copies.
   tokens, the agent's check). The engine's arguments for two GPUs are
   accepted by the vLLM in the environment (its argument parsing only). The
   long answer may end before three packets with this model; the probe
-  records that (the agent's reading).
+  records that (the agent's reading). Peter, 2026-12-11: a chat model of
+  Meta's as the stand-in instead ("let's just use a Meta one if that
+  already works"), fetched on the cluster by the download job once he has
+  placed his token there. `meta-llama/Llama-3.2-3B-Instruct` is my pick;
+  its template is not read yet (the repository is gated), so the check
+  without a GPU is repeated with it before the rehearsal is offered. Peter
+  requested the access on 2026-12-11; Meta's approval is awaited. Until
+  then an open copy, at his asking ("can we just download a copy of the 3B
+  model?"): `unsloth/Llama-3.2-3B-Instruct`, whose weight files have the
+  hashes of Meta's list (the hub's public lists, compared by me); its
+  tokenizer and configuration files are the uploader's.
