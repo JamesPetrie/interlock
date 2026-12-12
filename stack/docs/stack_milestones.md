@@ -144,7 +144,9 @@ in the board session: every request answered, no certificate mismatched,
 `verify` passed. Under load the stack is slower here than at Beta 1, and
 the frontend hands some buckets to its pacer late, so that a few requests
 go again. The pacer itself sends on time. Where the frontend's time goes is
-not settled (finding 87; `stack_measurements.md`, Timing). The storage asked
+not settled (finding 87; `stack_measurements.md`, Timing). With a lead of
+two buckets in place of one the late hand-overs were gone in the runs
+tried; the default lead is unchanged. The storage asked
 for is there, and Maverick's 4-bit copy is on it, checked against the hub's
 hashes (`verinf_open_points.md`, 17.5); the FP8 copy waits for Meta's
 access. No GPU job ran on this day.

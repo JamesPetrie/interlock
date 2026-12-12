@@ -1344,3 +1344,45 @@ def test_zkp_enrol(zkp_job):
     assert (done.returncode, done.stdout, done.stderr) == (
         1, "", "zkp-enrol.sbatch: no enrolment: the layout's IL_MAVERICK_GGUF (the 4-bit GGUF) is unset\n")
     assert zkp_job.runs() == [] and not e.exists()
+
+
+def test_zkp_enrol_refuses_a_clone_without_the_maverick_path(zkp_job):
+    """A clone before the hook (the option only in a comment, or no interlock_challenge.py): one line, nothing run, no
+    enrolment directory, also before the GGUF's refusal; a clone with the path enrols, and the job names the clone's
+    commit (unknown outside git)."""
+    hook, e, clone = zkp_job.clone / "analysis" / "interlock_challenge.py", zkp_job.enrol, zkp_job.clone
+    with_hook = hook.read_text()
+    nohook = f"zkp-enrol.sbatch: no enrolment: the clone IL_VERINF={clone} has no Maverick path (the hook's branch)\n"
+    no_git = {"GIT_CEILING_DIRECTORIES": str(zkp_job.tmp)}    # the stand-in clone is no repository, nor in one
+    for setup, extra in (("comment", {}), ("nofile", {}), ("comment", {"IL_MAVERICK_GGUF": ""})):
+        if setup == "comment":
+            hook.write_text(with_hook.replace('"--maverick"', '"--other"') + "# a --maverick to come\n")
+        else:
+            hook.unlink()
+        done = zkp_job.job("zkp-enrol.sbatch", **no_git, **extra)
+        assert (done.returncode, done.stdout, done.stderr) == (1, "", nohook), (setup, extra)
+        assert zkp_job.runs() == [] and not e.exists()
+        hook.write_text(with_hook)
+    # with the path: past the refusal, through the driver, to the enrolment; the commit line before the driver runs
+    done = zkp_job.job("zkp-enrol.sbatch", **no_git)
+    assert done.returncode == 0, done.stdout + done.stderr
+    [run] = zkp_job.runs()
+    assert run["prog"] == "demo_maverick_full.py" and "--enroll-weights" in run["argv"]
+    assert sorted(os.listdir(e)) == ["maverick.wcommit", "root"]
+    out = done.stdout.splitlines()
+    assert out[0] == f"zkp-enrol.sbatch: the driver from the clone IL_VERINF={clone}, commit unknown"
+    assert out[-1] == f"zkp-enrol.sbatch: the enrolment is in {e}, weight root {ZKP_ROOT}"
+    # a clone in git: its short commit
+    for f in os.listdir(e):
+        os.unlink(e / f)
+    genv = {k: v for k, v in zkp_job.env.items() if not k.startswith("GIT_")}
+    git = lambda *a: subprocess.run(["git", "-C", str(clone), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                                    env=genv, check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-q", "--no-gpg-sign", "-m", "a stand-in clone")
+    head = git("rev-parse", "--short", "HEAD")
+    done = zkp_job.job("zkp-enrol.sbatch")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.splitlines()[0] == f"zkp-enrol.sbatch: the driver from the clone IL_VERINF={clone}, commit {head}"
+    assert len(zkp_job.runs()) == 1 and ZKP_SEED not in done.stdout + done.stderr

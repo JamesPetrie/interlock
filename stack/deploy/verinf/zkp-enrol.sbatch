@@ -11,6 +11,8 @@
 # seed: the directory is made 0700, the file 0600, and the job prints the root only. Refuses when the directory holds
 # an enrolment already: a new one has a new root, which the verifier's policy must follow; move the old one away
 # first. The driver enrols on its own short prompt (no --tokens): the weight rows it commits are the whole model's.
+# The clone must have the Maverick path (the hook's branch; Maverick jobs are submitted with IL_VERINF naming the
+# hook's clone): the job refuses at once without it, and prints the clone's commit, the driver the enrolment comes from.
 # CUDA toolkit and torch extensions as in zkp-prove.sbatch. The job carries the Maverick proof jobs' name with
 # --dependency=singleton, so it never runs beside one of them.
 # Resources: upstream's figures for the full model (2026-08-06, one A100 80 GB): the enrolment 26 min, the prover's
@@ -28,6 +30,9 @@ fi
 set -eo pipefail
 : "${IL_VERINF:?}" "${IL_VERINF_ENV:?}" "${IL_MAVERICK_ENROL:?}"
 G=${IL_MAVERICK_GGUF:-} E=$IL_MAVERICK_ENROL
+if ! grep -qF -- '"--maverick"' "$IL_VERINF/analysis/interlock_challenge.py" 2>/dev/null; then
+  echo "zkp-enrol.sbatch: no enrolment: the clone IL_VERINF=$IL_VERINF has no Maverick path (the hook's branch)" >&2; exit 1
+fi
 if [ -z "$G" ] || [ ! -e "$G" ]; then
   echo "zkp-enrol.sbatch: no enrolment: the layout's IL_MAVERICK_GGUF (the 4-bit GGUF) is ${G:+not at }${G:-unset}" >&2; exit 1
 fi
@@ -57,6 +62,8 @@ export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 export LIGERO_ELL=8192 LIGERO_KDEG=16384 LIGERO_NLIG=65536 LIGERO_T_QUERIES=54   # the driver's target configuration
 export TMPDIR=$LOCAL
 
+C=$(git -C "$IL_VERINF" rev-parse --short HEAD 2>/dev/null) || C=unknown
+echo "zkp-enrol.sbatch: the driver from the clone IL_VERINF=$IL_VERINF, commit ${C:-unknown}"
 cd "$IL_VERINF/prover"
 if ! /usr/bin/time -f "WALL %e s, max RSS %M KB" python ../demo/demo_maverick_full.py --from-gguf "$G" \
     --enroll-weights "$LOCAL/maverick.wcommit" 2>&1 | tee "$LOCAL/enrol.log"; then
