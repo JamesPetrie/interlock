@@ -131,7 +131,7 @@ def client(args: tuple) -> tuple[list[dict], float]:
 def summary(phase: str, recs: list[dict]) -> str:
     st: dict = {}
     for r in recs:
-        st[r["status"]] = st.get(r["status"], 0) + 1
+        st[str(r["status"])] = st.get(str(r["status"]), 0) + 1     # 200, or an error's name: keys of one type to sort
     good = sum(1 for r in recs if ok(r))
     bad = sum(1 for r in recs if r["status"] == 200 and not ok(r))
     secs = sorted(r["seconds"] for r in recs)

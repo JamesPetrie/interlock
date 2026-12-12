@@ -4,6 +4,7 @@ Slurm, FlashPro Express, the UART, the tap and the frontend."""
 import errno
 import hashlib
 import http.server
+import importlib.util
 import json
 import os
 import re
@@ -586,6 +587,18 @@ def test_load_py_sends_checks_and_summarises(tmp_path, frontend):
         1, f"load.py: the API key: No such file or directory: {tmp_path / 'none' / 'api.key'}\n")
     done = load(tmp_path, "--keys", str(tmp_path), "seq", "A", "1", "0")
     assert done.returncode == 1 and done.stderr.startswith("load.py: no --url and no TAP_CLIENT_NODE")
+
+
+def test_load_py_summary_counts_failed_requests_by_their_error():
+    """A phase where a request got no answer: its error's name counted beside the HTTP status, in the same line."""
+    spec = importlib.util.spec_from_file_location("load_py", os.path.join(DEPLOY, "load.py"))
+    load_py = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(load_py)
+    recs = [{"phase": "T", "client": 0, "i": i, "t0": t0, "status": st, "text_ok": st == 200, "seconds": s}
+            for i, (t0, st, s) in enumerate(((100.0, 200, 1.0), (100.5, "TimeoutError", 2.5), (101.0, 200, 1.0)))]
+    assert load_py.summary("T", recs) == (
+        'phase T: 3 requests, ok 2, status {"200": 2, "TimeoutError": 1}, text mismatches 0, 0.7 ok/s over 3.00 s; '
+        "seconds p10 1.000 median 1.000 p90 2.500 max 2.500")
 
 
 def test_load_py_health(tmp_path, frontend):

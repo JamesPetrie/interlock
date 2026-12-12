@@ -134,6 +134,21 @@ rehearsal of the engine test before the storage is there, a small Llama
 chat model is on the cluster and checked without a GPU; the rehearsal has
 not run.
 
+Status 2026-12-12: the board's three nodes are back in the scheduler with
+their reservation, and the board runs at Beta 2. The nodes' system is newer
+than the Hetzner box's, so the programming tool's copy needed three
+libraries added, and the cabling is the other way round from Beta 1's last
+(`stack_locations.md`; `verinf_open_points.md`, finding 86). The restart
+through the second image passed, and the rehearsal passed each time it ran
+in the board session: every request answered, no certificate mismatched,
+`verify` passed. Under load the stack is slower here than at Beta 1, and
+the frontend hands some buckets to its pacer late, so that a few requests
+go again. The pacer itself sends on time. Where the frontend's time goes is
+not settled (finding 87; `stack_measurements.md`, Timing). The storage asked
+for is there, and Maverick's 4-bit copy is on it, checked against the hub's
+hashes (`verinf_open_points.md`, 17.5); the FP8 copy waits for Meta's
+access. No GPU job ran on this day.
+
 ## Not built yet
 
 ### Timing
