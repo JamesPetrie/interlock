@@ -1303,7 +1303,7 @@ Decided on 2026-12-11 (Peter):
   allowance. Peter asked the admins for 1 TB and Meta for access to the FP8
   copy (both 2026-12-11). The 1 TB is there since 2026-12-12. The access
   works since 2026-12-14 with the login Peter placed on the cluster that
-  day; the FP8 copy's download started then (17.5).
+  day; the FP8 copy was fetched and checked then (17.5).
 - **The hook.** VerInf's Maverick path has no place for our key and
   ciphertext claims (17.1). Peter: "I think PR 17 was created by Wayne for
   the demo, so not the ZKP people, if we need the same change for 400B, I
@@ -1733,6 +1733,14 @@ before the engine's copy was decided, so it covers both copies.
   the rate of the files of a few GB, below) and 34 min to check on eight
   cores. The site's settings name the directory (`IL_MAVERICK_GGUF`). The
   scratch storage then held 311 GB, so the FP8 copy fits beside it.
+  **2026-12-14:** the FP8 copy is on it too, beside the 4-bit one: CPU job
+  2255 with the download job, four streams, with the login Peter placed on
+  the cluster (the test agent's start; the token passed through nobody, the
+  hub's tool found it; the job's output read by me). 99 files,
+  416,789,663,336 bytes, at the commit below, each as the hub lists it (86
+  by sha256, the 13 small ones by their git hash); 84 min to fetch (about
+  83 MB/s) and 61 min to check on eight cores. The scratch storage holds
+  734 GB of its 1024 GiB now (the agent's reading).
 - **VerInf's loader reads the 4-bit copy from the scratch storage**
   (2026-12-12; the coding agent's CPU jobs 2011 to 2013 on the node for
   proofs, no GPU asked for; the outputs read by me). The index over the

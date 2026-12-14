@@ -171,8 +171,9 @@ side (finding 87; `stack_measurements.md`, Timing). The first GPU jobs at
 Beta 2 ran, each with Peter's go: the Maverick path's proofs of the toy
 model and of Llama-2-7b on one H100, and the engine test's rehearsal on two
 B300 (`verinf_open_points.md`, 17.2 and 17.5; `stack_measurements.md`,
-Proofs). The FP8 copy's download started with the login Peter placed on the
-cluster.
+Proofs). The FP8 copy is on the cluster, fetched with the login Peter placed
+there and checked against the hub's hashes; its engine test on two B300 is
+prepared and waits for the node, which another job holds.
 
 ## Not built yet
 
