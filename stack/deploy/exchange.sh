@@ -12,8 +12,10 @@
 # packet among them with its proofs; the progress file has a line for each challenge that is not an empty slot
 # verified. The frontend's log is then not read at all (a read from this node slows each later write of the
 # frontend's, and verify may send it thousands of challenges): zkp-prove.py names each proof job after its work
-# directory, and these go to $ZKP_WORK/exchange-<UTC time>, a directory of the run's own (ZKP_WORK default
-# ~/zkp-work), so that a job of the user's whose name is there is one of the run's proof jobs.
+# directory (a Maverick job: all carry the name ilstack-zkp-maverick, the work directory is the job's comment), and
+# these go to $ZKP_WORK/exchange-<UTC time>, a directory of the run's own (ZKP_WORK default ~/zkp-work; for Maverick
+# proofs the site's $IL_MAVERICK_WORK/zkp-work if it has one), so that a job of the user's whose name (Maverick:
+# comment) is there is one of the run's proof jobs.
 # Where each part runs: keygen, start.sh, the anchors, the one request (curl) and the /health reading where this
 # runs; verify, and the requests with REQUESTS above 1 (load.py once), each in a CPU job of its own (cpu-job.sh); the
 # pair, the engine and the proof jobs in jobs of theirs (start.sh, eng.sbatch, the frontend's prover command). verify
@@ -32,7 +34,8 @@
 # (zkp-check-<UTC time>-<pid of its zkp-verify-job.sh>) and numbered in the order found.
 # No step is tried twice: one that fails or runs out of time ends the run. Every way out, TERM, INT and HUP
 # included (kill the pid the first progress line names, on the host it names), cancels the engine job, each proof
-# job (their ids from the frontend's log; with VERIFY_N by name) and each check job (by name) and stops the pair; a
+# job (their ids from the frontend's log; with VERIFY_N by name, Maverick's by comment) and each check job (by name)
+# and stops the pair; a
 # step still running is ended with its process group, and its CPU job with it. It cancels no other job: jobs of
 # yours still queued at the end are listed in the progress file.
 # Settings (environment), besides those start.sh and the job scripts read (IL_*, tap.sh, MAX_NEW_TOKENS,
@@ -65,7 +68,10 @@
 #   PACKET        the packet of the response challenged, counted from one (default 1); taken from the frontend's
 #                 exchange line, and the run fails if the response has fewer; not with VERIFY_N
 #   VERIFY_N      positions drawn at random for verify to challenge, in place of PACKET (default: not set)
-#   ZKP_TL        each proof job's time limit in minutes (default 40), passed on to zkp-prove.py
+#   ZKP_DRIVER    zkp-prove.py's and zkp-verify.py's model: llama7b (default) or maverick (Llama 4 Maverick: the proof
+#                 jobs one at a time, whatever PROVER_WORKERS, the defaults marked Maverick below, and with the site's
+#                 IL_MAVERICK_WORK the proofs made, kept and fetched there); passed on
+#   ZKP_TL        each proof job's time limit in minutes (default 40; Maverick 300), passed on to zkp-prove.py
 #   ZKP_TIMEOUT   verify's --zkp-timeout: seconds to wait for the proofs, and for each check (default 3600, or more
 #                 as below)
 #   VERIFY_WAIT   seconds the verify with the proof may take, its job's time in the queue, proof jobs and checks
@@ -74,24 +80,33 @@
 #                 allow
 #   VERIFY_CORES, VERIFY_MEM    verify's job: cores, memory as srun's --mem (default 2 and 8G; 2 cores: verify
 #                 mostly waits, its proofs are made and checked in jobs of their own; many positions drawn take memory)
-#   PROVER_CMD, PROOF_DIR   fe.sbatch's (default deploy/verinf/zkp-prove.py and $IL_RUN/proofs)
-#   PROVER_WORKERS  fe.sbatch's: how many proof jobs the frontend has at once (default 1; 2: both proofs at once)
+#   PROVER_CMD, PROOF_DIR   fe.sbatch's (default deploy/verinf/zkp-prove.py and $IL_RUN/proofs; Maverick with the
+#                 site's IL_MAVERICK_WORK, $IL_MAVERICK_WORK/proofs); verify keeps the proofs it fetches in
+#                 $IL_RUN/vproofs (Maverick with IL_MAVERICK_WORK, $IL_MAVERICK_WORK/vproofs), and removes none
+#   PROVER_WORKERS  fe.sbatch's: how many proof jobs the frontend has at once (default 1; 2: both proofs at once;
+#                 Maverick's jobs wait for each other in the queue)
+#   PROVER_TIMEOUT  fe.sbatch's: seconds the frontend waits for one run of its prover command, from its start (default
+#                 3600, or more as below)
+#   PROVER_KEEP   fe.sbatch's: how many challenges' finished proofs the frontend keeps (default the frontend's 8;
+#                 Maverick 2)
 #   EXTRA, CO_EXTRA, FE_EXTRA   the jobs' further flags (default none): EXTRA all three's (the engine's too, so only a
 #                 flag that all take), CO_EXTRA co.sbatch's (compute only, e.g. --engine-timeout), FE_EXTRA
 #                 fe.sbatch's (the frontend only, e.g. --timeout, --retries)
-#   ZKP_VERIFY_TL each check job's time limit in minutes (default 15); the check jobs' other settings, ZKP_VERIFY_*,
-#                 are zkp-verify-job.sh's
+#   ZKP_VERIFY_TL each check job's time limit in minutes (default 15; Maverick 180); the check jobs' other settings,
+#                 ZKP_VERIFY_*, are zkp-verify-job.sh's
 #   ZKP_JOBS      verify's --zkp-jobs: how many checks run at once (default 1; 2: both proofs checked at once)
 #   CPU_JOB_PARTITION, CPU_JOB_NODE   cpu-job.sh's, for verify's and load.py's jobs (default the site's
 #                 IL_CPU_PARTITION, any node)
 # The engine's wait and the request must fit in ENG_TL (with VERIFY_N also two anchors), the waits after the pair's
 # start in TL (with VERIFY_N one anchor more), and the proof jobs' time limits in ZKP_TIMEOUT and VERIFY_WAIT, in
-# rounds of PROVER_WORKERS one after the other, each round at its full limit (two proofs with VERIFY_N); also a check
-# job's time limit in ZKP_TIMEOUT, and after the proofs those of their checks, in rounds of ZKP_JOBS, in VERIFY_WAIT;
-# it refuses otherwise. These count no job's time in the queue: that of verify's job and of load.py's counts against
-# its step's wait (VERIFY_WAIT, REQ_TIMEOUT + 10 s), that of a proof job nowhere, that of a check job against
-# ZKP_TIMEOUT (verify's wait for that check) but nowhere here.
-# Of TL, ENG_TL, ZKP_TIMEOUT and VERIFY_WAIT, one not set is its default or, if that is too short, the least that
+# rounds of PROVER_WORKERS one after the other (Maverick: one after the other), each round at its full limit (two
+# proofs with VERIFY_N); a proof job's time limit in PROVER_TIMEOUT (Maverick: those of PROVER_WORKERS jobs); also a
+# check job's time limit in ZKP_TIMEOUT, and after the proofs those of their checks, in rounds of ZKP_JOBS, in
+# VERIFY_WAIT; it refuses otherwise. These count no job's time in the queue: that of verify's job and of load.py's
+# counts against its step's wait (VERIFY_WAIT, REQ_TIMEOUT + 10 s), that of a proof job nowhere, that of a check job
+# against ZKP_TIMEOUT (verify's wait for that check) but nowhere here.
+# Of TL, ENG_TL, PROVER_TIMEOUT, ZKP_TIMEOUT and VERIFY_WAIT, one not set is its default or, if that is too short,
+# the least that
 # fits (TL and ENG_TL in whole minutes). It also refuses while an engine job of yours is queued (compute would reach
 # that one).
 IL_STACK="${IL_STACK:-$HOME/ilstack/stack}"
@@ -126,6 +141,7 @@ set -m                          # each step in a process group of its own, so th
 STEP=settings RESULT= CUR= TICK=: MARK=0 STATUS= TMPD=
 PAIR= FE= CO= FOUT= COUT= CO_UP= ENG= ENG_OFF= RUN_WORK=      # RUN_WORK: the run's own ZKP_WORK, once set (VERIFY_N)
 PROOFS=2 PROOF_NEXT=0 SENT=     # PROOFS: how many proofs the challenge takes (set with PACKET)
+MAV= BIG= MAV_JOB=ilstack-zkp-maverick ULINE='unexplained-information bound'   # MAV: Maverick proofs (ZKP_DRIVER)
 PJOB=() PLOG=() POFF=() PRAN=() PEND=() PU=() PFILE=() PGOT=()           # by proof, from 0: job id, log, ...
 CPREFIX= CJOB=() CNAME=() CRAN=() CEND=()       # the check jobs, from 0 in the order found: job id, name, ...
 JPREFIX=                        # the name of verify's and load.py's CPU jobs ahead of their pids
@@ -179,26 +195,35 @@ cancel_engine() {
   if gone "$ENG"; then note "engine: job $ENG had ended already"; else cancel "$ENG" "engine: job $ENG"; fi
   ENG_OFF=1                     # only now: a signal meanwhile leaves it to finish to cancel again
 }
-ours() {                        # ours NAME: with VERIFY_N, a proof job of the run's (named after its work directory);
+ours() {                        # ours NAME: with VERIFY_N, a proof job's work directory of the run's
   [ -n "$RUN_WORK" ] || return 1                                  # none before the run's own ZKP_WORK is set
   case "$1" in zkp-*) [ -e "$RUN_WORK/$1" ] || [ -e "$RUN_WORK/logs/$1.out" ] ;; *) return 1 ;; esac
+}
+queued_proofs() {               # queued_proofs [all]: with VERIFY_N, the run's proof jobs that wait or run (all: in any
+  local id name comment s=(-t PD,CF,R,S)     # state squeue lists), "<id> <work directory>" each, in the queue's order;
+  [ "${1:-}" != all ] || s=()   # a job is named after its work directory, a Maverick job ($MAV_JOB, one name for all)
+  squeue -h -u "$USER" "${s[@]}" -o "%i %j %k" 2>/dev/null | while read -r id name comment; do    # has it as its
+    if [ -n "$MAV" ]; then [ "$name" = "$MAV_JOB" ] || continue; name=$comment; fi                # comment
+    if ours "$name"; then echo "$id $name"; fi
+  done
+}
+job_named() {                   # job_named DIR: how the progress lines name the proof job of work directory DIR
+  if [ -n "$MAV" ]; then echo "$MAV_JOB, comment $1"; else echo "$1"; fi
 }
 find_proofs() {                 # with VERIFY_N: the run's proof jobs in the queue not seen yet, in the queue's order
   local id name i
   while read -r id name; do
-    ours "$name" || continue
     case " ${PJOB[*]} " in *" $id "*) continue ;; esac
     i=${#PJOB[@]}
     PJOB[i]=$id PLOG[i]="$ZKP_WORK/logs/$name.out"
-    note "$(proof_name "$i") job: $id ($name), log ${PLOG[i]}"
-  done < <(squeue -h -u "$USER" -t PD,CF,R,S -o "%i %j" 2>/dev/null)
+    note "$(proof_name "$i") job: $id ($(job_named "$name")), log ${PLOG[i]}"
+  done < <(queued_proofs)
 }
 cancel_proof() {                # each proof job only while it waits or runs: one that ended needs nothing
   local i id name n
   if [ -n "${VERIFY_N:-}" ]; then              # every one of the run's in the queue, seen before or not (by name)
-    squeue -h -u "$USER" -t PD,CF,R,S -o "%i %j" 2>/dev/null | while read -r id name; do
-      ours "$name" || continue
-      n="a proof job not seen before ($name)"
+    queued_proofs | while read -r id name; do
+      n="a proof job not seen before ($(job_named "$name"))"
       for i in "${!PJOB[@]}"; do [ "${PJOB[i]}" != "$id" ] || n=$(proof_name "$i"); done
       cancel "$id" "$n: job $id"
     done
@@ -270,7 +295,7 @@ watch_proof() {                 # what verify waits for, each phase of each proo
   fi
   for i in "${!PLOG[@]}"; do
     if [ -n "${PLOG[i]}" ] && [ -z "${PU[i]}" ] \
-       && line=$(grep -a -m1 'unexplained-information bound' "${PLOG[i]}" 2>/dev/null); then
+       && line=$(grep -a -m1 -F "$ULINE" "${PLOG[i]}" 2>/dev/null); then
       PU[i]=1 PROOF_NEXT=0      # the job's end, at the next look
       note "$(proof_name "$i") U: $line"
     fi
@@ -335,11 +360,12 @@ stop_pair() {                   # stop.sh, when pair.jobs still holds this run's
   fi
 }
 others() {                      # jobs of the user's still queued that are not this run's: listed, left alone
-  local mine=" $FE $CO $ENG ${PJOB[*]} " line name
+  local mine=" $FE $CO $ENG ${PJOB[*]} " line id name
+  if [ -n "${VERIFY_N:-}" ]; then                                                             # the proof jobs
+    while read -r id name; do mine+="$id "; done < <(queued_proofs all)
+  fi
   squeue -h -u "$USER" -o "%i %j %T %M %N" 2>/dev/null | while IFS= read -r line; do
     case "$mine" in *" ${line%% *} "*) continue ;; esac
-    name=${line#* } name=${name%% *}
-    if [ -n "${VERIFY_N:-}" ] && ours "$name"; then continue; fi                              # a proof job
     if [ -n "$CPREFIX" ]; then case "$line" in *" $CPREFIX-"*) continue ;; esac; fi           # a check job
     if [ -n "$JPREFIX" ]; then case "$line" in *" $JPREFIX-"*) continue ;; esac; fi           # verify's, load.py's
     note "queued, not this run's, left alone: $line"
@@ -395,22 +421,32 @@ read -ra ENGINE_ARG <<< "$ENGINE_ARGS"
 for w in "${ENGINE_ARG[@]}"; do
   case "$w" in [A-Za-z_]*=*) ;; *) fail "ENGINE_ARGS: $w is not KEY=VALUE" ;; esac
 done
-export WAIT="${WAIT:-300}" ZKP_TL="${ZKP_TL:-40}"
-export PROVER_CMD="${PROVER_CMD:-$IL_STACK/deploy/verinf/zkp-prove.py}" PROOF_DIR="${PROOF_DIR:-$IL_RUN/proofs}"
+export ZKP_DRIVER="${ZKP_DRIVER:-llama7b}"
+# The defaults of ZKP_TL and ZKP_VERIFY_TL are zkp-prove.py's and zkp-verify-job.sh's; BIG: the site's place for
+# large proofs, if it has one (Maverick's only); ULINE: how a proof log's U line starts (the driver's).
+case "$ZKP_DRIVER" in
+  llama7b) DEF_ZKP_TL=40 DEF_CHECK_TL=15 ;;
+  maverick) MAV=1 BIG="${IL_MAVERICK_WORK:-}" DEF_ZKP_TL=300 DEF_CHECK_TL=180 ULINE='[challenge] U = ' ;;
+  *) fail "ZKP_DRIVER=$ZKP_DRIVER: llama7b or maverick, please" ;;
+esac
+export WAIT="${WAIT:-300}" ZKP_TL="${ZKP_TL:-$DEF_ZKP_TL}"
+export PROVER_CMD="${PROVER_CMD:-$IL_STACK/deploy/verinf/zkp-prove.py}" PROOF_DIR="${PROOF_DIR:-${BIG:-$IL_RUN}/proofs}"
 export PROVER_WORKERS="${PROVER_WORKERS:-1}"
+if [ -n "$MAV" ]; then export PROVER_KEEP="${PROVER_KEEP:-2}"; fi          # the frontend's own: 8
 ZKP_JOBS="${ZKP_JOBS:-1}"
 ANCHOR_WAIT="${ANCHOR_WAIT:-300}" COMPUTE_WAIT="${COMPUTE_WAIT:-120}"
 ENG_WAIT="${ENG_WAIT:-360}" REQ_TIMEOUT="${REQ_TIMEOUT:-200}" REQUESTS="${REQUESTS:-1}"
 if [ -z "${VERIFY_N:-}" ]; then PACKET="${PACKET:-1}"
 elif [ -n "${PACKET:-}" ]; then fail "PACKET and VERIFY_N together: verify challenges the one or the other"; fi
 CHECK_CMD="$IL_STACK/deploy/verinf/zkp-verify-job.sh"        # each check in a CPU job of its own, beside verify's
-export ZKP_VERIFY_TL="${ZKP_VERIFY_TL:-15}" ZKP_VERIFY_NAME="zkp-check-${STEM##*exchange-}"
+export ZKP_VERIFY_TL="${ZKP_VERIFY_TL:-$DEF_CHECK_TL}" ZKP_VERIFY_NAME="zkp-check-${STEM##*exchange-}"
 CPREFIX=$ZKP_VERIFY_NAME CHECK_TL=$ZKP_VERIFY_TL JPREFIX="exchange-${STEM##*exchange-}"
 VERIFY_CORES="${VERIFY_CORES:-2}" VERIFY_MEM="${VERIFY_MEM:-8G}"
 LOAD_CORES="${LOAD_CORES:-8}" LOAD_MEM="${LOAD_MEM:-4G}"
 for v in ${TL:+TL} WAIT ANCHOR_WAIT COMPUTE_WAIT ${ENG_TL:+ENG_TL} ENG_WAIT REQ_TIMEOUT REQUESTS ZKP_TL \
          ${VERIFY_WAIT:+VERIFY_WAIT} ${PACKET:+PACKET} ${VERIFY_N:+VERIFY_N} ${ZKP_TIMEOUT:+ZKP_TIMEOUT} \
-         PROVER_WORKERS ZKP_JOBS ZKP_VERIFY_TL VERIFY_CORES LOAD_CORES \
+         PROVER_WORKERS ${PROVER_TIMEOUT:+PROVER_TIMEOUT} ${PROVER_KEEP:+PROVER_KEEP} \
+         ZKP_JOBS ZKP_VERIFY_TL VERIFY_CORES LOAD_CORES \
          TP ENG_GPUS ${ENG_CORES:+ENG_CORES}; do                                              # those not set: below
   case "${!v}" in ''|*[!0-9]*|0*) fail "$v=${!v}: a whole number above zero, please" ;; esac    # Slurm: 0 is no limit
 done
@@ -425,14 +461,25 @@ if [ "${PACKET:-}" = 1 ]; then PROOFS=1; else PROOFS=2; fi              # a late
 EW=$((ENG_WAIT + REQ_TIMEOUT)) ANCHORS=2                                  # what fits in ENG_TL; the anchors in TL
 if [ -n "${VERIFY_N:-}" ]; then                                         # VERIFY_N: one before the requests, and the
   EW=$((EW + 2 * ANCHOR_WAIT)) ANCHORS=3                                  # one after them, with the engine still up
-  export ZKP_WORK="${ZKP_WORK:-$HOME/zkp-work}/${STEM##*/}"               # the proof jobs found by name: see above
+  export ZKP_WORK="${ZKP_WORK:-${BIG:-$HOME}/zkp-work}/${STEM##*/}"       # the proof jobs found by name: see above
   RUN_WORK=$ZKP_WORK
 fi
 max() { local m=$1 v; for v; do [ "$v" -le "$m" ] || m=$v; done; echo "$m"; }
-PROUNDS=$(((PROOFS + PROVER_WORKERS - 1) / PROVER_WORKERS))     # the proof jobs, PROVER_WORKERS of them at once
+# The proof jobs run PROVER_WORKERS of them at once, Maverick's one at a time (one job name, singleton). CMDMIN: what
+# the frontend's wait for one run of its prover command (from the run's start) has to hold, one proof job, or with
+# Maverick's the PROVER_WORKERS ones whose runs start together, the last waiting for the others.
+PROUNDS=$(((PROOFS + PROVER_WORKERS - 1) / PROVER_WORKERS)) CMDMIN=$ZKP_TL                  # ROUNDS, ROUNDS2: how the
+ROUNDS="in rounds of PROVER_WORKERS ($PROVER_WORKERS) one after the other"                   # refusals below say it
+ROUNDS2="in rounds of PROVER_WORKERS ($PROVER_WORKERS) and of ZKP_JOBS ($ZKP_JOBS) one after the other"
+if [ -n "$MAV" ]; then
+  PROUNDS=$PROOFS CMDMIN=$((PROVER_WORKERS * ZKP_TL)) ROUNDS="one after the other (Maverick's, whatever PROVER_WORKERS)"
+  ROUNDS2="the proofs one after the other (Maverick's, whatever PROVER_WORKERS), the checks in rounds of ZKP_JOBS"
+  ROUNDS2="$ROUNDS2 ($ZKP_JOBS) one after the other"
+fi
 CROUNDS=$(((PROOFS + ZKP_JOBS - 1) / ZKP_JOBS))                 # their checks after them, ZKP_JOBS of them at once
 PMIN=$((PROUNDS * ZKP_TL)) VMIN=$((PROUNDS * ZKP_TL + CROUNDS * CHECK_TL))     # minutes: the proofs; and their checks
 # not set: the default or, if that is too short, the least that fits the checks below (TL in whole minutes)
+export PROVER_TIMEOUT="${PROVER_TIMEOUT:-$(max 3600 $((CMDMIN * 60)))}"      # the frontend's own default: 3600
 ZKP_TIMEOUT="${ZKP_TIMEOUT:-$(max 3600 $((PMIN * 60)) $((CHECK_TL * 60)))}"
 VERIFY_WAIT="${VERIFY_WAIT:-$(max 5400 $((VMIN * 60)))}"
 ENG_TL="${ENG_TL:-$(max 10 $(((EW + 59) / 60)))}"
@@ -440,17 +487,23 @@ W=$((WAIT + ANCHORS * ANCHOR_WAIT + COMPUTE_WAIT + ENG_WAIT + REQ_TIMEOUT + VERI
 export TL="${TL:-$(max 120 $(((W + 59) / 60)))}"
 for v in ZKP_TIMEOUT VERIFY_WAIT; do
   if [ "${!v}" -lt $((PMIN * 60)) ]; then
-    fail "$v (${!v} s) is shorter than the time limits of the $PROOFS proof job(s), in rounds of PROVER_WORKERS" \
-         "($PROVER_WORKERS) one after the other ($PROUNDS x ZKP_TL, $PMIN min)"
+    fail "$v (${!v} s) is shorter than the time limits of the $PROOFS proof job(s), $ROUNDS ($PROUNDS x ZKP_TL," \
+         "$PMIN min)"
   fi
 done
+if [ "$PROVER_TIMEOUT" -lt $((CMDMIN * 60)) ]; then                   # the frontend's wait for one prover command
+  if [ -n "$MAV" ]; then
+    fail "PROVER_TIMEOUT ($PROVER_TIMEOUT s) is shorter than the time limits of the proof jobs whose commands start" \
+         "together, Maverick's one after the other ($PROVER_WORKERS x ZKP_TL, $CMDMIN min)"
+  fi
+  fail "PROVER_TIMEOUT ($PROVER_TIMEOUT s) is shorter than a proof job's time limit (ZKP_TL, $ZKP_TL min)"
+fi
 if [ "$ZKP_TIMEOUT" -lt $((CHECK_TL * 60)) ]; then                    # it bounds each zkp-verify-job.sh too
   fail "ZKP_TIMEOUT ($ZKP_TIMEOUT s) is shorter than a check job's time limit (ZKP_VERIFY_TL, $CHECK_TL min)"
 fi
 if [ "$VERIFY_WAIT" -lt $((VMIN * 60)) ]; then
   fail "VERIFY_WAIT ($VERIFY_WAIT s) is shorter than the time limits of the $PROOFS proof job(s) and then of their" \
-       "check jobs, in rounds of PROVER_WORKERS ($PROVER_WORKERS) and of ZKP_JOBS ($ZKP_JOBS) one after the other" \
-       "($PROUNDS x ZKP_TL + $CROUNDS x ZKP_VERIFY_TL, $VMIN min)"
+       "check jobs, $ROUNDS2 ($PROUNDS x ZKP_TL + $CROUNDS x ZKP_VERIFY_TL, $VMIN min)"
 fi
 if [ "$EW" -gt $((ENG_TL * 60)) ]; then
   fail "ENG_WAIT + ${VERIFY_N:+2 * ANCHOR_WAIT + }REQ_TIMEOUT ($EW s) do not fit in the engine's time limit" \
@@ -472,7 +525,7 @@ VERIFY_JOB=(env CPU_JOB_NAME="$JPREFIX-verify" CPU_JOB_CORES="$VERIFY_CORES" CPU
             CPU_JOB_TL=$(((VERIFY_WAIT + 59) / 60)) bash "$IL_STACK/deploy/cpu-job.sh")
 LOAD_JOB=(env CPU_JOB_NAME="$JPREFIX-requests" CPU_JOB_CORES="$LOAD_CORES" CPU_JOB_MEM="$LOAD_MEM"
           CPU_JOB_TL=$(((REQ_TIMEOUT + 10 + 59) / 60)) bash "$IL_STACK/deploy/cpu-job.sh")
-VPROOFS="$IL_RUN/vproofs"
+VPROOFS="${BIG:-$IL_RUN}/vproofs"
 ZKP=(--zkp-verify "$CHECK_CMD" --model-hash "$MODEL_HASH" --proof-dir "$VPROOFS"
      --zkp-timeout "$ZKP_TIMEOUT" --zkp-jobs "$ZKP_JOBS")
 if [ -n "${VERIFY_N:-}" ]; then CHALLENGE="VERIFY_N $VERIFY_N (the times for $PROOFS proofs)"
@@ -481,10 +534,12 @@ say "settings: MODEL $MODEL, MODEL_HASH $MODEL_HASH, ENDPOINT $ENDPOINT, PROMPT 
     "ANCHOR_WAIT $ANCHOR_WAIT s," \
     "COMPUTE_WAIT $COMPUTE_WAIT s, ENG_TL $ENG_TL min, ENG_WAIT $ENG_WAIT s, REQ_TIMEOUT $REQ_TIMEOUT s," \
     "REQUESTS $REQUESTS, $CHALLENGE, ZKP_TL $ZKP_TL min, ZKP_TIMEOUT $ZKP_TIMEOUT s, VERIFY_WAIT $VERIFY_WAIT s," \
-    "PROVER_WORKERS $PROVER_WORKERS, ZKP_JOBS $ZKP_JOBS, ZKP_VERIFY_TL $CHECK_TL min;" \
+    "PROVER_WORKERS $PROVER_WORKERS, ZKP_JOBS $ZKP_JOBS, ZKP_VERIFY_TL $CHECK_TL min, ZKP_DRIVER $ZKP_DRIVER," \
+    "PROVER_TIMEOUT $PROVER_TIMEOUT s, PROVER_KEEP ${PROVER_KEEP:-8 (the frontend default)};" \
     "engine job: TP $TP, GPU_MEM $GPU_MEM, ENG_GPUS $ENG_GPUS, ENG_CORES ${ENG_CORES:-eng.sbatch default}," \
     "ENG_MEM ${ENG_MEM:-eng.sbatch default}, ENGINE_ARGS $ENGINE_ARGS;" \
-    "MAX_NEW_TOKENS ${MAX_NEW_TOKENS:-} PACKET_TOKENS ${PACKET_TOKENS:-}; ZKP_WORK ${ZKP_WORK:-};" \
+    "MAX_NEW_TOKENS ${MAX_NEW_TOKENS:-} PACKET_TOKENS ${PACKET_TOKENS:-}; ZKP_WORK ${ZKP_WORK:-}," \
+    "PROOF_DIR $PROOF_DIR, VPROOFS $VPROOFS;" \
     "CPU jobs $JPREFIX-*: verify's $VERIFY_CORES cores $VERIFY_MEM, load.py's $LOAD_CORES cores $LOAD_MEM"
 say "flags: EXTRA ${EXTRA:-}; CO_EXTRA ${CO_EXTRA:-}; FE_EXTRA ${FE_EXTRA:-}"
 say "your jobs now:"; squeue -u "$USER" -o "%i %j %T %M %N"
@@ -687,7 +742,7 @@ CH=$(step_grep '^challenge 1: ' | cut -c1-500) LAST=$(step_last)
 note "verify (exit $STATUS): $LAST"
 [ "$STATUS" = 0 ] || fail "verify exit $STATUS: $LAST"
 for ((i = 0; i < PROOFS; i++)); do
-  [ -n "${PU[i]}" ] || note "$(proof_name "$i") U: no 'unexplained-information bound' line in" \
+  [ -n "${PU[i]}" ] || note "$(proof_name "$i") U: no '$ULINE' line in" \
                             "${PLOG[i]:-a proof log (no line of its job in $FOUT)}"
 done
 

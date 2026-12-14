@@ -10,6 +10,7 @@ import itertools
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -890,9 +891,9 @@ def zkp(tmp_path):
                IL_RUN=str(tmp_path / "run"), ZKP_WORK=str(work), ZKP_TEST_REC=str(rec))
     cmd = [sys.executable, os.path.join(VERINF, "zkp-prove.py")]
 
-    def run(*args, **extra):
-        return subprocess.run(cmd + list(args), env=dict(env, **extra), cwd=tmp_path, capture_output=True, text=True,
-                              timeout=60)
+    def run(*args, **extra):                    # a setting given as None: not in the environment
+        return subprocess.run(cmd + list(args), env={k: v for k, v in dict(env, **extra).items() if v is not None},
+                              cwd=tmp_path, capture_output=True, text=True, timeout=60)
 
     def start(*args, **extra):
         return subprocess.Popen(cmd + list(args), env=dict(env, **extra), cwd=tmp_path, stdout=subprocess.PIPE,
@@ -996,6 +997,61 @@ def test_zkp_prove_refuses_before_submitting(zkp):
         for dry in ([], ["--dry-run"]):
             done = zkp.run(*dry, zkp.entry, zkp.proof, **extra)
             assert (done.returncode, done.stdout, done.stderr) == (1, "", f"zkp-prove: no proof: {why}\n"), extra
+    assert not zkp.work.exists() and os.listdir(zkp.rec) == []
+
+
+def test_zkp_prove_puts_maverick_proofs_in_the_sites_place(zkp):
+    """ZKP_WORK unset: Maverick's calls work under the site's IL_MAVERICK_WORK (zkp-work there), Llama-2-7b's in
+    ~/zkp-work whatever IL_MAVERICK_WORK says; ZKP_WORK set: there for both."""
+    big, home = zkp.tmp / "big", zkp.tmp / "home"
+    for driver, extra, where in (("maverick", {"IL_MAVERICK_WORK": str(big)}, big / "zkp-work"),
+                                 ("maverick", {}, home / "zkp-work"),
+                                 ("llama7b", {"IL_MAVERICK_WORK": str(big)}, home / "zkp-work"),
+                                 ("maverick", {"IL_MAVERICK_WORK": str(big), "ZKP_WORK": str(zkp.work)}, zkp.work)):
+        done = zkp.run(zkp.entry, zkp.proof, **dict({"ZKP_DRIVER": driver, "ZKP_WORK": None, "HOME": str(home)},
+                                                    **extra))
+        assert done.returncode == 0, done.stderr
+        given = zkp.sbatch()
+        name = given["export"]["ZKP_DIR"].rsplit("/", 1)[1]
+        assert given["export"]["ZKP_DIR"] == f"{where}/{name}"
+        assert f"--output={where}/logs/{name}.out" in given["argv"]
+        assert done.stderr == f"zkp-prove: job 4242 ({name}, with the packet), log {where}/logs/{name}.out\n"
+        os.unlink(zkp.proof)
+
+
+def test_zkp_prove_passes_further_sbatch_options(zkp):
+    """ZKP_SBATCH: its words, split as a shell would, after the command's own options and before --export, for both
+    drivers; one of the command's own options (long, with or without its value, or short), words that do not
+    start with an option, or a quote not closed: one line, nothing submitted, no directory made."""
+    work = str(zkp.work)
+    extra = "--constraint='h100 sxm' --qos=long -x gpu-9"
+    done = zkp.run(zkp.entry, zkp.proof, ZKP_DRIVER="maverick", ZKP_SBATCH=extra)
+    assert done.returncode == 0, done.stderr
+    given = zkp.sbatch()
+    name = given["export"]["ZKP_DIR"].rsplit("/", 1)[1]
+    assert given["argv"][8:] == ["--time=300", "--cpus-per-task=32", "--mem=200G", "--constraint=h100 sxm",
+                                 "--qos=long", "-x", "gpu-9",
+                                 f"--export=ALL,ZKP_DIR={work}/{name},ILK_APP={VERINF},ZKP_DRIVER=maverick",
+                                 os.path.join(VERINF, "zkp-prove.sbatch")]
+    os.unlink(zkp.proof)
+    assert zkp_dry(zkp, ZKP_SBATCH="--qos=long").endswith(
+        f" --time=40 --qos=long --export=ALL,ZKP_DIR={work}/zkp-NAME,ILK_APP={VERINF}\n")
+    assert zkp_dry(zkp, ZKP_SBATCH="") == zkp_dry(zkp)
+    shutil.rmtree(zkp.work)
+    own = "is zkp-prove.py's own (see its settings)"
+    for value, why in (("--time=5", f"ZKP_SBATCH: --time=5 {own}"),
+                       ("--qos=long --mem 10G", f"ZKP_SBATCH: --mem {own}"),
+                       ("-t5", f"ZKP_SBATCH: -t5 {own}"),
+                       ("-c 4", f"ZKP_SBATCH: -c {own}"),
+                       ("--export=NONE", f"ZKP_SBATCH: --export=NONE {own}"),
+                       ("--job-name=x", f"ZKP_SBATCH: --job-name=x {own}"),
+                       ("--mem-per-cpu=4G", f"ZKP_SBATCH: --mem-per-cpu=4G {own}"),
+                       ("--error=x.err", f"ZKP_SBATCH: --error=x.err {own}"),
+                       ("long --qos", "ZKP_SBATCH=long --qos does not start with an option"),
+                       ("--constraint='h100", "ZKP_SBATCH does not split (No closing quotation)")):
+        for drv in ("llama7b", "maverick"):
+            done = zkp.run(zkp.entry, zkp.proof, ZKP_DRIVER=drv, ZKP_SBATCH=value)
+            assert (done.returncode, done.stdout, done.stderr) == (1, "", f"zkp-prove: no proof: {why}\n"), value
     assert not zkp.work.exists() and os.listdir(zkp.rec) == []
 
 

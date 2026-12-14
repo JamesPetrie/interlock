@@ -4,8 +4,8 @@
 # TOKENIZER=mock or a HuggingFace name; MODEL_NAME is what /v1/models reports. MAX_NEW_TOKENS is the
 # deployment-wide response limit (the API's max_tokens may only lower it) and PACKET_TOKENS the tokens of every
 # response packet (0: none); both must match compute's and the engine's. The board's settings are tap.sh's.
-# PROVER_CMD, PROOF_DIR and PROVER_WORKERS, when set, become --prover-cmd, --proof-dir and --prover-workers (the
-# ZK prover, as one argument each).
+# PROVER_CMD, PROOF_DIR, PROVER_WORKERS, PROVER_TIMEOUT and PROVER_KEEP, when set, become --prover-cmd,
+# --proof-dir, --prover-workers, --prover-timeout and --prover-keep (the ZK prover, as one argument each).
 # EXTRA holds further flags and comes last, so it overrides; FE_EXTRA, flags for the frontend only (start.sh's
 # environment reaches both jobs), comes after it. The prover log is fresh per job (LOG_ID overrides).
 # INGRESS=user@host opens the reverse tunnel that puts the HTTP port on the ingress box; without it the API is
@@ -37,6 +37,8 @@ PROVER=()
 if [ -n "${PROVER_CMD:-}" ]; then PROVER+=(--prover-cmd "$PROVER_CMD"); fi
 if [ -n "${PROOF_DIR:-}" ]; then PROVER+=(--proof-dir "$PROOF_DIR"); fi
 if [ -n "${PROVER_WORKERS:-}" ]; then PROVER+=(--prover-workers "$PROVER_WORKERS"); fi
+if [ -n "${PROVER_TIMEOUT:-}" ]; then PROVER+=(--prover-timeout "$PROVER_TIMEOUT"); fi
+if [ -n "${PROVER_KEEP:-}" ]; then PROVER+=(--prover-keep "$PROVER_KEEP"); fi
 # on these VMs a pacer that sleeps sends late and slowly: it polls all the time and keeps one of the job's cores busy
 exec ilstack frontend --keys "$IL_KEYS" --interlock "$TAP" $IL_BOARD --release process --core auto \
   --tokenizer "${TOKENIZER:-mock}" --model-name "${MODEL_NAME:-mock}" --http 0.0.0.0:8000 \

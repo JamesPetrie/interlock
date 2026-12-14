@@ -1592,3 +1592,190 @@ def test_the_check_in_a_slurm_job(tmp_path):
     soon(lambda: f"--name={name}" in (jobs / "scancel.log").read_text().splitlines())
     soon(lambda: gone(job))
     soon(lambda: os.listdir(tmp) == [])
+
+
+# --- zkp-verify.py on a proof of Maverick's driver (ZKP_DRIVER=maverick) ----------------------------------------
+
+FIELD = (1 << 64) - (1 << 32) + 1
+SHA_H0 = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
+
+
+def driver_proof(path, ct_in, ct_out, key_hash, root_w, digest, positions=(1, 2), seq=4, sz=29761, s_b=4096,
+                 blocks=("blind", "w", "p1", "p2", "p3")):
+    """A proof file in proof_dump's layout, as the driver of job 2253's toy proof wrote it (the claims document
+    with cfg, claims and table_order; seeds, statement_digest, the proof with its blocks and roots first): of its
+    claims only those zkp-verify.py reads, the two AES streams' pins, the SHA-256 output's and the revealed sum of
+    the surprisals at `positions`; the toy's Sz and s_b by default (U 10.4824 bits over 2 tokens, as job 2253's)."""
+    def var(i):
+        return {"var": [i, 0]}
+
+    def scalars(xs):
+        return {"list": [{"scalar": x} for x in xs]}
+
+    def pin(data):
+        return {"op": "LinCombClaim", "fields": {"xs": {"list": [var(0)]}, "coefs": scalars([1]),
+                                                 "rhs": scalars(list(data)), "length": {"scalar": len(data)}}}
+    none = {"none": True}
+    claims = []
+    for ct in (ct_in, ct_out):
+        claims += [pin(b"".join((2 + j).to_bytes(4, "big") for j in range(-(-len(ct) // 16)))),
+                   pin([1, 2, 4, 8, 16, 32, 64, 128, 27, 54]), pin(ct)]
+    for h0, k in zip(SHA_H0, range(0, 32, 4)):
+        claims.append({"op": "LinCombClaim", "fields": {
+            "xs": {"list": [var(1), var(2)]}, "coefs": scalars([1 << 32, FIELD - 1]),
+            "rhs": scalars([(h0 - int.from_bytes(key_hash[k:k + 4], "big")) % FIELD]), "length": {"scalar": 1}}})
+    claims.append({"op": "InfoFinalizeClaim", "fields": {"surprisal": var(9), "s_b": {"scalar": s_b},
+                                                         "T": {"scalar": seq}}})
+    terms = [100 + i for i in range(len(positions))]
+    for t, p in zip(terms, positions):
+        claims.append({"op": "EmbeddingLookupClaim", "fields": {"x": var(t), "E": var(9), "d": {"scalar": 1},
+                                                                "token_ids": scalars([p])}})
+    acc = terms[0]
+    for k, t in enumerate(terms[1:]):
+        claims.append({"op": "AddClaim", "fields": {"a": var(acc), "b": var(t), "c": var(200 + k),
+                                                    "length": {"scalar": 1}, "public_rhs": none}})
+        acc = 200 + k
+    claims.append({"op": "AddClaim", "fields": {"a": var(acc), "b": none, "c": none, "length": {"scalar": 1},
+                                                "public_rhs": {"scalar": sz}}})
+    proof = {"blocks": list(blocks), **{"root_" + b: (root_w if b == "w" else "%064x" % i)
+                                        for i, b in enumerate(blocks)}, "q_irs": [], "p_0": []}
+    with open(path, "w") as f:
+        json.dump({"claims": {"cfg": {"ELL": 8192}, "claims": claims, "table_order": []},
+                   "seeds": {"s_op": "00", "s_bind": "00"}, "statement_digest": digest, "proof": proof,
+                   "python_accept": True}, f)
+
+
+VERIFY_PROOF = """\
+    import json, os, sys
+    # a stand-in for VerInf's verify_proof: its arguments kept; ACCEPT unless the root it is given is not the one
+    # the proof was made with (FAKE_ROOT): then its lines as verify_proof's own check of the weight root prints
+    # them (job 2296), and its exit status, as the real one's, 0 (FAKE_EXIT: another)
+    with open(os.environ["FAKE_CALLS"], "a") as f:
+        f.write(json.dumps(sys.argv[1:]) + "\\n")
+    if sys.argv[2] != os.environ["FAKE_ROOT"]:
+        print("  [OK ] statement_digest = trusted policy digest")
+        print("  [XX ] weight root = trusted enrolled root")
+        print("rust_verify: REJECT")
+        sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
+    print("rust_verify: ACCEPT")
+    """
+
+
+def test_the_verinf_verify_command_on_a_maverick_proof(tmp_path):
+    """zkp-verify.py with ZKP_DRIVER=maverick: the proof's weight root held to the enrolled one (the first line of
+    $IL_MAVERICK_ENROL/root) and verify_proof given that root and the proof's digest; accepted, U and the number of
+    tokens; each of the verifier's own values changed in turn (H1_in, H1_out, H2, the enrolled root) rejected by
+    its own check, before verify_proof runs; a proof without a weight block, no or a bad enrolment, an unknown
+    driver: rejects that say so. Llama-2-7b's reading (no ZKP_DRIVER) as before: verify_proof gets the proof's own
+    root."""
+    import hashlib
+    import subprocess
+    ct_in, ct_out, key = bytes(range(1, 9)), bytes(range(11, 19)), hashlib.sha256(b"a test key").digest()
+    root, digest = "2a" * 32, "ad" * 32
+    proof, values, enrol, calls_ = (tmp_path / n for n in ("proof.json", "values.json", "enrol", "calls.jsonl"))
+    driver_proof(proof, ct_in, ct_out, key, root, digest)
+    enrol.mkdir()
+    (enrol / "root").write_text(root + "\n")
+    exe = tmp_path / "verify_proof"
+    exe.write_text(f"#!{sys.executable}\n" + textwrap.dedent(VERIFY_PROOF))
+    exe.chmod(0o755)
+    honest = {"H1_in": hashlib.sha256(ct_in).hexdigest(), "H1_out": hashlib.sha256(ct_out).hexdigest(),
+              "H2": key.hex()}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("IL_", "ZKP_", "LIGERO_"))}
+    env.update(LIGERO_VERIFY_PROOF=str(exe), FAKE_CALLS=str(calls_), FAKE_ROOT=root, IL_MAVERICK_ENROL=str(enrol),
+               ZKP_DRIVER="maverick")
+
+    def check(vals=honest, path=proof, **extra):
+        values.write_text(json.dumps(vals))
+        n = len(calls_.read_text().splitlines()) if calls_.exists() else 0
+        done = subprocess.run([sys.executable, os.path.join(VERINF, "zkp-verify.py"), str(path), str(values)],
+                              env={k: v for k, v in dict(env, **extra).items() if v is not None}, capture_output=True,
+                              text=True, timeout=30)
+        ran = [json.loads(line) for line in calls_.read_text().splitlines()[n:]] if calls_.exists() else []
+        return done.returncode, done.stdout, done.stderr, ran
+
+    # accepted: U = Sz / (s_b ln 2) over the 2 response positions; verify_proof given the enrolled root
+    assert check() == (0, "U=10.482433376927842 tokens=2\n", "", [[str(proof), root, digest]])
+    # each of the verifier's own values changed: its own check rejects, verify_proof is not run
+    other = "ff" * 32
+    for vals, extra, why in (
+            (dict(honest, H1_in=other), {}, "the proof's request ciphertext is not the one of H1_in"),
+            (dict(honest, H1_out=other), {}, "the proof's response ciphertext is not the one of H1_out"),
+            (dict(honest, H2=other), {}, "the proof's key commitment is not H2"),
+            (honest, {"IL_MAVERICK_ENROL": str(tmp_path / "enrol2")},
+             "the proof's weight root is not the enrolled one")):
+        if "IL_MAVERICK_ENROL" in extra:
+            (tmp_path / "enrol2").mkdir()
+            (tmp_path / "enrol2" / "root").write_text(other + "\n")
+        assert check(vals, **extra) == (1, "", f"zkp-verify: REJECT: {why}\n", [])
+    # a proof made under another weight root, the enrolment unchanged: the same check, before verify_proof
+    driver_proof(tmp_path / "other.json", ct_in, ct_out, key, other, digest)
+    assert check(path=tmp_path / "other.json", FAKE_ROOT=other) == (
+        1, "", "zkp-verify: REJECT: the proof's weight root is not the enrolled one\n", [])
+    # no weight block; no enrolment, or one whose root is not 64 hex digits; another driver
+    driver_proof(tmp_path / "no-w.json", ct_in, ct_out, key, root, digest, blocks=("blind", "p1"))
+    (tmp_path / "bad").mkdir()
+    (tmp_path / "bad" / "root").write_text(root.upper() + "\n")
+    for path, extra, why in (
+            (tmp_path / "no-w.json", {},
+             "the proof has no weight block, so no weight root to hold to the enrolled one"),
+            (proof, {"IL_MAVERICK_ENROL": None},
+             "no enrolled weight root to hold the proof to: IL_MAVERICK_ENROL (deploy/site.sh) is not set"),
+            (proof, {"IL_MAVERICK_ENROL": str(tmp_path / "none")},
+             f"the enrolled weight root cannot be read ([Errno 2] No such file or directory: "
+             f"'{tmp_path / 'none' / 'root'}')"),
+            (proof, {"IL_MAVERICK_ENROL": str(tmp_path / "bad")},
+             f"the enrolled weight root {tmp_path / 'bad' / 'root'} is not one line of 64 hex digits"),
+            (proof, {"ZKP_DRIVER": "gguf"}, "ZKP_DRIVER=gguf is neither llama7b nor maverick")):
+        assert check(path=path, **extra) == (1, "", f"zkp-verify: REJECT: {why}\n", [])
+    # verify_proof's own reject (here: the proof says the enrolled root, its columns do not hash to it), its first
+    # failed check in the line: with exit status 0, as the real one's, and with another
+    for status in ("0", "1"):
+        assert check(FAKE_ROOT=other, FAKE_EXIT=status) == (
+            1, "", f"zkp-verify: REJECT: verify_proof does not accept the proof (exit status {status}; failed: weight "
+                   f"root = trusted enrolled root)\n", [[str(proof), root, digest]])
+    # Llama-2-7b's reading: no enrolment read, verify_proof given the proof's own root (here: another than enrolled)
+    assert check(path=tmp_path / "other.json", ZKP_DRIVER=None, IL_MAVERICK_ENROL=None, FAKE_ROOT=other) == (
+        0, "U=10.482433376927842 tokens=2\n", "", [[str(tmp_path / "other.json"), other, digest]])
+    assert check(path=tmp_path / "other.json", ZKP_DRIVER="llama7b", FAKE_ROOT=other)[:2] == (
+        0, "U=10.482433376927842 tokens=2\n")
+
+
+def test_the_check_job_of_a_maverick_proof(tmp_path):
+    """zkp-verify-job.sh with ZKP_DRIVER=maverick: Maverick's defaults (32 cores, 128G, 180 min), the settings
+    given still first; the driver in the check's environment; another driver: a reject and no job."""
+    import shutil
+    import subprocess
+    app, bin_, jobs, tmp, sites = (tmp_path / d for d in ("app", "bin", "jobs", "tmp", "sites"))
+    for d in (app, bin_, jobs, tmp, sites):
+        d.mkdir()
+    shutil.copy(os.path.join(VERINF, "zkp-verify-job.sh"), app)
+    shutil.copy(os.path.join(os.path.dirname(VERINF), "site.sh"), tmp_path)
+    (sites / "test-site.sh").write_text("IL_CPU_PARTITION=cpu-part\n")
+    check_ = JOB_CHECK.replace("json.dump([os.getcwd()] + sys.argv[1:], f)",
+                               'json.dump([os.getcwd(), os.environ.get("ZKP_DRIVER")] + sys.argv[1:], f)')
+    for where, body in ((app / "zkp-verify.py", check_), (bin_ / "srun", SRUN), (bin_ / "scancel", SCANCEL)):
+        where.write_text(f"#!{sys.executable}\n" + textwrap.dedent(body))
+        where.chmod(0o755)
+    (tmp_path / "c.proof").write_bytes(b"x")
+    (tmp_path / "c.json").write_text("{}\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("SLURM_", "ZKP_", "IL_"))}
+    env.update(FAKE_JOBS=str(jobs), TMPDIR=str(tmp), PATH=f"{bin_}{os.pathsep}{os.environ['PATH']}",
+               IL_SITE="test-site", ZKP_DRIVER="maverick")
+
+    def check(**extra):
+        done = subprocess.run([str(app / "zkp-verify-job.sh"), str(tmp_path / "c.proof"), str(tmp_path / "c.json")],
+                              env=dict(env, **extra), capture_output=True, text=True, timeout=30)
+        runs = (jobs / "srun.jsonl").read_text().splitlines() if (jobs / "srun.jsonl").exists() else []
+        return done, [json.loads(r)["opts"] for r in runs]
+
+    done, (opts,) = check()
+    assert (done.returncode, done.stdout, done.stderr) == (0, "U=12.5 tokens=3\n", "")
+    assert (opts["--cpus-per-task"], opts["--mem"], opts["--time"], opts["--partition"]) == (
+        "32", "128G", "180", "cpu-part")
+    assert json.loads((jobs / "check.json").read_text())[1] == "maverick"
+    done, (_, opts) = check(ZKP_VERIFY_CORES="30", ZKP_VERIFY_MEM="200G", ZKP_VERIFY_TL="240")
+    assert done.returncode == 0 and (opts["--cpus-per-task"], opts["--mem"], opts["--time"]) == ("30", "200G", "240")
+    done, runs = check(ZKP_DRIVER="gguf")
+    assert (done.returncode, done.stdout, done.stderr, len(runs)) == (
+        1, "", "zkp-verify-job: REJECT: ZKP_DRIVER=gguf is neither llama7b nor maverick\n", 2)

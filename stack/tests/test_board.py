@@ -848,18 +848,19 @@ echo "frontend up after ~1 s; clock: {}"
 """
 
 
-def exchange(tmp_path, stop_in_verify=False, **extra):
+def exchange(tmp_path, stop_in_verify=False, standin=(), start=EXCHANGE_START, **extra):
     """exchange.sh's run part (as its detached half: EXCHANGE_STEM set, the output into its log), with stand-ins for
     start.sh, stop.sh, submit.sh, Slurm, curl and ilstack: its exit status and its progress lines. stop_in_verify:
-    a TERM to it once verify runs."""
-    env = standins(tmp_path, squeue=NOTE, sacct=SACCT, scancel=OK, srun=CPU_SRUN, ilstack=EXCHANGE_ILSTACK,
-                   curl=EXCHANGE_CURL,
-                   python=f"import os, sys\nos.execv({sys.executable!r}, [{sys.executable!r}] + sys.argv[1:])\n")
+    a TERM to it once verify runs; standin: stand-ins in place of these (name: body); start: start.sh's."""
+    env = standins(tmp_path, **{**dict(squeue=NOTE, sacct=SACCT, scancel=OK, srun=CPU_SRUN, ilstack=EXCHANGE_ILSTACK,
+                                       curl=EXCHANGE_CURL, python=f"import os, sys\nos.execv({sys.executable!r}, "
+                                                                  f"[{sys.executable!r}] + sys.argv[1:])\n"),
+                                **dict(standin)})
     stack = tmp_path / "stack"
     (stack / "deploy").mkdir(parents=True)
     for name in ("dirs.sh", "site.sh", "tap.sh", "cpu-job.sh"):
         (stack / "deploy" / name).symlink_to(os.path.join(DEPLOY, name))
-    (stack / "deploy" / "start.sh").write_text(EXCHANGE_START)
+    (stack / "deploy" / "start.sh").write_text(start)
     (stack / "deploy" / "stop.sh").write_text(STOP)
     (stack / "deploy" / "submit.sh").write_text(f"#!{sys.executable}\n" + EXCHANGE_SUBMIT)
     (stack / "deploy" / "submit.sh").chmod(0o755)
@@ -1255,3 +1256,212 @@ def test_exchange_sh_challenges_positions_drawn_around_requests_at_once(tmp_path
     recs = [json.loads(line) for line in open(f"{stem}.jsonl")]
     assert sorted(r["i"] for r in recs if "i" in r) == [1, 2] and [r["health"] for r in recs if "health" in r] \
         == ["after the requests"]
+
+
+# --- exchange.sh with Maverick's proofs (ZKP_DRIVER maverick) ------------------------------------------------------
+
+@pytest.mark.parametrize("given, tl, zkp_tl, zkp_timeout, verify_wait, check_tl, prover_timeout", [
+    ({}, 507, 300, 18000, 28800, 180, 18000),
+    ({"PACKET": "2"}, 987, 300, 36000, 57600, 180, 18000),
+    # one at a time whatever PROVER_WORKERS: as many rounds as proofs; the frontend's wait holds the jobs whose
+    # commands start together
+    ({"PACKET": "2", "PROVER_WORKERS": "2"}, 987, 300, 36000, 57600, 180, 36000),
+    ({"PACKET": "2", "ZKP_JOBS": "2"}, 807, 300, 36000, 46800, 180, 18000),
+    ({"ZKP_TL": "240", "ZKP_VERIFY_TL": "120"}, 387, 240, 14400, 21600, 120, 14400),
+    ({"VERIFY_N": "8"}, 992, 300, 36000, 57600, 180, 18000),
+])
+def test_exchange_sh_sets_maverick_times(tmp_path, given, tl, zkp_tl, zkp_timeout, verify_wait, check_tl,
+                                         prover_timeout):
+    """ZKP_DRIVER maverick: ZKP_TL 300 and ZKP_VERIFY_TL 180 by default (zkp-prove.py's and zkp-verify-job.sh's), the
+    proof jobs one after the other, PROVER_TIMEOUT for the frontend's wait, the frontend keeping 2 proofs."""
+    last, settings = exchange_settings(tmp_path, ZKP_DRIVER="maverick", **given)
+    assert last == "FAILED at mac key: keygen exit 1: ", last
+    assert len(settings) == 1
+    assert f", TL {tl} min, " in settings[0]
+    assert f", ZKP_TL {zkp_tl} min, ZKP_TIMEOUT {zkp_timeout} s, VERIFY_WAIT {verify_wait} s, " in settings[0]
+    assert (f", ZKP_VERIFY_TL {check_tl} min, ZKP_DRIVER maverick, PROVER_TIMEOUT {prover_timeout} s, PROVER_KEEP 2;"
+            in settings[0])
+
+
+@pytest.mark.parametrize("given, refusal", [
+    ({"ZKP_DRIVER": "gguf"}, "ZKP_DRIVER=gguf: llama7b or maverick, please"),
+    ({"ZKP_DRIVER": "maverick", "PROVER_TIMEOUT": "17999"},
+     "PROVER_TIMEOUT (17999 s) is shorter than the time limits of the proof jobs whose commands start together, "
+     "Maverick's one after the other (1 x ZKP_TL, 300 min)"),
+    ({"ZKP_DRIVER": "maverick", "PACKET": "2", "PROVER_WORKERS": "2", "PROVER_TIMEOUT": "35999"},
+     "PROVER_TIMEOUT (35999 s) is shorter than the time limits of the proof jobs whose commands start together, "
+     "Maverick's one after the other (2 x ZKP_TL, 600 min)"),
+    ({"ZKP_DRIVER": "maverick", "PACKET": "2", "PROVER_WORKERS": "2", "ZKP_TIMEOUT": "35999"},
+     "ZKP_TIMEOUT (35999 s) is shorter than the time limits of the 2 proof job(s), one after the other (Maverick's, "
+     "whatever PROVER_WORKERS) (2 x ZKP_TL, 600 min)"),
+    ({"ZKP_DRIVER": "maverick", "PACKET": "2", "VERIFY_WAIT": "57599"},
+     "VERIFY_WAIT (57599 s) is shorter than the time limits of the 2 proof job(s) and then of their check jobs, the "
+     "proofs one after the other (Maverick's, whatever PROVER_WORKERS), the checks in rounds of ZKP_JOBS (1) one after "
+     "the other (2 x ZKP_TL + 2 x ZKP_VERIFY_TL, 960 min)"),
+    ({"ZKP_DRIVER": "maverick", "TL": "506"}, "WAIT + 2 * ANCHOR_WAIT + COMPUTE_WAIT + ENG_WAIT + REQ_TIMEOUT + "
+                                              "VERIFY_WAIT do not fit in the pair's time limit TL (506 min)"),
+    ({"PROVER_TIMEOUT": "2399", "PROVER_WORKERS": "2"},
+     "PROVER_TIMEOUT (2399 s) is shorter than a proof job's time limit (ZKP_TL, 40 min)"),
+    ({"PROVER_KEEP": "0"}, "PROVER_KEEP=0: a whole number above zero, please"),
+])
+def test_exchange_sh_refuses_proof_settings_that_do_not_fit(tmp_path, given, refusal):
+    last, settings = exchange_settings(tmp_path, **given)
+    assert (last, settings) == (f"FAILED at settings: {refusal}", [])
+    assert calls(tmp_path, "ilstack") == []
+
+
+@pytest.mark.parametrize("driver, big, verify_n", [
+    ("maverick", True, False), ("maverick", True, True), ("maverick", False, True), ("llama7b", True, True),
+    ("llama7b", False, False)])
+def test_exchange_sh_puts_maverick_proofs_in_the_sites_place(tmp_path, driver, big, verify_n):
+    """IL_MAVERICK_WORK (the site's) holds Maverick's proofs: the proof jobs' work (with VERIFY_N the run's own
+    under zkp-work), the frontend's and verify's; not set, and for Llama-2-7b, the places are the home's and the
+    run directory's, the frontend's wait and kept count its own (3600 s, 8)."""
+    given = dict(ZKP_DRIVER=driver, **({"IL_MAVERICK_WORK": str(tmp_path / "big")} if big else {}),
+                 **({"VERIFY_N": "8"} if verify_n else {}))
+    last, settings = exchange_settings(tmp_path, **given)
+    assert last == "FAILED at mac key: keygen exit 1: " and len(settings) == 1, (last, settings)
+    place = str(tmp_path / "big") if big and driver == "maverick" else None
+    work = f"{place or os.environ['HOME']}/zkp-work/exchange-test" if verify_n else ""
+    run = str(tmp_path / "run")
+    assert f"; ZKP_WORK {work}, PROOF_DIR {place or run}/proofs, VPROOFS {place or run}/vproofs;" in settings[0]
+    if driver == "llama7b":
+        assert ", ZKP_DRIVER llama7b, PROVER_TIMEOUT 3600 s, PROVER_KEEP 8 (the frontend default);" in settings[0]
+
+
+def test_the_frontend_job_takes_the_provers_wait_and_kept_count(tmp_path):
+    """fe.sbatch: PROVER_TIMEOUT and PROVER_KEEP become --prover-timeout and --prover-keep after the other prover
+    flags; not set, neither flag (the frontend's own defaults)."""
+    env = standins(tmp_path, hostname=HOSTNAME, ilstack=NOTE)
+    (tmp_path / "env" / "bin").mkdir(parents=True)
+    (tmp_path / "env" / "bin" / "activate").write_text("")
+    env.update(IL_ENV=str(tmp_path / "env"), IL_SUBMITTED="fe.sbatch", STANDIN_HOST="net-client", SLURM_JOB_ID="9",
+               PROVER_CMD="/p/zkp-prove.py", PROOF_DIR="/big/proofs", PROVER_WORKERS="1")
+    env = {k: v for k, v in env.items() if k not in ("PROVER_TIMEOUT", "PROVER_KEEP", "EXTRA", "FE_EXTRA")}
+    runs = [subprocess.run(["bash", os.path.join(DEPLOY, "fe.sbatch")], env=e, capture_output=True, text=True,
+                           timeout=30) for e in (env, dict(env, PROVER_TIMEOUT="18000", PROVER_KEEP="2"))]
+    assert [r.returncode for r in runs] == [0, 0], [r.stderr for r in runs]
+    plain, given = calls(tmp_path, "ilstack")
+    prover = ["--prover-cmd", "/p/zkp-prove.py", "--proof-dir", "/big/proofs", "--prover-workers", "1"]
+    assert plain[-len(prover) - 2:] == prover + ["--spin-us", "inf"]
+    assert given[-len(prover) - 6:] == prover + ["--prover-timeout", "18000", "--prover-keep", "2", "--spin-us", "inf"]
+
+
+QUEUE = NOTE + textwrap.dedent("""\
+    # squeue: the jobs of STANDIN_JOBS ({id: [name, comment]}), from verify's start also STANDIN_JOBS_LATER's, each
+    # running until cancelled; -j and -n pick, -o the fields asked for
+    a = sys.argv[1:]
+    o = a[a.index("-o") + 1]
+    jobs = json.loads(os.environ.get("STANDIN_JOBS", "{}"))
+    if os.path.exists(os.path.join(os.environ["IL_RUN"], "verify-started")):
+        jobs.update(json.loads(os.environ.get("STANDIN_JOBS_LATER", "{}")))
+    cancelled = [c[1] for c in map(json.loads, open(os.environ["STANDIN_LOG"]))
+                 if isinstance(c, list) and c[0] == "scancel"]
+    fields = {"%i": "{j}", "%j": "{name}", "%k": "{comment}", "%T": "RUNNING", "%N": "cpu-1", "%M": "1:00"}
+    for j, (name, comment) in jobs.items():
+        if j in cancelled or "-j" in a and j not in a[a.index("-j") + 1].split(",") \\
+                or "-n" in a and a[a.index("-n") + 1] != name:
+            continue
+        print(" ".join(fields[f].format(j=j, name=name, comment=comment) for f in o.split()))
+    """)
+PROOF_LOG = ("[challenge] U summed over 2 response positions\n"
+             "  unexplained-information bound: U = 36.0674 bits over 1077 scored output token(s)\n"
+             "[challenge] U = 10.4824 bits over 2 tokens = 5.2412 bits/token\n")
+EXCHANGE_PROOF = NOTE + textwrap.dedent("""\
+    # ilstack: keygen and anchor answer; verify: with --position, the frontend's line of the proof job 7005 in its log;
+    # with -n, the work directories of the proof jobs 7001 and 7002 in ZKP_WORK; the proof log (7005's, or 7002's)
+    # holds STANDIN_PROOF_LOG; the settings verify sees in verify.env
+    cmd = sys.argv[1]
+    run = os.environ["IL_RUN"]
+    if cmd == "keygen":
+        print("mac.key written")
+    if cmd == "anchor":
+        print("anchor: bucket 5000 at ...")
+    if cmd == "verify":
+        with open(os.path.join(run, "verify.env"), "w") as f:
+            json.dump({k: os.environ.get(k) for k in ("ZKP_DRIVER", "ZKP_WORK", "ZKP_VERIFY_TL", "ZKP_VERIFY_NAME",
+                                                      "IL_MAVERICK_WORK")}, f)
+        if "-n" in sys.argv:
+            work = os.environ["ZKP_WORK"]
+            os.makedirs(os.path.join(work, "logs"))
+            for name in ("zkp-aaaa0001", "zkp-aaaa0002"):
+                os.mkdir(os.path.join(work, name))
+            log = os.path.join(work, "logs", "zkp-aaaa0002.out")
+        else:
+            log = os.path.join(run, "zkp-bbbb0005.out")
+            with open(os.path.join(run, "fe-101.out"), "a") as f:
+                f.write("frontend: zkp-prove: job 7005 (zkp-bbbb0005, with the packet), log %s\\n" % log)
+        with open(log, "w") as f:
+            f.write(os.environ["STANDIN_PROOF_LOG"])
+        open(os.path.join(run, "verify-started"), "w").close()
+        print("challenge 1: bucket 5000 slot 3: packet 2 -> 1: VERIFIED; proof ACCEPTED")
+        print("1/1 verified; 1 of 1 packets proven")
+    """)
+
+
+@pytest.mark.parametrize("driver, job, uline", [
+    ("llama7b", ["zkp-bbbb0005", "(null)"],
+     "  unexplained-information bound: U = 36.0674 bits over 1077 scored output token(s)"),
+    ("maverick", ["ilstack-zkp-maverick", "zkp-bbbb0005"],
+     "[challenge] U = 10.4824 bits over 2 tokens = 5.2412 bits/token"),
+])
+def test_exchange_sh_follows_a_packets_proof_job_of_either_driver(tmp_path, driver, job, uline):
+    """PACKET: the proof job from the frontend's line in its log (the same for both drivers), its U line by the
+    driver's start (a log here with both drivers' lines), the job cancelled at the end by its id."""
+    rc, progress = exchange(tmp_path, standin={"squeue": QUEUE, "ilstack": EXCHANGE_PROOF}, ZKP_DRIVER=driver,
+                            STANDIN_JOBS_LATER=json.dumps({"7005": job}), STANDIN_PROOF_LOG=PROOF_LOG)
+    assert rc == 0, progress
+    log = tmp_path / "run" / "zkp-bbbb0005.out"
+    order = [next((i for i, line in enumerate(progress) if line == want), None) for want in (
+        f"proof job: frontend: zkp-prove: job 7005 (zkp-bbbb0005, with the packet), log {log}", f"proof U: {uline}",
+        "verify (exit 0): 1/1 verified; 1 of 1 packets proven", "proof: job 7005 cancelled",
+        "pair stopped: stop.sh exit 0", "done: 1/1 verified; 1 of 1 packets proven")]
+    assert None not in order and order == sorted(order), progress
+    assert [c[1] for c in calls(tmp_path, "scancel")] == ["7005"]
+    assert not [line for line in progress if line.startswith("queued")]
+
+
+def test_exchange_sh_finds_and_cancels_this_runs_maverick_proof_jobs_only(tmp_path):
+    """VERIFY_N with Maverick's proofs: the proof jobs found by their one name and their comment (a work directory
+    of the run's own ZKP_WORK, on the site's IL_MAVERICK_WORK), each cancelled at the end; another run's Maverick
+    job (its comment no work directory of this run's) and a job named after one of the run's work directories but
+    no Maverick job are listed and left alone; the U line by Maverick's start; the frontend and verify get the
+    driver, the places and the waits."""
+    big = tmp_path / "big"
+    mav = "ilstack-zkp-maverick"
+    start = EXCHANGE_START + ('env | grep -E "^(PROVER_[A-Z]*|PROOF_DIR|ZKP_DRIVER|ZKP_WORK|IL_MAVERICK_WORK)=" '
+                              '| sort > "$IL_RUN/start.env"\n')
+    rc, progress = exchange(tmp_path, standin={"squeue": QUEUE, "ilstack": EXCHANGE_PROOF}, start=start,
+                            ZKP_DRIVER="maverick", VERIFY_N="2", IL_MAVERICK_WORK=str(big), STANDIN_PROOF_LOG=PROOF_LOG,
+                            STANDIN_JOBS=json.dumps({"7001": [mav, "zkp-aaaa0001"], "7002": [mav, "zkp-aaaa0002"],
+                                                     "7009": [mav, "zkp-zzzz0009"],
+                                                     "7010": ["zkp-aaaa0001", "(null)"]}),
+                            STANDIN_JOBS_LATER=json.dumps({"7101": ["zkp-check-test-4321", "(null)"],
+                                                           "7102": ["exchange-test-verify-999", "(null)"]}))
+    assert rc == 0, progress
+    work = big / "zkp-work" / "exchange-test"
+    order = [next((i for i, line in enumerate(progress) if line == want), None) for want in (
+        f"proof 1 job: 7001 ({mav}, comment zkp-aaaa0001), log {work}/logs/zkp-aaaa0001.out",
+        f"proof 2 job: 7002 ({mav}, comment zkp-aaaa0002), log {work}/logs/zkp-aaaa0002.out",
+        "proof 2 U: [challenge] U = 10.4824 bits over 2 tokens = 5.2412 bits/token",
+        "verify (exit 0): 1/1 verified; 1 of 1 packets proven", "proof 1: job 7001 cancelled",
+        "proof 2: job 7002 cancelled", "check: job 7101 (zkp-check-test-4321) cancelled",
+        "pair stopped: stop.sh exit 0", f"queued, not this run's, left alone: 7009 {mav} RUNNING 1:00 cpu-1",
+        "queued, not this run's, left alone: 7010 zkp-aaaa0001 RUNNING 1:00 cpu-1",
+        "done: 1/1 verified; 1 of 1 packets proven")]
+    assert None not in order and order == sorted(order), progress
+    assert sorted(c[1] for c in calls(tmp_path, "scancel") if not c[1].startswith("--name=")) == [
+        "7001", "7002", "7101"]
+    assert not [line for line in progress if "7102" in line]
+    (job,) = cpu_jobs(tmp_path)
+    assert job[:5] == ("exchange-test-verify", "2", "8G", "960", "cpu")                  # VERIFY_WAIT 57600 s
+    cmd = job[5]
+    assert [cmd[cmd.index(o) + 1] for o in ("-n", "--proof-dir", "--zkp-timeout", "--zkp-jobs")] == [
+        "2", f"{big}/vproofs", "36000", "1"]
+    assert json.loads((tmp_path / "run" / "verify.env").read_text()) == {
+        "ZKP_DRIVER": "maverick", "ZKP_WORK": str(work), "ZKP_VERIFY_TL": "180", "ZKP_VERIFY_NAME": "zkp-check-test",
+        "IL_MAVERICK_WORK": str(big)}
+    assert (tmp_path / "run" / "start.env").read_text().splitlines() == [
+        f"IL_MAVERICK_WORK={big}", f"PROOF_DIR={big}/proofs", "PROVER_CMD=" + str(tmp_path / "stack" / "deploy" /
+                                                                                   "verinf" / "zkp-prove.py"),
+        "PROVER_KEEP=2", "PROVER_TIMEOUT=18000", "PROVER_WORKERS=1", "ZKP_DRIVER=maverick", f"ZKP_WORK={work}"]

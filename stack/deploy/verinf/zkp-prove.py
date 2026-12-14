@@ -11,7 +11,8 @@ it leaves to <proof-out>. Exit status 0 only with the proof there.
 Standard library only.
 
 Each call works in a private directory of its own under $ZKP_WORK (default
-~/zkp-work, on the shared home so that the job sees it): a copy of the entry
+~/zkp-work, on the shared home so that the job sees it; in maverick mode
+$IL_MAVERICK_WORK/zkp-work when the site sets IL_MAVERICK_WORK): a copy of the entry
 for the key module (ilk_crypto.py, through ILK_ENTRY) and the driver's
 arguments. The job removes the entry copy when the driver is done and this
 command removes the directory on its way out. If this command is killed (the
@@ -46,6 +47,10 @@ Settings (maverick's default after the slash):
                  set, sbatch --cpus-per-task)
   ZKP_MEM        the job's memory (default 96G, the job file's line / 200G;
                  when set, sbatch --mem)
+  ZKP_SBATCH     further sbatch options, split as a shell would (no
+                 expansion), put before --export (default none; e.g.
+                 --exclude=gpu-3 --qos=long); one that this command sets
+                 itself (--job-name, --time, --mem, ...) is refused
 The maverick defaults are upstream's figures for the full model (2026-08-06,
 one A100 80 GB, analysis/routed-projected-status.md), untried here: the
 witness pass, admission report, proof and the check in the job about 4 h 10
@@ -54,8 +59,9 @@ site's node for proofs must have that much), and the 64 GB the driver reserves
 for the proof file on the node's /tmp, which counts as job memory where /tmp
 is memory (the in-job check's own memory at that size is not among the
 figures, hence 200G); the check's 30 threads. A full-size proof is about 35
-GB: ZKP_WORK and <proof-out> then belong on storage that holds a few (the
-default ZKP_WORK is on the home). The 7B driver takes no gap_max, so the
+GB: ZKP_WORK and <proof-out> then belong on storage that holds a few, the
+site's IL_MAVERICK_WORK (on the same file system, the proof is linked to
+<proof-out>, not copied). The 7B driver takes no gap_max, so the
 table follows each run's data.
 
 --dry-run prints the driver's arguments and the submit.sh command and
@@ -82,6 +88,24 @@ MAVERICK = {"ZKP_T_QUERIES": "54", "ZKP_TL": "300", "ZKP_CPUS": "32", "ZKP_MEM":
 # A call's own Maverick job, found by its comment (the call's directory name, "$1") and cancelled
 CANCEL_OWN = ('for id in $(squeue --me -h -t PD,CF,R,S -o "%i %k" 2>/dev/null | '
               'awk -v c="$1" \'{ i = $1; sub(/^[^ ]* /, "") } $0 == c { print i }\'); do scancel "$id" 2>/dev/null; done')
+# sbatch options this command sets itself (or that would split the job's log), not taken from ZKP_SBATCH
+OWN_OPTIONS = ("--wait", "--parsable", "--job-name", "--dependency", "--comment", "--output", "--error", "--time",
+               "--cpus-per-task", "--mem", "--mem-per-cpu", "--mem-per-gpu", "--export")
+OWN_SHORT = ("-W", "-J", "-d", "-o", "-e", "-t", "-c")
+
+
+def extra_options(text):
+    """ZKP_SBATCH's words; Refused for one this command sets itself."""
+    try:
+        words = shlex.split(text)
+    except ValueError as e:
+        raise Refused("ZKP_SBATCH does not split (%s)" % e)
+    if words and not words[0].startswith("-"):
+        raise Refused("ZKP_SBATCH=%s does not start with an option" % text)
+    for w in words:
+        if any(w == o or w.startswith(o + "=") for o in OWN_OPTIONS) or any(w.startswith(o) for o in OWN_SHORT):
+            raise Refused("ZKP_SBATCH: %s is zkp-prove.py's own (see its settings)" % w)
+    return words
 
 
 class Refused(Exception):
@@ -204,8 +228,15 @@ def main(argv):
         print("zkp-prove: no proof: ZKP_MEM=%s is not a size for sbatch --mem (a whole number above zero, then K, M, "
               "G or T)" % mem, file=sys.stderr)
         return 1
+    try:
+        extra = extra_options(os.environ.get("ZKP_SBATCH", ""))
+    except Refused as e:
+        print("zkp-prove: no proof: %s" % e, file=sys.stderr)
+        return 1
 
-    root = os.path.abspath(os.path.expanduser(os.environ.get("ZKP_WORK", "~/zkp-work")))
+    big = os.environ.get("IL_MAVERICK_WORK") if mav else None          # the site's place for large proofs
+    root = os.path.abspath(os.path.expanduser(os.environ.get(
+        "ZKP_WORK", os.path.join(big, "zkp-work") if big else "~/zkp-work")))
     logs = os.path.join(root, "logs")
     os.makedirs(logs, mode=0o700, exist_ok=True)
     work = tempfile.mkdtemp(prefix="zkp-", dir=root)            # mode 0700
@@ -217,6 +248,7 @@ def main(argv):
     submit += ["--output=" + log, "--time=" + limit]
     submit += ["--cpus-per-task=" + cpus] if cpus is not None else []
     submit += ["--mem=" + mem] if mem is not None else []
+    submit += extra
     submit += ["--export=ALL,ZKP_DIR=%s,ILK_APP=%s" % (work, HERE) + (",ZKP_DRIVER=maverick" if mav else "")]
     cancel = CANCEL_OWN if mav else 'scancel --name="$1" 2>/dev/null'
     job = None

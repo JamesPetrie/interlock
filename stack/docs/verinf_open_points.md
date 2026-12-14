@@ -1514,7 +1514,15 @@ The assistant's additions, 2026-12-11, for when the asks are collected:
 - proofs on one enrolment run one at a time, and an enrolment serves a
   limited number of them (17.4, point 8): what is intended for several
   provers working side by side on one model;
-- the sampled-audit mode's fixed claim count.
+- the sampled-audit mode's fixed claim count;
+- added 2026-12-14: `verify_proof` ends with status 0 when it rejects; the
+  verdict is only in its last line (17.4, the caller's side);
+- added 2026-12-14: which engine they see serving the model a proof is made
+  of. "The exact same model for the workload and the ZKP" (James) gives the
+  same file; an engine on it still computes in floating point where the
+  proof computes in fixed point, so some served tokens will not be the
+  proof's first choice and U charges them (17.6; how often is not measured
+  on the model).
 
 #### 17.4 Between the toy test and a proof of one of our packets
 
@@ -1530,7 +1538,9 @@ The agent's list, checked by me only where said:
 - the stack's side for another model (17.5), and the scripts under
   `deploy/verinf` that go through VerInf's Llama-2-7b path: a Maverick
   mode is built for the proof and checked without a GPU (below);
-- our `zkp-verify.py` has not read a Maverick proof.
+- our `zkp-verify.py` reads a Maverick proof since 2026-12-14, the toy one
+  (the caller's side, below); a proof of the full size has not been made
+  here.
 
 **What the driver wants before a proof.** The agent's study of 2026-12-11;
 the driver's and the gate's lines read by me. The times are upstream's for
@@ -1576,7 +1586,11 @@ shows in the pass for the public bound.
 **The model's root** reaches the check as on Llama-2-7b today, from the
 prover's side, an honest prover assumed (points 8 and 9). New on Maverick:
 there is an enrolment's root to hold, and it changes when the model is
-enrolled again.
+enrolled again. Since 2026-12-14 `zkp-verify` holds a Maverick proof to
+that root (the caller's side, below): the one line the enrolment job wrote
+beside its file, standing in for the runbook's record "in verifier
+policy". The line is still written on the prover's side, so point 8 stays
+as it is, and so does point 9: the statement is the prover's own.
 
 **The stack's scripts.** A Maverick mode for the proof scripts under
 `deploy/verinf`, built on 2026-12-11 by the coding agent; the change and
@@ -1627,21 +1641,83 @@ for the two drivers: nothing of it has run against the real driver.
   (the agent's reading of the scheduler's settings: the limit is the
   cgroup's, which drops such pages before it kills a job).
 
+**The caller's side.** What stands between a finished Maverick proof and
+verify's verdict, built on 2026-12-14 by the coding agent without a GPU.
+The change and its tests read in full by me; the whole suite passes in my
+run (445 tests). The check itself ran against the real `verify_proof` on
+the toy proof; the rest is checked against stand-ins for Slurm only.
+
+- **The check.** `ZKP_DRIVER=maverick` on `zkp-verify.py` too. It reads
+  the enrolment's root, and of the enrolment's directory only that line;
+  rejects a proof whose own weight root is another one, before anything
+  that takes time; and hands the enrolled root to `verify_proof`. The
+  other checks are the Llama-2-7b reading's: the two ciphertexts against
+  `H1_in` and `H1_out`, the key commitment against `H2`, the charged
+  positions against the response's, and U from the sum the proof reveals.
+  The statement digest it hands to `verify_proof` is the proof's own
+  (point 9).
+- **Tried on the toy proof** of job 2253 with the real `verify_proof` (CPU
+  jobs 2296 to 2298; their records and the scheduler's lines read by me,
+  no GPU in any of the three). Accepted, with the U the prove job printed
+  (10.48 bits over 2 tokens). With `H1_in`, `H1_out`, `H2` or the enrolled
+  root changed in turn: rejected by that value's own check, before
+  `verify_proof` runs. With `verify_proof` itself given another root or
+  another digest: rejected, the line naming its failed check. The same
+  proof through the check job, `zkp-verify-job.sh`: accepted. The toy
+  stands in for the model, the keys (test vectors) and the enrolment; the
+  driver, the proof's layout and the verifier are those of a real run.
+- **`verify_proof` ends with status 0 when it rejects** (found in these
+  jobs): its verdict is its last line. `zkp-verify` asked for both from
+  the start, status 0 and the accepting line, so it rejects as it should;
+  a caller that read the status alone would accept. One for the list in
+  17.3.
+- **A proof of the full size.** `zkp-verify` reads the claims and the few
+  values after them, not the whole file; `verify_proof` reads it whole.
+  The check job's Maverick defaults are 32 cores, 128 GB and 180 min,
+  from upstream's one check of a full proof (1 h 51 min on 30 threads, on
+  a machine of 129 GB; its memory is not given). Not tried.
+- **The waits.** A Maverick proof job's limit now reaches every wait above
+  it: the frontend's wait for its prover command (a setting of
+  `exchange.sh` and `fe.sbatch` now), verify's wait for the proofs and for
+  each check, and the limits of the run's jobs. `exchange.sh` works them
+  out, the proofs one after the other whatever the number of workers, and
+  refuses settings that do not fit. As for Llama-2-7b, none of them counts
+  a proof job's time in the queue. One packet's challenge at the defaults
+  gives the pair's jobs 507 min.
+- **Finding the jobs.** `exchange.sh` finds a run's Maverick proof jobs by
+  the shared name and their comment, and cancels those only; another run's
+  Maverick job is listed and left alone.
+- **Where the proofs go.** A site setting, `IL_MAVERICK_WORK`, here a
+  directory on the scratch: the calls' work directory, the frontend's
+  kept proofs and the ones verify fetches are under it, on one file
+  system, so that a finished proof is linked and not copied. The board's
+  client node sees the scratch (a one-minute CPU job there, mine,
+  2026-12-14). In a Maverick run the frontend keeps two challenges' proofs
+  where it keeps eight otherwise (`--prover-keep`); verify removes none of
+  those it fetched.
+- **Further Slurm options** for a proof job from the caller
+  (`ZKP_SBATCH`), to keep it off a node, say. Those the command sets
+  itself are refused.
+
 Left for later, mine:
 
-- `zkp-verify` has not read a Maverick proof: it reads the claims out of a
-  proof of tens of GB and runs for hours, where it is sized for minutes
-  now. The toy proof to build its reading on is kept since 2026-12-14
-  (17.2). The
-  check then runs twice, in the prove job and in `zkp-verify`; to settle
-  before the full size.
-- The caller's wait. `exchange.sh` and the frontend wait 3600 s for a
-  proof by default; a Maverick job is some four hours, plus its wait in
-  the queue behind another one.
-- `exchange.sh` finds and cancels a run's proof jobs by their names, which
-  the Maverick jobs no longer carry.
-- Where proofs of tens of GB go: the calls' work directory is on the home
-  by default, and the frontend keeps its last eight proofs.
+- The check runs twice, in the prove job (`interlock_challenge.py` has no
+  way to leave it out) and in `zkp-verify`: at the full size some two
+  hours more per challenge, spent in the prove job, which holds a GPU for
+  them. Kept for the first proof, where the in-job check tells a bad proof
+  from a bad hand-over; to settle with that run's figures.
+- The full size is untried on the caller's side too: `zkp-verify`'s
+  reading, `verify_proof`'s memory and time, a proof of tens of GB going
+  from the frontend to verify over HTTP, and the room on the scratch (each
+  challenge leaves the frontend's copy and verify's; verify's stay).
+- A Maverick challenge outlasts a board session at upstream's times: the
+  prove job with its check and then ours are near six hours after the
+  exchange, and the design on the board goes silent about four hours
+  after its start. What the frontend and verify do then is being looked
+  at (2026-12-14).
+- One job name for all Maverick jobs: a second run's proofs, or an
+  enrolment, wait behind the first run's. Meant so for one enrolment; a
+  limit once several runs share the cluster.
 - Which clone `IL_VERINF` names (settled 2026-12-12, mine): the hook is on
   a branch of its own, not in the `vcf-integration` clone the site's layout
   points to. The Maverick jobs, enrolment and proofs, are submitted with

@@ -16,6 +16,9 @@
 #                  maverick.wcommit (the prover's seed among it: mode 0600, never printed or copied into logs or
 #                  records) and root (its weight root, one line of hex); the directory is 0700 (default
 #                  ~/ilstack/maverick-enrolment)
+#   IL_MAVERICK_WORK   where the Maverick proofs (tens of GB each) are made, kept and fetched: under it zkp-work
+#                  (zkp-prove.py's ZKP_WORK), proofs (the frontend's) and vproofs (verify's), one file system, so
+#                  that a proof is linked, not copied (default empty: the home's places, as for Llama-2-7b's)
 #   IL_FPE         FlashPro Express, the board's programming tool, on the programmer node (default ~/fpe/Libero)
 # Everything it sets is exported, IL_SITE too (a relative path as an absolute one), so that jobs submitted from here
 # find the same. Returns 1 with one line on standard error when IL_SITE is unset or names no site file, or a line of
@@ -66,4 +69,5 @@ export IL_VERINF="${IL_VERINF:-$HOME/VerInf-il}"
 export IL_VERINF_ENV="${IL_VERINF_ENV:-$HOME/VerInf/venv}"
 export IL_MAVERICK_GGUF="${IL_MAVERICK_GGUF:-}"
 export IL_MAVERICK_ENROL="${IL_MAVERICK_ENROL:-$HOME/ilstack/maverick-enrolment}"
+export IL_MAVERICK_WORK="${IL_MAVERICK_WORK:-}"
 export IL_FPE="${IL_FPE:-$HOME/fpe/Libero}"

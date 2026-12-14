@@ -138,7 +138,10 @@ the hook ties the request to it without showing it, from the second token
 on (Peter, 2026-12-11; that upstream has no such tie goes to the ZKP people
 as a gap). The driver's path for a challenged packet is written. It has
 proven a toy-size model, and Llama-2-7b as before the change, and nothing
-of the full model yet (`verinf_open_points.md`, 17). Until a Maverick proof
+of the full model yet (`verinf_open_points.md`, 17). The stack's side of
+such a challenge is written too: the proof job's three steps, the waits
+above it, where proofs of that size go, and the check, which reads the toy
+model's proof and holds it to the enrolment (17.4). Until a Maverick proof
 of one of our packets is accepted, a challenge on a Maverick response ends
 at the opening. The engine test was rehearsed with a small Llama chat model
 on two B300 of the node the FP8 test uses, and passed (2026-12-14). The
@@ -177,7 +180,11 @@ Proofs). The FP8 copy is on the cluster, fetched with the login Peter placed
 there and checked against the hub's hashes, and its engine test passed on
 two B300 with Peter's go: vLLM loads the model and answers a request the
 same way twice. Its rate with many requests at a time is not measured, and
-nothing of Maverick has gone through the board yet.
+nothing of Maverick has gone through the board yet. Without a GPU, the
+check of a Maverick proof was built and tried on the toy model's proof,
+and the scripts of a run were taught a Maverick challenge's length. At
+upstream's times such a challenge takes longer than a board session lasts
+(`verinf_open_points.md`, 17.4).
 
 ## Not built yet
 

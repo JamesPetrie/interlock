@@ -14,11 +14,23 @@ Exit status 0, with `U=<bits> tokens=<n>` as its only output, only when all hold
   itself (its weight root and statement digest, as the driver's
   DEMO_SELF_POLICY): an honest prover is assumed and the model is not bound.
 
+ZKP_DRIVER says whose proof it is, as for zkp-prove.py: llama7b (the
+default, as above) or maverick, a proof of Llama 4 Maverick's driver
+(zkp-prove.py's Maverick mode). For a Maverick proof the weight root is the
+enrolment's, the first line of $IL_MAVERICK_ENROL/root (64 hex digits, as
+verinf/zkp-enrol.sbatch writes it and zkp-prove.sbatch reads it; nothing
+else in that directory is read): the proof's own weight root must be that
+one, and verify_proof gets the enrolled root, so the weights are bound. The
+statement digest is still the proof's own (verify_proof recomputes it from
+the claims and their block order): which claims are proven, the model's
+structure among them, is the prover's. The other checks are the same.
+
 Otherwise exit status 1 and one line on standard error saying why: a reject.
 A proof that was not checked is rejected the same way, the line saying why:
 verify_proof is not known, cannot be run or was ended by a signal (out of
 memory, say), the files cannot be read, the command line is not two files,
-or an error of this command's own.
+ZKP_DRIVER is neither, the enrolled root cannot be read, or an error of
+this command's own.
 
 U and n come from the proof: n is the number of positions, U = Sz / (s_b ln 2),
 with Sz the one value the proof reveals (the sum of the surprisals) and s_b
@@ -29,7 +41,9 @@ checked: nothing in the proof corresponds to it.
 LIGERO_VERIFY_PROOF names verify_proof (default
 $IL_VERINF/verifier/target/release/verify_proof, IL_VERINF the VerInf
 clone of deploy/site.sh; with neither set, a reject).
-Standard library only.
+The proof file is not read whole: its claims (a small part of it, tens of
+MB on the toy model) and the few values after them only; verify_proof reads
+it all. Standard library only.
 """
 import hashlib
 import json
@@ -46,6 +60,7 @@ SHA256_H0 = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b056
 AES_RCON = [1, 2, 4, 8, 16, 32, 64, 128, 27, 54]
 CTR_START = 2                                       # ilstack/crypto.py: a stream's first block counter
 HEX32 = re.compile(r"[0-9a-f]{64}\Z")
+DRIVERS = ("llama7b", "maverick")                   # zkp-prove.py's
 
 
 class Reject(Exception):
@@ -272,15 +287,45 @@ def _value(values, name):
     return v.lower()
 
 
+def driver():
+    d = os.environ.get("ZKP_DRIVER") or "llama7b"
+    if d not in DRIVERS:
+        raise Reject("ZKP_DRIVER=%s is neither llama7b nor maverick" % d)
+    return d
+
+
+def enrolled_root():
+    """The Maverick weight root of the enrolment: the first line of
+    $IL_MAVERICK_ENROL/root. Only that file is read (the enrolment's other
+    file holds the prover's seed)."""
+    where = os.environ.get("IL_MAVERICK_ENROL")
+    if not where:
+        raise Reject("no enrolled weight root to hold the proof to: IL_MAVERICK_ENROL (deploy/site.sh) is not set")
+    path = os.path.join(where, "root")
+    try:
+        with open(path) as f:
+            line = f.readline().strip()
+    except OSError as e:
+        raise Reject("the enrolled weight root cannot be read (%s)" % e)
+    if not HEX32.match(line):
+        raise Reject("the enrolled weight root %s is not one line of 64 hex digits" % path)
+    return line
+
+
 def check(proof, values_path):
     """(U bits, tokens) of an accepted proof; Reject otherwise. The cheap
     checks first, verify_proof last."""
+    trusted = enrolled_root() if driver() == "maverick" else None
     with open(values_path) as f:
         values = json.load(f)
     if not isinstance(values, dict):
         raise Reject("the values are not an object")
     h1_in, h1_out, h2 = _value(values, "H1_in"), _value(values, "H1_out"), _value(values, "H2")
     claims_doc, digest, root_w = read_proof(proof)
+    if trusted is not None and root_w is None:
+        raise Reject("the proof has no weight block, so no weight root to hold to the enrolled one")
+    if trusted is not None and root_w != trusted:
+        raise Reject("the proof's weight root is not the enrolled one")
     claims = claims_doc["claims"]
     ct_in, ct_out = ciphertexts(claims)
     if hashlib.sha256(ct_in).hexdigest() != h1_in:
@@ -295,7 +340,7 @@ def check(proof, values_path):
         raise Reject("the proof charges positions %s of %d, not the response's %d..%d of %d"
                      % (_span(positions), seq, r - 1, r + n - 2, r + n))
     del claims, claims_doc
-    verify_proof(proof, root_w, digest)
+    verify_proof(proof, trusted or root_w, digest)
     return sz / (s_b * math.log(2.0)), len(positions)
 
 

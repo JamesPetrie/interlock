@@ -517,7 +517,7 @@ async def frontend(a) -> None:
             from .zkp import Prover
             prover = Prover(params, store, shlex.split(a.prover_cmd),
                             a.proof_dir or tempfile.mkdtemp(prefix="ilstack-proofs-"), timeout=a.prover_timeout,
-                            workers=a.prover_workers)
+                            keep=a.prover_keep, workers=a.prover_workers)
             log.info("frontend: proofs by `%s`, kept in %s", a.prover_cmd, prover.directory)
         app = create_app(fe, tokenizer, a.model_name, keys, prover=prover)
         host, port = _hostport(a.http)
@@ -669,7 +669,7 @@ def _position(s: str) -> tuple[int, int]:
 
 
 def _whole(s: str) -> int:
-    """A whole number from 1 on, as --prover-workers and --zkp-jobs take it."""
+    """A whole number from 1 on, as --prover-workers, --prover-keep and --zkp-jobs take it."""
     try:
         if int(s) >= 1:
             return int(s)
@@ -1484,6 +1484,8 @@ def main(argv=None) -> None:
     f.add_argument("--prover-workers", type=_whole, default=1, help="how many runs of the prover command go at once: "
                    "with more than one, a later packet's two entries run side by side, and so do the entries of the "
                    "challenges after it; with one (the default), one after the other")
+    f.add_argument("--prover-keep", type=_whole, default=8, help="how many finished proofs stay in --proof-dir; "
+                   "older ones are removed (default 8)")
     _add_format(f)
 
     an = sub.add_parser("anchor", help="anchors against a frontend, written to the anchor log: one a run, or one each "

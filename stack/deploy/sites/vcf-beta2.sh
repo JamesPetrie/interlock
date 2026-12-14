@@ -41,6 +41,11 @@ IL_CUDA_HOME=$HOME/VerInf/venv/lib/python3.14/site-packages/nvidia/cu13
 # of unsloth/Llama-4-Maverick-17B-128E-Instruct-GGUF at 41032e5471dd6ea5b349062d978626215d6c5bba (2026-12-12).
 IL_MAVERICK_GGUF=/scratch/$USER/models/Llama-4-Maverick-17B-128E-Instruct-GGUF/UD-Q4_K_XL
 
+# Where the Maverick proofs are made, kept and fetched (tens of GB each; the home holds 100 GiB): on the scratch
+# (1024 GiB), which the proof job's node and the CPU jobs' see; the board's client node has to see it too (the
+# frontend keeps the proofs there).
+IL_MAVERICK_WORK=/scratch/$USER/ilstack-maverick
+
 # The partition of the CPU jobs (empty: Slurm's default): cpu-job.sh's, rehearse.sh's load phases and verify, and
 # verinf/zkp-verify-job.sh's, the checks of a proof.
 IL_CPU_PARTITION=main
