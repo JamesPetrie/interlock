@@ -183,8 +183,10 @@ same way twice. Its rate with many requests at a time is not measured, and
 nothing of Maverick has gone through the board yet. Without a GPU, the
 check of a Maverick proof was built and tried on the toy model's proof,
 and the scripts of a run were taught a Maverick challenge's length. At
-upstream's times such a challenge takes longer than a board session lasts
-(`verinf_open_points.md`, 17.4).
+upstream's times such a challenge takes longer than a board session lasts.
+It needs the board only up to its second anchor: read in the code, and
+tried on the test stand-in, not on the board (`verinf_open_points.md`,
+17.4).
 
 ## Not built yet
 

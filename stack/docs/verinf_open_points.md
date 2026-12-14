@@ -1698,6 +1698,26 @@ the toy proof; the rest is checked against stand-ins for Slurm only.
 - **Further Slurm options** for a proof job from the caller
   (`ZKP_SBATCH`), to keep it off a node, say. Those the command sets
   itself are refused.
+- **The board's session.** A Maverick challenge outlasts a board session
+  at upstream's times: the prove job with its check and then ours are
+  near six hours after the exchange, and the design on the board goes
+  silent about four hours after its start (finding 69). The challenge
+  does not need the board. Verify reads its anchor log and the
+  frontend's certificates of the period, sends the challenge, polls and
+  fetches the proofs; it sends no nonce. The frontend answers from its
+  log and its prover command. A tap that brings nothing reads as no
+  packets, not as a closed link, and nothing in the frontend watches for
+  missing syncs or certificates; after verify `exchange.sh` only reads
+  its result and stops the pair (the test agent's reading, 2026-12-14;
+  verify's calls, the tap's read and the script's steps after verify
+  read by me). Tried by the agent without a board: the frontend and
+  compute as processes against the test stand-in, which was silenced
+  right after the challenge was posted, its connections left open. Over
+  27 s of silence both stayed up, the challenge ended without an error
+  and its proof was fetched, a second time 12 s later; a chat request
+  sent into the silence ended in the frontend's "no answer from compute"
+  after its one retry. So the exchange and its second anchor have to fit
+  a board session, and the challenge does not; no change made.
 
 Left for later, mine:
 
@@ -1710,11 +1730,9 @@ Left for later, mine:
   reading, `verify_proof`'s memory and time, a proof of tens of GB going
   from the frontend to verify over HTTP, and the room on the scratch (each
   challenge leaves the frontend's copy and verify's; verify's stay).
-- A Maverick challenge outlasts a board session at upstream's times: the
-  prove job with its check and then ours are near six hours after the
-  exchange, and the design on the board goes silent about four hours
-  after its start. What the frontend and verify do then is being looked
-  at (2026-12-14).
+- A challenge that outlasts the board's session (the caller's side,
+  above) is read and tried on the test stand-in only: not on the board,
+  and not over hours of silence.
 - One job name for all Maverick jobs: a second run's proofs, or an
   enrolment, wait behind the first run's. Meant so for one enrolment; a
   limit once several runs share the cluster.
