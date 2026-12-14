@@ -494,7 +494,7 @@ class ProcessDispatcher(Dispatcher):
     packet and reports the rest dropped. A message that continues a bucket
     handed over already goes as an addition when built, a 'B' frame of the
     same number: the pacer sends it with that bucket while the bucket is
-    queued, and drops it whole and reports it like a late bucket once the
+    queued, and drops it whole and reports it as a late addition once the
     bucket has left. The verifier's nonce takes no bucket: the pacer
     writes it to the link at once (`nonce`). `pacer_gone` is set when the
     pacer process has exited: nothing can be sent any more, and the node

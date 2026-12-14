@@ -452,6 +452,9 @@ def test_the_pacers_counts_per_kind_survive_more_events_than_it_lists(monkeypatc
         read_until(lambda: counted() >= n)
         listed = [e for st in stats() for e in st.get("events", []) if e["what"] == "late bucket"]
         assert counted() == n and len(listed) < n                          # the list overflowed, the counts did not
+        assert listed and all(set(e) == {"what", "bucket", "n", "us"} and 1 <= e["bucket"] <= n and e["n"] == 1
+                              and e["us"] > 0 for e in listed)             # each dropped at its transmit instant, past it
+        assert not any(st.get("event_counts", {}).get("late addition") for st in stats())   # queued, none an addition
         d, _, _ = _dispatcher_on_writes()
         for st in stats():
             d._on_frame(b"C", json.dumps(st).encode())
@@ -1090,7 +1093,7 @@ def test_an_addition_leaves_with_its_bucket_and_one_too_late_is_dropped(monkeypa
     packets to that bucket, which leaves as one: without a lock they are
     the rest of the bucket after the try, dropped ('D') with one event for
     the bucket; under the lock they go with it. An addition whose bucket has
-    left already is dropped whole ('D') and reported as a late bucket."""
+    left already is dropped whole ('D') and reported as a late addition."""
     from ilstack import pacer
     from ilstack.clock import SyncClock
     clocks = []
@@ -1144,10 +1147,13 @@ def test_an_addition_leaves_with_its_bucket_and_one_too_late_is_dropped(monkeypa
         hand(b, [3])                                                   # an addition to a bucket that has left
         assert decode_ids(next_frame(b"D")) == ids(b, [3])
         events = []
-        while not any(e["what"] == "late bucket" for e in events):     # the statistics come once a second
+        while not any(e["what"] == "late addition" for e in events):   # the statistics come once a second
             events += json.loads(next_frame(b"C")).get("events", [])
-        assert [(e["what"], e["bucket"], e["n"]) for e in events if e["what"] in ("no lock", "late bucket", "drop")] == [
-            ("no lock", b, 2), ("late bucket", b, 1)]
+        assert [(e["what"], e["bucket"], e["n"]) for e in events
+                if e["what"] in ("no lock", "late bucket", "late addition", "drop")] == [
+            ("no lock", b, 2), ("late addition", b, 1)]                # not a late bucket: that is one queued too late
+        late = next(e for e in events if e["what"] == "late addition")
+        assert set(late) == {"what", "bucket", "n", "us"} and isinstance(late["us"], int)
         link.sendall(P.Sync(P.INBOUND, b, 0, round(target * L / 1e-6)).pack())   # the try was accepted: the lock
         b = struct.unpack("!Id", next_frame(b"Y")[-12:])[0] + 1
         assert clocks[0].locked

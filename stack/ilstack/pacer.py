@@ -25,7 +25,7 @@ The two processes talk over a socketpair in framed messages:
     main -> pacer   'B' bucket n (len raw)*n       a bucket to send: its number and its packets in slot order; one of
                                                    the same number as the last bucket queued adds its packets to it (one
                                                    burst), one whose bucket has left already is dropped whole, reported
-                                                   like a late bucket
+                                                   as a late addition
                     'O' raw                       a nonce packet: to the link at once, in no bucket
     pacer -> main   'D' (id)*n                     packets the pacer dropped
                     'N' (id)*n                     nonce packets that left
@@ -482,7 +482,7 @@ def run_pacer(conn: socket.socket, host: str, port: int, params: P.Params, direc
                         if b <= popped:                            # an addition to a bucket that has left: dropped
                             dropped += len(raws)
                             d = clock.deadline(b)
-                            event({"what": "late bucket", "bucket": b, "n": len(raws),
+                            event({"what": "late addition", "bucket": b, "n": len(raws),
                                    "us": None if d is None else round((time.monotonic() - d) * 1e6)})
                             to_main(encode_ids(b"D", [id_of(r) for r in raws]))
                         elif buckets and buckets[-1][0] == b:
