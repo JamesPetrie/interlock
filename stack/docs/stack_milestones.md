@@ -125,8 +125,8 @@ its GPU run waits for Peter's go (`verinf_open_points.md`, 17.6). The file
 is the same then, the arithmetic is not: the proof computes in fixed point
 and the engine in floating point, so U still charges positions where they
 differ (not measured). `stack_specification.md` names vLLM as the
-engine; its change is proposed when the adapter is in the repo (Peter,
-2026-12-14). Storage for the two copies is there, and so is access to the
+engine; its change is proposed after the exploration (Peter, 2026-12-14),
+which I take to include the adapter's GPU run. Storage for the two copies is there, and so is access to the
 FP8 copy (both asked for by Peter, 2026-12-11). Our integration uses
 VerInf's Llama-2-7b path, where PR 17 (Wayne's demo branch) has a hook for
 our key and ciphertext claims.
@@ -141,7 +141,9 @@ proven a toy-size model, and Llama-2-7b as before the change, and nothing
 of the full model yet (`verinf_open_points.md`, 17). Until a Maverick proof
 of one of our packets is accepted, a challenge on a Maverick response ends
 at the opening. The engine test was rehearsed with a small Llama chat model
-on two B300 of the node the FP8 test uses, and passed (2026-12-14).
+on two B300 of the node the FP8 test uses, and passed (2026-12-14). The
+test with the FP8 copy passed on the same two GPUs that day
+(`verinf_open_points.md`, 17.5).
 
 Status 2026-12-12: the board's three nodes are back in the scheduler with
 their reservation, and the board runs at Beta 2. The nodes' system is newer
@@ -172,8 +174,10 @@ Beta 2 ran, each with Peter's go: the Maverick path's proofs of the toy
 model and of Llama-2-7b on one H100, and the engine test's rehearsal on two
 B300 (`verinf_open_points.md`, 17.2 and 17.5; `stack_measurements.md`,
 Proofs). The FP8 copy is on the cluster, fetched with the login Peter placed
-there and checked against the hub's hashes; its engine test on two B300 is
-prepared and waits for the node, which another job holds.
+there and checked against the hub's hashes, and its engine test passed on
+two B300 with Peter's go: vLLM loads the model and answers a request the
+same way twice. Its rate with many requests at a time is not measured, and
+nothing of Maverick has gone through the board yet.
 
 ## Not built yet
 

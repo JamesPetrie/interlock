@@ -1900,6 +1900,42 @@ before the engine's copy was decided, so it covers both copies.
     0.3 GiB/s on the node (the agent's condition, taken over).
   - vLLM's option to read the files ahead stays off: it splits the files
     between the workers, and parallel reads were no faster in total.
+- **The FP8 test ran on 2026-12-14 and passed** (Peter's go: two B300 of
+  `b300-cc-1`, a limit of one hour, one submission; engine job 2289, 14 min
+  47 s of its hour; the coding agent's run; the probe's record, the engine's
+  log, the accounting and the read check's output read by me). Two GPUs
+  held the model, so the attempt on four that the go allowed after a
+  failure was not used.
+  - *What ran.* The launcher's command as prepared: vLLM split over the two
+    GPUs, greedy, a context of 8192, text only; the rehearsal's probe in a
+    CPU job (2290) over the engine link, which ended the engine job. Right
+    before the submit a part of the weights the node had not read came at
+    561 MB/s (CPU job 2288), above the condition.
+  - *Loading.* The link was up 835 s after the job's start: 694 s reading
+    the 388 GiB of weights, which is the storage's rate (0.56 GiB/s), 82 s
+    setting the engine up, the rest start-up.
+  - *The answers.* All four came. The short request gave the same packet
+    twice, with the answer's end at its eighth token and the engine going
+    on to the packet's end; the long one three full packets, the same twice
+    in all 1077 positions. 54 to 55 tokens a second with one request at a
+    time. There is no reference output for this model, so "the same twice"
+    shows that the engine repeats itself, not that its tokens are the
+    model's.
+  - *The kernels.* The log names vLLM's own set for the 24 expert layers, as
+    the preparation inferred; the set that needs the CUDA compiler was
+    switched off again and not missed. That set has two code paths, and
+    which one a single request takes is the agent's reading of the source
+    (the one for small batches), not something the log shows.
+  - *Memory.* 193.71 GiB of weights on each GPU and 42.68 GiB each for the
+    context: 466,176 tokens, 56.9 sequences of 8192 by vLLM's count. At
+    vLLM's default share 23 GiB of each GPU stay unused.
+  - *Warnings, none of which stopped it.* The confidential mode's
+    fall-backs, as in the rehearsal; no tuned settings for the expert
+    kernels on this GPU type ("Performance might be sub-optimal"); CUDA
+    graphs only in part, for this model's attention.
+  - *Not shown by this test.* The rate with many requests at a time; the
+    engine behind the board; how often its tokens differ from the ones the
+    proof's copy gives, which is what U charges (17.6).
 
 #### 17.6 An engine for the 4-bit copy
 
@@ -1913,10 +1949,10 @@ report). Nothing here has run on a GPU or with the Maverick file's weights.
   time in slots, and takes a prompt as token ids. Other servers were not
   tried; the ones looked at wrap llama.cpp or read the file through the
   plug-in vLLM uses (the agent's reading).
-- **The adapter is built**, in the working tree and not pushed
-  (`LlamaCppEngine` in `ilstack/engines.py`; `--engine llamacpp` with
-  `--engine-url`; the diff read by me, the suite passes with it in my
-  run). The server is started on its own
+- **The adapter is built** (`LlamaCppEngine` in `ilstack/engines.py`;
+  `--engine llamacpp` with `--engine-url`; the diff and its tests read by
+  me, the suite passes with it in my run; on the working branch
+  `wip/stack` like the rest of the stack). The server is started on its own
   with the GGUF file; the adapter sends it the request's ids and takes ids
   back, and `compute` and `engine` wait until the server has loaded the
   model. Greedy, by a top-1 pick as the only sampler, so none of the
