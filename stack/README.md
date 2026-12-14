@@ -23,7 +23,7 @@ ilstack/links.py       the TCP, raw and tap links outside the event loop; a buck
 ilstack/runtime.py     a process with a deadline: pinning, real-time priority, low jitter
 ilstack/assembly.py    reassembling and decrypting messages
 ilstack/frontend.py    the frontend core; api.py its HTTP face; tokenizers.py
-ilstack/compute.py     the compute core; engines.py (mock, vLLM, and one on another machine: `ilstack engine`)
+ilstack/compute.py     the compute core; engines.py (mock, vLLM, llama.cpp's server, and one on another machine: `ilstack engine`)
 ilstack/verifier.py    openings, the verifier's checks, the prover's certificate audit
 ilstack/export.py      a challenged exchange as an entry for the ZK prover
 ilstack/zkp.py         the ZKP hook: the prover command behind the frontend, the verify command at the verifier
@@ -454,6 +454,27 @@ ENGINE=vllm MODEL=$M INGRESS=iltunnel@<ingress> bash ~/ilstack/stack/deploy/subm
 stack/deploy/tunnel.sh iltunnel@<ingress> 8100 127.0.0.1:8100 -L &
 ilstack compute --engine remote --engine-at 127.0.0.1:8100 --model $M --interlock ...   # --model mock: the mock engine
 ```
+
+## A model from a GGUF file
+
+`--engine llamacpp` (on `compute` and `engine`) uses llama.cpp's
+`llama-server`, which is started on its own with the GGUF file and loads the
+model itself; the stack waits for it at `--engine-url` and sends it token
+ids. `--model` then names the directory with the model's tokenizer files,
+which the completion rules come from. The deploy scripts do not start it
+yet.
+
+```
+llama-server -m <file>.gguf --host 127.0.0.1 --port 8080 -ngl all -np <slots> -c <slots x tokens> --no-context-shift -sps 0
+ilstack engine --engine llamacpp --engine-url http://127.0.0.1:8080 --model <tokenizer directory> ...
+```
+
+llama.cpp ends a generation at an end token, so a response that goes on to
+its packet's end takes further requests, which continue from the state the
+server kept in the response's slot. For that the server needs more slots
+(`-np`) than there are responses at a time, and `-sps 0`, which stops it
+from handing a slot to another response whose prompt begins alike. `-c` is
+the context of all slots together.
 
 ## Ingress box
 

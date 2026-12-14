@@ -119,9 +119,12 @@ difference between the two copies, not measured yet (Peter's proposal,
 copy the proof is made from (James, through Peter: "we should use the exact
 same model for the workload and the ZKP"), to be tried once the FP8 copy
 works. The candidate for that is llama.cpp's server with a small engine
-adapter in the stack. It is a candidate from reading the sources: not
-tried on the model, and under study without a GPU since that day
-(`verinf_open_points.md`, 17). `stack_specification.md` names vLLM as the
+adapter in the stack. The adapter is written and serves a small model
+from a 4-bit file on a CPU; it has not run on a GPU or on the model, and
+its GPU run waits for Peter's go (`verinf_open_points.md`, 17.6). The file
+is the same then, the arithmetic is not: the proof computes in fixed point
+and the engine in floating point, so U still charges positions where they
+differ (not measured). `stack_specification.md` names vLLM as the
 engine; its change is proposed when the adapter is in the repo (Peter,
 2026-12-14). Storage for the two copies is there, and so is access to the
 FP8 copy (both asked for by Peter, 2026-12-11). Our integration uses

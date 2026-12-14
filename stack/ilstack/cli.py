@@ -123,6 +123,9 @@ def _add_engine(p: argparse.ArgumentParser, engines: list[str]) -> None:
     p.add_argument("--engine", choices=engines, default="mock")
     p.add_argument("--model", default="Qwen/Qwen2.5-0.5B-Instruct", help="a HuggingFace name" + (
         "; with --engine remote the model the engine there serves (mock for its mock engine)" if "remote" in engines else ""))
+    if "llamacpp" in engines:
+        p.add_argument("--engine-url", default="http://127.0.0.1:8080", help="--engine llamacpp: where llama-server "
+                       "serves the GGUF file; --model then names the tokenizer files the format comes from")
     p.add_argument("--tensor-parallel", type=int, default=1)
     p.add_argument("--gpu-mem", type=float, default=0.5)
     p.add_argument("--engine-arg", type=_engine_arg, action="append", default=[], metavar="KEY=VALUE",
@@ -336,13 +339,24 @@ def _engine_format(a):
 
 
 def _engine(a, fmt):
-    from .engines import MockEngine, RemoteEngine, VllmEngine
+    from .engines import LlamaCppEngine, MockEngine, RemoteEngine, VllmEngine
     if a.engine == "mock":
         return MockEngine(fmt)
+    if a.engine == "llamacpp":
+        return LlamaCppEngine(a.engine_url, fmt, temperature=a.temperature, top_p=a.top_p, seed=a.seed)
     if a.engine == "remote":
         return RemoteEngine(_hostport(a.engine_at), fmt, _key(a.keys, "engine.key"), timeout=a.engine_timeout)
     return VllmEngine(a.model, fmt, tensor_parallel_size=a.tensor_parallel, temperature=a.temperature,
                       top_p=a.top_p, seed=a.seed, gpu_memory_utilization=a.gpu_mem, **_engine_args(a.engine_arg))
+
+
+async def _loaded_engine(a, fmt):
+    """The engine, once its model is loaded: vLLM's loads in `_engine`,
+    llama-server's on its own, and that one is waited for."""
+    eng = _engine(a, fmt)
+    if a.engine == "llamacpp":
+        await eng.ready()
+    return eng
 
 
 # keys --engine-arg does not take: vLLM's engine arguments that have flags of their own, and VllmEngine's own
@@ -421,7 +435,7 @@ async def compute(a) -> None:
     from .compute import ComputeNode
     from .engines import LinkRefused
     fmt = _engine_format(a)
-    engine = _engine(a, fmt)
+    engine = await _loaded_engine(a, fmt)          # before the node starts: no request meets a server still loading
     pair = PairKeys(_key(a.keys, "master.key"))
     params = _params(a)
     node = ComputeNode(params, await _dispatcher(a, params, MemoryLog(), P.OUTBOUND),
@@ -464,7 +478,8 @@ async def engine(a) -> None:
     """The engine alone, for a compute node on another machine (`compute --engine remote`)."""
     from .engines import serve
     fmt = _engine_format(a)
-    server = await serve(_engine(a, fmt), fmt, _key(a.keys, "engine.key"), *_hostport(a.listen))
+    eng = await _loaded_engine(a, fmt)              # listen once the model is loaded
+    server = await serve(eng, fmt, _key(a.keys, "engine.key"), *_hostport(a.listen))
     log.info("engine: %s%s on %s, %s, temperature %s top_p %s seed %s", a.engine,
              "" if a.engine == "mock" else " " + a.model, a.listen, fmt, a.temperature, a.top_p, a.seed)
     async with server:
@@ -1423,14 +1438,14 @@ def main(argv=None) -> None:
     c.add_argument("--max-delay-ms", type=float, default=10, help="the longest round trip the clock tries until a packet "
                    "lands: half a bucket more a miss, up to this, then from zero again (ms)")
     c.add_argument("--delta-unit", type=float, default=1e-6, help="the interlock's timer unit in seconds, the unit of a sync's DELTA: a property of the image on the board")
-    _add_engine(c, ["mock", "vllm", "remote"])
+    _add_engine(c, ["mock", "vllm", "llamacpp", "remote"])
     c.add_argument("--engine-at", default="127.0.0.1:8100", help="--engine remote: where `ilstack engine` listens (through a tunnel)")
     c.add_argument("--engine-timeout", type=float, default=60.0, help="--engine remote: a request without an answer for this long has failed")
 
     e = sub.add_parser("engine", help="the engine alone, for a compute node on another machine (compute --engine remote)")
     e.add_argument("--listen", default="127.0.0.1:8100", help="host:port; the link is not encrypted, so loopback and a tunnel")
     e.add_argument("--keys", default="keys", help="directory with engine.key")
-    _add_engine(e, ["mock", "vllm"])
+    _add_engine(e, ["mock", "vllm", "llamacpp"])
 
     f = sub.add_parser("frontend", help="the frontend node with its HTTP API")
     _add_params(f)

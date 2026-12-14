@@ -9,7 +9,8 @@ the format's `packet_tokens` set it goes on past the EOS, at least to the
 end of the response packet the EOS is in.
 `MockEngine` for tests and dry runs; `VllmEngine` wraps vLLM's asynchronous
 engine, fed with token ids directly, since tokenization happens on the
-frontend. `RemoteEngine` is either of them on another machine, behind
+frontend; `LlamaCppEngine` is llama.cpp's server, for a model in a GGUF
+file. `RemoteEngine` is any of them on another machine, behind
 `serve` there: for a compute node that has to sit at the interlock while
 the model runs elsewhere.
 
@@ -32,6 +33,7 @@ import itertools
 import json
 import logging
 import secrets
+import urllib.parse
 import uuid
 
 from . import messages as M
@@ -98,6 +100,105 @@ class VllmEngine(Engine):
         if ids is None:
             raise RuntimeError("engine produced no output")
         return ids
+
+
+class LlamaCppEngine(Engine):
+    """llama.cpp's `llama-server` at `url`, started on its own with the GGUF
+    file (the form the proof reads the model from), fed with token ids
+    through its `/completion` endpoint. Greedy unless set otherwise.
+    llama.cpp stops on its own end-of-generation tokens and cannot be told
+    to go on past one, so a generation it stopped before the format ends it
+    (with `packet_tokens` set, or on a token that is no EOS of the format)
+    goes on in another request: the prompt and all generated so far. With
+    `packet_tokens` a request asks for no more than the rest of the current
+    packet. The first request of a response evaluates its whole prompt;
+    with `cache_prompt` the requests that go on take up the state the
+    server kept for the response (its slot's cache): only the tokens it has
+    not evaluated yet, as one generation without the stops would have them.
+    They name that slot (`id_slot`), so that another response's request
+    whose prompt begins the same is not given it in their place; the
+    server is to be started with `-sps 0` and more slots than responses at
+    once, so that it does not hand such a slot to a new response either.
+    Without `cache_prompt` they evaluate the prompt and all generated so
+    far again, in any slot."""
+
+    FIELDS = ["tokens", "stop_type", "truncated", "id_slot"]
+
+    def __init__(self, url: str, fmt: Format, temperature: float = 0.0, top_p: float = 1.0, seed: int | None = None,
+                 cache_prompt: bool = True):
+        u = urllib.parse.urlsplit(url)
+        if u.scheme != "http" or not u.hostname:
+            raise ValueError(f"llama-server address {url!r}: http://host:port")
+        self.host, self.port, self.fmt, self.cache_prompt = u.hostname, u.port or 80, fmt, cache_prompt
+        greedy = temperature <= 0                          # top-k 1 last: llama.cpp's greedy sampler
+        self.sampling = {"samplers": ["top_k"], "top_k": 1} if greedy else {
+            "samplers": ["temperature", "top_p"], "temperature": temperature, "top_p": top_p}
+        if seed is not None:
+            self.sampling["seed"] = seed
+
+    async def _http(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+        reader, writer = await asyncio.open_connection(self.host, self.port)
+        try:                                               # a cancelled request closes the connection: the server drops it
+            data = b"" if body is None else json.dumps(body).encode()
+            writer.write(f"{method} {path} HTTP/1.1\r\nHost: {self.host}:{self.port}\r\nContent-Type: application/json"
+                         f"\r\nContent-Length: {len(data)}\r\nConnection: close\r\n\r\n".encode() + data)
+            await writer.drain()
+            head = (await reader.readuntil(b"\r\n\r\n")).decode("latin-1").split("\r\n")
+            fields = dict(h.lower().split(":", 1) for h in head[1:] if ":" in h)
+            n = fields.get("content-length")
+            payload = await (reader.readexactly(int(n)) if n is not None else reader.read())
+        finally:
+            writer.close()
+        return int(head[0].split()[1]), json.loads(payload or b"{}")
+
+    async def ready(self, every: float = 2.0) -> None:
+        """Wait until llama-server has loaded its model (`/health` is 200), then log what it serves."""
+        waited = 0.0
+        while True:
+            try:
+                status, _ = await self._http("GET", "/health")
+                if status == 200:
+                    break
+            except (OSError, asyncio.IncompleteReadError, ValueError):
+                pass
+            if waited % 60 < every:
+                log.info("engine: llama-server at %s:%d not ready yet (%.0f s)", self.host, self.port, waited)
+            await asyncio.sleep(every)
+            waited += every
+        _, props = await self._http("GET", "/props")
+        log.info("engine: llama-server %s, %s slots, %s tokens of context each, %s", props.get("model_path"),
+                 props.get("total_slots"), props.get("default_generation_settings", {}).get("n_ctx"),
+                 props.get("build_info"))
+
+    async def generate(self, tokens: list[int]) -> list[int]:
+        ids: list[int] = []
+        slot = None                                        # where the server keeps this response's state
+        while (want := self._wanted(ids)) > 0:
+            body = dict(self.sampling, prompt=tokens + ids, n_predict=want, return_tokens=True, stream=False,
+                        cache_prompt=self.cache_prompt and bool(ids), response_fields=self.FIELDS)
+            if body["cache_prompt"] and slot is not None:
+                body["id_slot"] = slot
+            status, out = await self._http("POST", "/completion", body)
+            if status != 200:
+                raise RuntimeError(f"llama-server: {status} {out.get('error', {}).get('message', out)}")
+            if out["truncated"]:
+                raise RuntimeError(f"llama-server: the context is full after {len(tokens) + len(ids)} tokens")
+            if out["stop_type"] not in ("eos", "limit") or not out["tokens"]:
+                raise RuntimeError(f"llama-server stopped with {out['stop_type']!r} after {len(out['tokens'])} tokens")
+            slot = out.get("id_slot") if isinstance(out.get("id_slot"), int) else None
+            ids += out["tokens"][:want]
+        return ids
+
+    def _wanted(self, ids: list[int]) -> int:
+        """How many more tokens the next request asks for: to the response's
+        end where the format ends it, to the end of that token's packet with
+        `packet_tokens`; before its end, to the end of the current packet
+        with `packet_tokens`, otherwise to max_new_tokens."""
+        cut = self.fmt.cut(ids[:self.fmt.max_new_tokens])
+        p, left = self.fmt.packet_tokens, self.fmt.max_new_tokens - len(ids)
+        if self.fmt.ended(cut):
+            return -(-len(cut) // p) * p - len(ids) if p else 0
+        return min(p - len(ids) % p, left) if p else left
 
 
 # --- the engine link ---------------------------------------------------------

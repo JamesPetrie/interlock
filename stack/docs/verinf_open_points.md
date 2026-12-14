@@ -1298,7 +1298,7 @@ Decided on 2026-12-11 (Peter):
   the workload if the FP8 already works fine". So serving the 4-bit copy is
   no longer the reserve route but the aim; the FP8 copy on vLLM stays the
   first thing to bring up. The study of an engine for the 4-bit copy started
-  that day without a GPU; nothing of it has run on a GPU.
+  that day without a GPU; nothing of it has run on a GPU (17.6).
 - **Storage and access.** The two copies and a proof do not fit our
   allowance. Peter asked the admins for 1 TB and Meta for access to the FP8
   copy (both 2026-12-11). The 1 TB is there since 2026-12-12. The access
@@ -1863,3 +1863,127 @@ before the engine's copy was decided, so it covers both copies.
   switched off because the environment has no CUDA compiler (a warning;
   whether the FP8 copy needs it is not known, this model has no such
   layers); the storage read 0.5 GiB a second, as for Llama-2-7b before.
+- **The FP8 test is prepared** (2026-12-14; a coding agent's, CPU jobs
+  2267 to 2281 only; its records read by me where said, the readings of
+  vLLM's source are the agent's).
+  - *The FP8 layers.* Only the experts are FP8, with one scale per output
+    channel. Of vLLM's kernel sets for such layers the ones it tries first
+    refuse that; its own one takes it, and the environment's build has it
+    for a B300 (run on the node without a GPU; read by me). So the kernel
+    set the rehearsal saw switched off is not needed, and no CUDA compiler
+    either. This is inferred from the source; vLLM's log names the set it
+    picked.
+  - *The model code.* The model goes through vLLM's own Llama 4 code, not
+    the generic one the small model went through. Text-only serving leaves
+    the image part unbuilt and its weights unread. Nothing in it refuses a
+    split over two. A build of the model's configuration without a GPU gave
+    that class and these settings (read by me).
+  - *Memory.* 193 GiB of weights on each B300 against vLLM's 240 leaves
+    some 40 GiB each for the context, about fifty sequences of full length
+    (the agent's arithmetic, with a guess for the working memory).
+  - *The files.* The directory has all 99 files, 84 of them weights,
+    389 GiB; the stack's tokenizer reads it, with the start and end tokens
+    expected; vLLM accepts the launcher's arguments (run; read by me).
+  - *The storage decides whether an hour is enough.* Every worker reads
+    every file, sharing the node's cache. The node read 522 MB/s at 17:09Z,
+    which loads the model in 13 to 27 minutes; while the download was
+    writing it read 2 to 31 MB/s, which would take hours. So the test is
+    submitted only after a read of a part not read before gives at least
+    0.3 GiB/s on the node (the agent's condition, taken over).
+  - vLLM's option to read the files ahead stays off: it splits the files
+    between the workers, and parallel reads were no faster in total.
+
+#### 17.6 An engine for the 4-bit copy
+
+A study of 2026-12-14 (an agent's; CPU jobs only, 2257 to 2284, on the
+cluster's CPU nodes; what I read myself is named, the rest is the agent's
+report). Nothing here has run on a GPU or with the Maverick file's weights.
+
+- **llama.cpp's server is the engine for it.** vLLM stays out (17, "The
+  copy the engine serves"). llama.cpp (release v1.1.1) has code for Llama 4,
+  spreads a model's layers over several GPUs, serves several requests at a
+  time in slots, and takes a prompt as token ids. Other servers were not
+  tried; the ones looked at wrap llama.cpp or read the file through the
+  plug-in vLLM uses (the agent's reading).
+- **The adapter is built**, in the working tree and not pushed
+  (`LlamaCppEngine` in `ilstack/engines.py`; `--engine llamacpp` with
+  `--engine-url`; the diff read by me, the suite passes with it in my
+  run). The server is started on its own
+  with the GGUF file; the adapter sends it the request's ids and takes ids
+  back, and `compute` and `engine` wait until the server has loaded the
+  model. Greedy, by a top-1 pick as the only sampler, so none of the
+  server's default samplers act. The server evaluates the ids as sent and
+  adds no start token of its own (run, job 2282; read by me).
+- **The tokenizer agrees** (CPU job 2263; the comparison's output read by
+  me). The GGUF's vocabulary is Meta's: the same ids, the same merges in the
+  same order, the same special tokens, and 913 padding ids more at the end.
+  23 strings tokenize alike, and six chats come out alike through either
+  template (the GGUF carries an older one; the stack sends ids, so it is not
+  used). llama.cpp's end tokens are 200001 and 200008; 200007 is an end
+  token of the stack's only, so llama.cpp runs past it and the stack cuts
+  there.
+- **It ran on a CPU with the small model** (Llama-3.2-3B in a 4-bit GGUF,
+  CPU job 2262; the output read by me). The ids are the server's own; a
+  request repeats; an end token and the length limit each end a response;
+  eight requests at once on four slots give what they give one by one; a
+  file split into three gives what the single file gives; it works through
+  the engine link.
+- **Past the end token.** A response packet is full, so the engine goes on
+  after the end token (decision of 2026-12-01). llama.cpp stops there
+  whatever its start options: it builds its set of end tokens from the
+  tokens' text, and its `ignore_eos` forbids the token instead (the agent's
+  reading of the source; run on the small model and on Maverick's
+  vocabulary). So the adapter asks again with what was generated so far,
+  once for every end token, and at most to the packet's end.
+  - *The cost depends on the server's cache* (jobs 2278 and 2282, the small
+    model on a CPU, packets of 359 tokens; the output read by me). The
+    small model gives another end token every few tokens after the first,
+    so a packet took 9 to 61 requests. With the cache off every request
+    evaluates everything before it again: 17 to 43 s a packet. With the
+    cache on a request evaluates only what is new: 13.4 to 13.7 s, which is
+    what one generation without the stops takes (13.6 to 13.8 s; a small
+    client of the same build that decodes through the end tokens).
+  - *With the cache on the ids are those of the generation without the
+    stops*: for four prompts alone, repeated and four at once. With the
+    cache off two of the four differ from it, from positions 104 and 112
+    on, in what follows the end token.
+  - So the cache is on in the adapter (mine, software). A request that goes
+    on names the slot its response is in, and the server is started so that
+    it does not hand slots out by how prompts begin; before that one
+    response lost its slot to another (job 2278) and came out as with the
+    cache off. This holds while the server has more slots than responses
+    at once; beyond that a response loses its state and is evaluated again,
+    slower but still a generation of the model (my reading of the adapter;
+    not run).
+  - *Under load one response differed.* Of eight responses started 1.5 s
+    apart with the cache on, one differed from the generation without the
+    stops at one position (288); every request of it came from the cache.
+    The likely cause is the next point's: what else is in the batch (the
+    agent's reading, not confirmed).
+- **"The same model" is the same file, not the same arithmetic** (the
+  agent's reading of VerInf's and llama.cpp's sources; nothing run). The
+  proof computes in fixed point with look-up tables and picks the expert on
+  fixed-point values; llama.cpp computes in floating point, and its own
+  documentation says results are not bit for bit the same across batch
+  sizes, so under load a greedy token may depend on what else is being
+  served. Tokens will differ at some positions, and U charges them, as it
+  does for Llama-2-7b on vLLM. How often is not measured.
+- **The build for the GPU nodes exists** (CPU job 2271, after four failed
+  tries; the accounting read by me). The nodes have no CUDA toolkit; the
+  one in VerInf's environment does not compile against the nodes' C
+  library, a newer one from PyPI does (the agent's finding). The binary
+  starts on a CPU node. Whether that toolkit's runtime works with the GPU
+  nodes' driver is not known before a GPU run.
+- **The FP8 copy's tokenizer files are the ones used here** (by hash, once
+  the download had them): the tokenizer, its configuration, the chat
+  template and the generation settings. One further file, the map of
+  special tokens, has a comma too many in the FP8 copy and is not valid
+  JSON; it is the file as Meta's repository has it (same hash; checked by
+  me), and the stack's tokenizer reads that directory all the same (17.5).
+- **A GPU run is prepared and not submitted**; it needs Peter's go. One
+  B300 of `b300-cc-1` holds the file (216 GiB against 275040 MiB); the
+  job's limit is 40 minutes. It starts the server once with the Maverick
+  file and sixteen slots, runs the checks above at the real packet sizes,
+  and then compares every response with the generation without the stops.
+  Expected 15 to 20 minutes (the agent's estimate: the file's read rate is
+  from another node, Maverick's token rate is not known).

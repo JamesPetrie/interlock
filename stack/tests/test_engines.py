@@ -3,13 +3,15 @@ import argparse
 import asyncio
 import json
 import sys
+import threading
 import types
 
 import pytest
 from harness import EOS, FORMAT, Stack, answer, prompt, run
 
 from ilstack import cli, messages as M
-from ilstack.engines import Engine, LinkRefused, MockEngine, RemoteEngine, VllmEngine, _frame, _read_frame, _tag, serve
+from ilstack.engines import (Engine, LinkRefused, LlamaCppEngine, MockEngine, RemoteEngine, VllmEngine, _frame,
+                             _read_frame, _tag, serve)
 from ilstack.tokenizers import MockTokenizer
 
 KEY = b"e" * 32
@@ -277,3 +279,190 @@ def test_the_vllm_engine_takes_engine_arguments_from_the_command_line(monkeypatc
     for bad in ("max_model_len", "=1", "max-model-len=1"):
         with pytest.raises(SystemExit):                                   # argparse's usage error
             p.parse_args(["--engine-arg", bad])
+
+
+class FakeLlamaServer:
+    """llama-server's /completion as the engine uses it: the model's greedy tokens after a prompt of PROMPT tokens are
+    `stream`, it stops on its own end-of-generation ids `eog` (kept in what it returns) or at n_predict, and names the
+    slot it ran in (`slot`, None: not named); /health is 503 for the first `loading` calls."""
+    PROMPT = [1, 90]
+
+    def __init__(self, stream, eog, loading=0, reply=None, slot=3):
+        self.stream, self.eog, self.loading, self.reply, self.bodies = stream, set(eog), loading, reply, []
+        self.slot = {} if slot is None else {"id_slot": slot}
+
+    async def __aenter__(self):
+        self.server = await asyncio.start_server(self.http, "127.0.0.1", 0)
+        return self
+
+    async def __aexit__(self, *exc):
+        self.server.close()
+        await self.server.wait_closed()
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{port_of(self.server)}"
+
+    async def http(self, reader, writer):
+        head = (await reader.readuntil(b"\r\n\r\n")).decode().split("\r\n")
+        n = int(next(h.split(":")[1] for h in head if h.lower().startswith("content-length")))
+        method, path = head[0].split()[:2]
+        status, out = self.answer(method, path, json.loads(await reader.readexactly(n)) if n else None)
+        data = json.dumps(out).encode()
+        writer.write(f"HTTP/1.1 {status} X\r\nContent-Length: {len(data)}\r\n\r\n".encode() + data)
+        await writer.drain()
+        writer.close()
+
+    def answer(self, method, path, body):
+        if path == "/health":
+            self.loading -= 1
+            return (503, {"error": {"message": "Loading model"}}) if self.loading >= 0 else (200, {"status": "ok"})
+        if path == "/props":
+            return 200, {"model_path": "m.gguf", "total_slots": 4, "default_generation_settings": {"n_ctx": 4096}}
+        self.bodies.append(body)
+        if self.reply:
+            return self.reply
+        start = len(body["prompt"]) - len(self.PROMPT)
+        assert body["prompt"] == self.PROMPT + self.stream[:start]          # the prompt and all generated so far
+        out = []
+        for t in self.stream[start:start + body["n_predict"]]:
+            out.append(t)
+            if t in self.eog:
+                return 200, {"tokens": out, "stop_type": "eos", "truncated": False, **self.slot}
+        return 200, {"tokens": out, "stop_type": "limit", "truncated": False, **self.slot}
+
+
+def llamacpp_generate(fmt, stream, eog, slot=3, **engine):
+    """The engine's response from a FakeLlamaServer, the n_predict of each request, and the requests."""
+    async def main():
+        async with FakeLlamaServer(stream, eog, slot=slot) as s:
+            out = await LlamaCppEngine(s.url, fmt, **engine).generate(FakeLlamaServer.PROMPT)
+            return out, [b["n_predict"] for b in s.bodies], s.bodies
+    return asyncio.run(asyncio.wait_for(main(), 10))
+
+
+def test_the_llamacpp_engine_goes_on_where_llama_cpp_stops_before_the_format_ends():
+    """llama.cpp stops on its own end-of-generation ids and cannot go on past one: the engine asks again, with the
+    prompt and what came so far, until the response is complete as the format has it."""
+    def generate(fmt, stream, eog):
+        out, asked, bodies = llamacpp_generate(fmt, stream, eog)
+        return out, asked, bodies[0]
+
+    plain = M.Format((90,), frozenset({99}), 8)
+    out, asked, body = generate(plain, [5, 99, 6, 7], {99})
+    assert out == [5, 99] and asked == [8]                                 # an EOS both stop on: one request
+    assert body["samplers"] == ["top_k"] and body["top_k"] == 1            # llama.cpp's greedy sampler
+    assert body["cache_prompt"] is False and body["return_tokens"] is True and body["stream"] is False
+    assert generate(plain, list(range(10, 20)), {99})[:2] == ([10, 11, 12, 13, 14, 15, 16, 17], [8])
+    out, asked, _ = generate(plain, [5, 98, 6, 99, 7], {98, 99})           # llama.cpp's 98 is no EOS of the format
+    assert out == [5, 98, 6, 99] and asked == [8, 6]
+    out, asked, _ = generate(M.Format((90,), frozenset({97, 99}), 8), [5, 97, 6, 99], {99})
+    assert plain.finish(out) == out and asked == [8]                       # 97 does not stop llama.cpp...
+    assert M.Format((90,), frozenset({97, 99}), 8).finish(out) == [5, 97]  # ...compute cuts there
+    packed = M.Format((90,), frozenset({99}), 12, packet_tokens=4)
+    out, asked, _ = generate(packed, [5, 99, 99, 6, 8, 9], {99})           # past the EOS, to the end of its packet
+    assert out == [5, 99, 99, 6] and asked == [4, 2, 1]
+    out, asked, _ = generate(packed, [5, 6, 7, 99, 1, 2], {99})            # the EOS ends a packet: done
+    assert out == [5, 6, 7, 99] and asked == [4]
+    out, asked, _ = generate(packed, list(range(10, 22)), {99})            # no EOS: a request a packet
+    assert out == list(range(10, 22)) and asked == [4, 4, 4]
+
+
+def test_the_llamacpp_engine_asks_a_server_that_does_not_stop_once_a_packet():
+    """A llama-server that does not stop on an end-of-generation id gives each packet in one request, and nothing past
+    the packet the response ends in."""
+    packed = M.Format((90,), frozenset({99}), 12, packet_tokens=4)
+    out, asked, _ = llamacpp_generate(packed, [5, 99, 7, 99, 1, 2, 3, 4, 5, 6, 7, 8], set())
+    assert out == [5, 99, 7, 99] and asked == [4]
+    out, asked, _ = llamacpp_generate(packed, [1, 2, 3, 4, 5, 99, 6, 7, 8, 9, 10, 11], set())
+    assert out == [1, 2, 3, 4, 5, 99, 6, 7] and asked == [4, 4]
+    out, asked, _ = llamacpp_generate(packed, list(range(10, 22)), set())
+    assert out == list(range(10, 22)) and asked == [4, 4, 4]
+    plain = M.Format((90,), frozenset({99}), 8)                            # without packets: one request, as before
+    out, asked, _ = llamacpp_generate(plain, [5, 6, 99, 7, 8, 9, 10, 11], set())
+    assert out == [5, 6, 99, 7, 8, 9, 10, 11] and plain.finish(out) == [5, 6, 99] and asked == [8]
+
+
+def test_the_llamacpp_engine_takes_up_the_servers_cache_in_the_requests_that_go_on():
+    """The first request of a response evaluates its whole prompt; the requests that go on ask llama-server for its
+    cache (`cache_prompt`) in the slot the server named, unless the engine is told not to."""
+    packed = M.Format((90,), frozenset({99}), 12, packet_tokens=4)
+    for engine, cached, slots in (({}, [False, True, True], [None, 3, 3]),
+                                  ({"cache_prompt": False}, [False, False, False], [None, None, None])):
+        out, _, bodies = llamacpp_generate(packed, [5, 99, 99, 6, 8, 9], {99}, **engine)
+        assert out == [5, 99, 99, 6] and [b["cache_prompt"] for b in bodies] == cached
+        assert [b.get("id_slot") for b in bodies] == slots
+    out, _, bodies = llamacpp_generate(packed, [5, 99, 99, 6, 8, 9], {99}, slot=None)   # a server naming no slot
+    assert out == [5, 99, 99, 6] and [b.get("id_slot") for b in bodies] == [None, None, None]
+
+
+def test_the_llamacpp_engine_fails_a_request_llama_cpp_refuses_or_cuts():
+    async def fails(reply, match):
+        async with FakeLlamaServer([], {99}, reply=reply) as s:
+            with pytest.raises(RuntimeError, match=match):
+                await LlamaCppEngine(s.url, FORMAT).generate(prompt([1]))
+
+    async def main():
+        await fails((400, {"error": {"message": "invalid token"}}), "400 invalid token")
+        await fails((200, {"tokens": [5], "stop_type": "limit", "truncated": True}), "context is full")
+        await fails((200, {"tokens": [], "stop_type": "none", "truncated": False}), "stopped with 'none'")
+    run(main())
+
+
+def test_the_llamacpp_engine_takes_its_flags_and_waits_for_the_model():
+    """The llamacpp engine's flags reach it; `ready` waits for llama-server's /health."""
+    async def main():
+        async with FakeLlamaServer([], {99}, loading=2) as s:
+            p = argparse.ArgumentParser()
+            cli._add_engine(p, ["mock", "vllm", "llamacpp"])
+            a = p.parse_args(["--engine", "llamacpp", "--engine-url", s.url, "--temperature", "0.5", "--seed", "3"])
+            e = cli._engine(a, FORMAT)
+            assert (e.host, e.port) == ("127.0.0.1", port_of(s.server))
+            assert e.sampling == {"samplers": ["temperature", "top_p"], "temperature": 0.5, "top_p": 1.0, "seed": 3}
+            await e.ready(every=0.01)
+            assert s.loading < 0
+    run(main())
+    with pytest.raises(ValueError):
+        LlamaCppEngine("127.0.0.1:8080", FORMAT)
+
+
+@pytest.mark.parametrize("cmd,starts", [("compute", "_dispatcher"), ("engine", "serve")])
+def test_a_node_with_the_llamacpp_engine_starts_once_the_model_is_loaded(cmd, starts, tmp_path, monkeypatch):
+    """`compute --engine llamacpp` waits for llama-server's /health before its dispatcher starts, `engine --engine
+    llamacpp` before it listens for compute."""
+    from ilstack import engines
+
+    class Started(Exception):
+        pass
+
+    seen = []
+    loaded = threading.Event()
+
+    def start(*args, **kwargs):
+        seen.append(server.loading)                                        # the /health calls left: < 0, it said 200
+        raise Started
+
+    async def fake():
+        async with FakeLlamaServer([], {99}, loading=3) as s:
+            box.update(s=s, loop=asyncio.get_running_loop(), stop=asyncio.Event())
+            loaded.set()
+            await box["stop"].wait()
+
+    box = {}
+    thread = threading.Thread(target=asyncio.run, args=(fake(),), daemon=True)
+    thread.start()
+    assert loaded.wait(10)
+    server = box["s"]
+    try:
+        cli.main(["keygen", str(tmp_path)])
+        ready = LlamaCppEngine.ready
+        monkeypatch.setattr(LlamaCppEngine, "ready", lambda self, every=2.0: ready(self, 0.01))
+        monkeypatch.setattr(cli, "_engine_format", lambda a: FORMAT)
+        monkeypatch.setattr(cli if cmd == "compute" else engines, starts, start)
+        where = ["--interlock", "127.0.0.1:9"] if cmd == "compute" else ["--listen", "127.0.0.1:0"]
+        with pytest.raises(Started):
+            cli.main([cmd, "--keys", str(tmp_path), *where, "--engine", "llamacpp", "--engine-url", server.url])
+        assert seen == [-1]                                                # three times 503, then 200, then the start
+    finally:
+        box["loop"].call_soon_threadsafe(box["stop"].set)
+        thread.join(10)
