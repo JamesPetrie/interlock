@@ -295,7 +295,7 @@ def test_a_response_never_joins_the_bucket_of_the_request_packet_it_references()
         assert s.ids[0].bucket > ref.bucket and P.parse(d.log.get(s.ids[0])).reference == ref
 
 
-@pytest.mark.parametrize("ahead", [1, 2])
+@pytest.mark.parametrize("ahead", [1, 2, 5])
 def test_a_bucket_picked_leads_its_instant_by_ahead_buckets_and_less_than_one_more(monkeypatch, ahead):
     """The pacer relays, with each sync, its next bucket and that bucket's
     transmit instant. Wherever in the bucket cycle the relay falls, and
@@ -591,6 +591,23 @@ def test_a_target_at_the_guard_is_refused_at_start_up(cmd):
             cli.main(cmd + ["--target", repr(target)])
         assert str(e.value.code).startswith(f"--target must be below {1 - GUARD:g}: the pacer cuts a bucket at")
     cli._check_target(1 - GUARD - 1e-6)                                # just below it: accepted
+
+
+def test_the_nodes_lead_by_five_buckets_unless_told_and_timing_send_by_one(monkeypatch):
+    """compute and frontend build at least five buckets ahead without
+    `--ahead`: their main process is no real-time one, and a lead of one
+    bucket cannot ride out a stall of a few. timing-send keeps its own
+    default of one, so that its recorded measurements keep their meaning."""
+    from ilstack import cli
+    got = {}
+
+    async def took(a):
+        got[a.cmd] = a.ahead
+    for name in ("compute", "frontend", "timing_send"):
+        monkeypatch.setattr(cli, name, took)
+    for cmd in (["compute", "--interlock", "127.0.0.1:1"], ["frontend", "--interlock", "127.0.0.1:1"], ["timing-send"]):
+        cli.main(cmd)
+    assert got == {"compute": 5, "frontend": 5, "timing-send": 1}
 
 
 def test_a_link_whose_port_refuses_at_first_is_waited_for_with_one_line(caplog):

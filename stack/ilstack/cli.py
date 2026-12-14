@@ -1417,7 +1417,7 @@ def main(argv=None) -> None:
     c.add_argument("--slots", type=int, default=None, help="packets per bucket, at most --num-slot (default: what fits the "
                    "bucket's send window); fewer is an aid for the test setup, whose sender cannot fill the device's slots, "
                    "while in deployment --num-slot is chosen so that a full bucket fits the send window")
-    c.add_argument("--ahead", type=int, default=1, help="the least lead, in buckets, from picking a bucket to its transmit instant: the margin for the build, the log and the hand-over")
+    c.add_argument("--ahead", type=int, default=5, help="the least lead, in buckets, from picking a bucket to its transmit instant: the margin for the build, the log and the hand-over")
     c.add_argument("--link-mbps", type=float, default=1000, help="the wire's rate: bounds the packets per bucket")
     c.add_argument("--target", type=float, default=0.25, help="where in the bucket the first packet should land (fraction)")
     c.add_argument("--max-delay-ms", type=float, default=10, help="the longest round trip the clock tries until a packet "
@@ -1447,7 +1447,7 @@ def main(argv=None) -> None:
     f.add_argument("--slots", type=int, default=None, help="packets per bucket, at most --num-slot (default: what fits the "
                    "bucket's send window); fewer is an aid for the test setup, whose sender cannot fill the device's slots, "
                    "while in deployment --num-slot is chosen so that a full bucket fits the send window")
-    f.add_argument("--ahead", type=int, default=1, help="the least lead, in buckets, from picking a bucket to its transmit instant: the margin for the build, the log and the hand-over")
+    f.add_argument("--ahead", type=int, default=5, help="the least lead, in buckets, from picking a bucket to its transmit instant: the margin for the build, the log and the hand-over")
     f.add_argument("--link-mbps", type=float, default=1000, help="the wire's rate: bounds the packets per bucket")
     f.add_argument("--target", type=float, default=0.25, help="where in the bucket the first packet should land (fraction)")
     f.add_argument("--max-delay-ms", type=float, default=10, help="the longest round trip the clock tries until a packet "

@@ -112,12 +112,18 @@ proving belongs to that node (`stack_measurements.md`, Proofs;
 The large model is Llama 4 Maverick (Peter, 2026-12-11), the one VerInf's
 README reports a proof of the full model for. VerInf proves it from a 4-bit
 quantized copy (`UD-Q4_K_XL`), which vLLM does not serve (its GGUF plug-in
-refuses this model's expert layers). The engine stays vLLM and serves the
-model's FP8 copy on several GPUs, and U then also charges the difference
-between the two copies, not measured yet (Peter's proposal, 2026-12-11).
-Serving the proven copy itself would take llama.cpp's server and an engine
-adapter in the stack; that is kept for the case that the charge is too
-high. Storage for the two copies and access to the FP8 copy are requested
+refuses this model's expert layers). The first engine brought up is vLLM
+serving the model's FP8 copy on several GPUs; U then also charges the
+difference between the two copies, not measured yet (Peter's proposal,
+2026-12-11). The aim since 2026-12-14 is that the workload serves the very
+copy the proof is made from (James, through Peter: "we should use the exact
+same model for the workload and the ZKP"), to be tried once the FP8 copy
+works. The candidate for that is llama.cpp's server with a small engine
+adapter in the stack. It is a candidate from reading the sources: not
+tried on the model, and under study without a GPU since that day
+(`verinf_open_points.md`, 17). `stack_specification.md` names vLLM as the
+engine; its change is proposed when the adapter is in the repo (Peter,
+2026-12-14). Storage for the two copies and access to the FP8 copy are requested
 (Peter, 2026-12-11). Our integration uses VerInf's Llama-2-7b path, where
 PR 17 (Wayne's demo branch) has a hook for our key and ciphertext claims.
 The Maverick driver has no such hook; we add it ourselves on our VerInf
@@ -146,10 +152,19 @@ the frontend hands some buckets to its pacer late, so that a few requests
 go again. The pacer itself sends on time. Where the frontend's time goes is
 not settled (finding 87; `stack_measurements.md`, Timing). With a lead of
 two buckets in place of one the late hand-overs were gone in the runs
-tried; the default lead is unchanged. The storage asked
+tried; the default lead was unchanged that day (five buckets since
+2026-12-14, Peter). The storage asked
 for is there, and Maverick's 4-bit copy is on it, checked against the hub's
 hashes (`verinf_open_points.md`, 17.5); the FP8 copy waits for Meta's
 access. No GPU job ran on this day.
+
+Status 2026-12-14: the board was restarted through the second image again
+and the rehearsal passed in the new board session. The default lead is five
+buckets now (Peter: the main process is no real-time one, and a lead of one
+bucket cannot ride out a stall of a few milliseconds). In three runs with it
+the frontend's late hand-overs were gone but for one bucket, whose request
+went again; requests back to back take about four buckets longer on each
+side (finding 87; `stack_measurements.md`, Timing).
 
 ## Not built yet
 
