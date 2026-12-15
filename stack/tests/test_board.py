@@ -1057,6 +1057,12 @@ def test_exchange_sh_passes_the_engine_jobs_and_the_requests_settings(tmp_path, 
     ({"ENGINE": "llamacpp"}, "FAILED at settings: ENGINE=llamacpp: neither MODEL nor the site's IL_LLAMACPP_TOKENIZER "
                              "names the tokenizer files"),
     ({"ENG_NODE": "gpu-1,gpu-2"}, "FAILED at settings: ENG_NODE=gpu-1,gpu-2: a node's name, please"),
+    ({"ENGINE": "llamacpp", "IL_LLAMACPP_TOKENIZER": "/tok", "IL_LLAMACPP_GPUS": "4", "ENG_GPUS": "0", "TP": "2"},
+     "; engine job: ENGINE llamacpp, ENG_NODE site.sh IL_GPU_NODE (ENGINE_AT ), TP 2, GPU_MEM 0.3, ENG_GPUS 0, "
+     "ENG_CORES eng.sbatch default, ENG_MEM eng.sbatch default, ENGINE_ARGS ;"),
+    ({"ENG_GPUS": "0"}, "FAILED at settings: ENG_GPUS=0: fewer GPUs than the engine's tensor-parallel size TP (1)"),
+    ({"ENG_GPUS": "01"}, "FAILED at settings: ENG_GPUS=01: a whole number, please (0: no GPU)"),
+    ({"ENG_GPUS": "x"}, "FAILED at settings: ENG_GPUS=x: a whole number, please (0: no GPU)"),
     ({"TP": "8", "ENG_GPUS": "4"}, "FAILED at settings: ENG_GPUS=4: fewer GPUs than the engine's tensor-parallel size "
                                    "TP (8)"),
     ({"GPU_MEM": "30"}, "FAILED at settings: GPU_MEM=30: a share above 0, at most 1, please (e.g. 0.9)"),

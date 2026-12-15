@@ -55,8 +55,8 @@
 #                 template)
 #   TP, GPU_MEM, ENGINE_ARGS    eng.sbatch's: the engine's tensor-parallel size (default 1), the share of each GPU's
 #                 memory vLLM may take (0.3) and vLLM's further engine arguments (none; no comma: sbatch's --export)
-#   ENG_GPUS, ENG_CORES, ENG_MEM    the engine job's GPUs (default TP), cores and memory as sbatch's --mem (default
-#                 eng.sbatch's own)
+#   ENG_GPUS, ENG_CORES, ENG_MEM    the engine job's GPUs (default TP; 0: none, an engine on the CPU, llamacpp
+#                 only), cores and memory as sbatch's --mem (default eng.sbatch's own)
 #   ENG_NODE      the engine job's node (default submit.sh's: the site's IL_GPU_NODE); compute then reaches the
 #                 engine at that node, at ENGINE_AT's port (the site's, default 8100)
 #   TL, WAIT      start.sh's: the pair's time limit in minutes (default 120, or more as below), seconds to wait for
@@ -472,13 +472,16 @@ for v in ${TL:+TL} WAIT ANCHOR_WAIT COMPUTE_WAIT ${ENG_TL:+ENG_TL} ENG_WAIT REQ_
          ${VERIFY_WAIT:+VERIFY_WAIT} ${PACKET:+PACKET} ${VERIFY_N:+VERIFY_N} ${ZKP_TIMEOUT:+ZKP_TIMEOUT} \
          PROVER_WORKERS ${PROVER_TIMEOUT:+PROVER_TIMEOUT} ${PROVER_KEEP:+PROVER_KEEP} \
          ZKP_JOBS ZKP_VERIFY_TL VERIFY_CORES LOAD_CORES \
-         TP ENG_GPUS ${ENG_CORES:+ENG_CORES}; do                                              # those not set: below
+         TP ${ENG_CORES:+ENG_CORES}; do                                                       # those not set: below
   case "${!v}" in ''|*[!0-9]*|0*) fail "$v=${!v}: a whole number above zero, please" ;; esac    # Slurm: 0 is no limit
 done
 for v in VERIFY_MEM LOAD_MEM ${ENG_MEM:+ENG_MEM}; do
   case "${!v%[KMGT]}" in ''|*[!0-9]*|0*) fail "$v=${!v}: as srun's --mem, please (e.g. 8192 or 8G)" ;; esac
 done
-[ "$ENG_GPUS" -ge "$TP" ] || fail "ENG_GPUS=$ENG_GPUS: fewer GPUs than the engine's tensor-parallel size TP ($TP)"
+case "$ENG_GPUS" in ''|*[!0-9]*|0?*) fail "ENG_GPUS=$ENG_GPUS: a whole number, please (0: no GPU)" ;; esac
+if [ "$ENG_ENGINE" = vllm ]; then           # llama.cpp splits the model over the GPUs it has, none: the CPU
+  [ "$ENG_GPUS" -ge "$TP" ] || fail "ENG_GPUS=$ENG_GPUS: fewer GPUs than the engine's tensor-parallel size TP ($TP)"
+fi
 if [ "$REQUESTS" -gt 1 ] && [ -z "${VERIFY_N:-}" ]; then
   fail "REQUESTS=$REQUESTS without VERIFY_N: PACKET is a packet of one response"
 fi
