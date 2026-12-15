@@ -2207,15 +2207,25 @@ report). Nothing here has run on a GPU or with the Maverick file's weights.
   the specification, Peter: "worth mentioning in the spec to give an idea
   of what tools we are using … we don't need to specify, just list as
   examples": the spec says the engine serves the file the proof is made
-  from and names vLLM and llama.cpp as examples (goes to Peter as a PR).
+  from and names vLLM and llama.cpp as examples (PR 54, opened
+  2026-12-15).
 - **What the GPU runs of 2026-12-15 showed** (jobs 2435, 2460 and 2471 on
   four H100, scored by jobs 2442, 2470 and 2474; figures in
   `stack_measurements.md`, Proofs; the summaries read by me):
   - the build's runtime works with the nodes' driver, and the server
     answers about three minutes after a cold start;
   - one response alone runs at 92 to 100 tokens a second, four at once at
-    145 in all. The rate under a realistic mix of lengths is the load
-    test's to give;
+    145 in all;
+  - under a realistic mix of lengths (the load test, job 2496: request and
+    response up to 1,100 tokens together, 4, 8 and 16 clients) nothing
+    failed, and the rate was 202, 228 and 336 tokens a second in all, 50,
+    28 and 21 a client: a step of generation takes 2, 3.5 and 4.7 times
+    as long with 4, 8 and 16 sequences in it as with one. The agent's
+    guess, not profiled: every sequence brings in its own experts, and the
+    layer split runs the four GPUs one after the other. Whether that rate is enough, or vLLM on the
+    FP8 copy has to be measured against it, is for Peter (vLLM gave 54 to
+    55 tokens a second for one request on two B300 and was not run under
+    load);
   - the same request gives the same tokens again. A response served while
     others run can differ from the one served alone at a few positions,
     the batch dependence named above. Each is a generation of the model,

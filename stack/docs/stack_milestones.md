@@ -201,10 +201,11 @@ what we can prove. A proof covers the request and the response up to the
 challenged packet, so that limit is on the two together, and a request has
 to leave room for its response. The day's length tests put the limit at
 about 1,100 tokens on an H100 (17.4); longer proofs need a B300 and are
-untried. The first load test, the engine alone on four H100 with request
-and response capped at 1,100 tokens together, has Peter's go of that day.
-Still ahead after it: the same load through the board, and a proof with
-our claims for a packet the stack served.
+untried. The first load test ran that day with Peter's go: the engine
+alone on four H100, request and response capped at 1,100 tokens together,
+no failure at 4, 8 and 16 clients (`stack_measurements.md`, Proofs). Still
+ahead: the same load through the board, and a proof with our claims for a
+packet the stack served.
 
 ## Not built yet
 
@@ -303,8 +304,9 @@ our claims for a packet the stack served.
 ### The node's other traffic
 
 For the real experiment all traffic of the node that runs the model goes
-through the interlock (Peter, 2026-12-15). Not built; a reading study of
-that day is behind the figures, none of them tried.
+through the interlock (Peter, 2026-12-15). The design is proposed for the
+specification in PR 55. A prototype of the tunnel exists in the working
+tree (below); it has run against the tests' stand-in only.
 
 - **An SSH connection through the interlock** carries everything that is
   not inference. Its bytes ride in our packets; the interlock does not
@@ -353,10 +355,20 @@ that day is behind the figures, none of them tried.
 - **Every other path of the node is closed by the cluster's admins**
   (Peter: "we'll get the admins set that up"): the engine has to run on
   the node behind the interlock, and what the node reads from shared
-  storage today has to be on its own disk. The list of what to ask them
-  for is not written up yet.
+  storage today has to be on its own disk. What to ask them for is
+  listed in [isolation_asks_draft.md](isolation_asks_draft.md).
 - **Open:** whether the carrier for the real experiment stays the byte
   pipe or becomes a network device made by the admins, with the kernel's
   TCP on it; how to reach the node when the board or compute is down,
   since such a path bypasses the interlock and is charged while it is
   connected.
+- **Open, from the prototype's review** (2026-12-15, for Peter): the first
+  slot is also the safest slot for a response. A response packet behind an
+  accepted tunnel packet in the same bucket loses the sync's view of its
+  own loss, and is then repaired only by the frontend's timeout (the
+  coding agent's test against the stand-in: the whole request timeout,
+  where the same loss in the first slot was repaired in 0.03 s). A tunnel
+  packet in a bucket of its own would leave the responses as they are, at
+  the price of one bucket's wait; without a limit on the tunnel's rate it
+  would also need a rule that keeps a transfer from taking every bucket.
+  As built, the tunnel packet shares its bucket.
