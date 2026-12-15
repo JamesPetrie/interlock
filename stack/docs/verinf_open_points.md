@@ -2285,8 +2285,9 @@ report). Nothing here has run on a GPU or with the Maverick file's weights.
   jobs on that node could not open `/scratch`, where the model, the build
   and its libraries are (every access refused from about 10:05Z, also
   `stat` of the mount; it worked there the day before and works on the
-  other nodes). It needs an admin; Peter tells them, and an hourly check
-  ran that day. The run went to four H100 instead (above). A run on a B300
+  other nodes). It needs an admin; Peter tells them. An hourly check
+  that day was refused every time, twelve rounds from 10:19Z to 21:26Z.
+  The run went to four H100 instead (above). A run on a B300
   needs Peter's go again.
 - **The deploy scripts start this engine since 2026-12-15** (the study
   agent's work, read by me): `eng.sbatch` with `ENGINE=llamacpp` starts
