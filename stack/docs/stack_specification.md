@@ -37,6 +37,15 @@ an encrypted payload of token ids. No text ever crosses. The packets go out
 as raw ethernet frames to the interlock's port, and the
 interlock forwards what it accepts out of its other port.
 
+**The node's other traffic.** The interlock is the compute node's only
+network path, so the one thing besides inference that the node needs crosses
+it too: an SSH connection between the two nodes, carried in packets of the
+same format. A tunnel packet's reference is all zeros, which marks it, and
+its payload holds bytes of the connection and their position in the stream
+in place of token ids. No proof explains such a packet, so one that leaves
+the node is charged its whole payload when it is challenged. The connection
+costs nothing while it is silent and is dear to use.
+
 **Interlock.** The FPGA board: it applies the validity rules, hashes the
 traffic and emits one certificate per certificate interval, and it sends the
 per-bucket sync feedback to both senders.
@@ -81,6 +90,25 @@ The frontend learns of a drop from the sync feedback, which names the first
 slot accepted in each bucket, or by timeout, and sends the request again as
 a new chain under a new pair key.
 
+### The tunnel
+
+The frontend holds the outer end of the SSH connection (§2): a local port
+that an SSH client uses as its transport. Bytes for the node go out through
+the dispatcher as tunnel packets, each in the first slot of a bucket, the
+slot whose loss the sync shows.
+
+A loss is handled the same way in both directions. The sender sends again by
+itself what it sees lost. A receiver that finds a number missing first waits
+for that, and asks for a re-send only when the gap stays open. Nothing is
+sent to confirm what arrived.
+
+The frontend's packets are not charged, so it does the watching. It follows
+its last packet with a marker, which lets compute see that a last packet was
+lost. It sends again the tunnel packets of an interval whose certificate
+shows that the interlock dropped something of its own. And a certificate
+whose outbound digest the log does not reproduce tells it that a packet from
+the node is missing, the last one included, so it asks.
+
 ### Not in the frontend
 
 Skipped: load balancing, model routing, prompt caching, moderation,
@@ -103,6 +131,14 @@ public exposure (§2).
 - **Streaming responses.** Compute can emit a response as several messages as
   tokens are produced, each a whole number of tokens chained by reference, and
   the frontend forwards each as a server-sent event.
+- **Scheduling.** The frontend sends plaintext schedule packets that assign
+  upcoming outbound slots, in a slot kept for them in each inbound bucket.
+  An outstanding request is given slots for its response, each with the
+  probability that the response will be ready, and what was not ready is
+  scheduled again. The tunnel is given slots at a low fixed rate. The
+  verifier predicts a slot from the schedule: a slot is charged by how
+  likely the schedule said it was to be filled, and a response's reference
+  is the scheduled one and costs next to nothing.
 
 ## 4. The compute node
 
@@ -136,10 +172,27 @@ memory is in reach, but a proof needs a model the ZK prover also supports. Weigh
 The interlock drops non-compliant response packets the same way as
 requests.
 
+### The tunnel
+
+Compute holds the node's end of the SSH connection (§2) and joins it to the
+node's own SSH server. It sends a tunnel packet when the connection has
+bytes, at most one a bucket, in the bucket's first slot with the response
+packets after it.
+
+Every packet compute sends is charged, so it sends none that the stream does
+not need: nothing to confirm what arrived, no repeat on a timer, and a
+request for a re-send only after the frontend has had time to repair a gap
+by itself. It sends again by itself only what the sync shows as lost.
+
+Nothing limits yet how often a tunnel packet may leave. That is temporary:
+once responses are scheduled (Later), a tunnel packet leaves only in a slot
+the schedule gives the tunnel.
+
 ### Not on compute
 
 No HTTP server, no tokenizer, no text, no API keys, no route to the internet.
-The node sees only encrypted token messages and runs the engine.
+The node sees only encrypted token messages and runs the engine. The SSH
+connection of §2 is the one other thing that reaches it.
 
 ### Later
 
@@ -152,3 +205,6 @@ The node sees only encrypted token messages and runs the engine.
   encrypted payload so the frontend resends in full.
 - **Streaming.** Emit the response as several messages as tokens are
   produced, each a whole number of tokens, so the frontend can stream.
+- **Scheduling.** Compute queues finished response packets and fills each
+  scheduled slot if its packet is ready, leaving it empty otherwise. A
+  tunnel packet leaves only in a slot scheduled for the tunnel.
