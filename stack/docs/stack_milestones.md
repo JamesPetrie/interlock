@@ -370,6 +370,16 @@ ways (`stack_measurements.md`, The node's other traffic).
     at growing waits, then it closes the stream with a reset. Each of
     these is a charged packet. Peter decided the first request after a
     timeout; the repeats are mine.
+  - How long compute waits before that first request is a setting. Its
+    default is one and a half certificate intervals, so that the
+    frontend's slowest own repair (from a certificate, when the sync
+    that would have shown the loss was lost too) comes first and saves
+    the charged request. The price, measured with real ssh under loss:
+    every packet lost between the interlock and compute stalls the
+    stream for 1.5 s. The frontend cannot see such a loss at all, so the
+    wait only helps in the rare double loss on its own leg. For Peter:
+    a default near the sync's repair time (about 0.1 s) would trade that
+    stall for one charged request in the rare case.
   - Every packet of the frontend tells compute up to which outbound
     bucket everything the interlock passed has arrived (it knows from
     the packets' order and from the certificates). When the frontend's
