@@ -118,9 +118,10 @@ class FrontendStats:
 
 class Frontend:
     def __init__(self, params: P.Params, dispatcher: Dispatcher, keys: PairKeys, log_: Log,
-                 fmt: Format, timeout: float = 60.0, retries: int = 3):
+                 fmt: Format, timeout: float = 60.0, retries: int = 3, tunnel=None):
         self.params, self.dispatcher, self.keys, self.log, self.fmt = params, dispatcher, keys, log_, fmt
         self.timeout, self.retries = timeout, retries
+        self.tunnel = tunnel                                        # `tunnel.FrontendTunnel`, or None: no tunnel
         self.stats = FrontendStats()
         self.assembler = Assembler(P.OUTBOUND, self._key_for, fmt.response_complete)
         self.dispatcher.certificate_listeners.append(self._audit)
@@ -143,8 +144,12 @@ class Frontend:
                        asyncio.create_task(self._lag_probe())]
         if self._gone is not None:
             self._tasks.append(asyncio.create_task(self._pacer_gone()))
+        if self.tunnel is not None:
+            await self.tunnel.start()
 
     async def stop(self) -> None:
+        if self.tunnel is not None:
+            await self.tunnel.stop()
         tasks = self._tasks + self._settles
         for t in tasks:
             t.cancel()
@@ -223,6 +228,9 @@ class Frontend:
     async def _responses(self) -> None:
         while True:
             pkt = await self.dispatcher.incoming.get()
+            if self.tunnel is not None and self.tunnel.owns_packet(pkt):
+                self.tunnel.receive(pkt)
+                continue
             msg = self.assembler.feed(pkt)
             if msg is None:
                 continue
@@ -235,7 +243,9 @@ class Frontend:
     async def _losses(self) -> None:
         while True:
             id, tag, refused = await self.dispatcher.lost.get()
-            if isinstance(tag, _Pending) and not tag.future.done():
+            if self.tunnel is not None and self.tunnel.owns_tag(tag):
+                self.tunnel.lost(id, tag, refused)
+            elif isinstance(tag, _Pending) and not tag.future.done():
                 tag.future.set_exception(Refused(id) if refused else Lost(id))
 
     async def _pacer_gone(self) -> None:
@@ -276,16 +286,21 @@ class Frontend:
         `event_loop_lag` (`lag_stats`) are in windows: `reset` starts the
         next one, which the statistics line does and `/health` does not."""
         d = self.dispatcher
-        return {"frontend": vars(self.stats), "dispatcher": vars(d.stats), "clock": d.clock_stats(),
-                "builder": d.builder_stats(), "assembler": vars(self.assembler.stats),
-                "certificates": len(self.log.certificates), "log_io": self.log.stats(reset),
-                "event_loop_lag": self.lag_stats(reset)}
+        out = {"frontend": vars(self.stats), "dispatcher": vars(d.stats), "clock": d.clock_stats(),
+               "builder": d.builder_stats(), "assembler": vars(self.assembler.stats),
+               "certificates": len(self.log.certificates), "log_io": self.log.stats(reset),
+               "event_loop_lag": self.lag_stats(reset)}
+        if self.tunnel is not None:
+            out["tunnel"] = self.tunnel.statistics()
+        return out
 
     def _audit(self, cert: P.Certificate) -> None:
         """A certificate as it arrives: audited at once. One the log does not
         reproduce is settled by `_settle`, after the ones before it, its
         suspects searched a piece at a time (`Search`, which reads the log
         now)."""
+        if self.tunnel is not None:
+            self.tunnel.covered(cert)                              # what of its buckets has come: the tunnel's BOUND
         digests: dict[int, list[bytes]] = {}
         res = audit(self.params, self.log, cert, digests=digests)
         if all(res.values()):
@@ -328,6 +343,8 @@ class Frontend:
             self.stats.certificates_mismatched += 1
             log.warning("certificate for buckets %d..%d does not match the log: %s", cert.bkt_start,
                         cert.bkt_start + cert.bkt_num - 1, [k for k, ok in res.items() if not ok])
+        if gone is None and self.tunnel is not None:               # what no suspect explains: the tunnel repairs its part
+            self.tunnel.certificate(cert, res)
 
     # --- the verifier's nonce ----------------------------------------------
 

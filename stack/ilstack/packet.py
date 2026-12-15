@@ -94,6 +94,12 @@ class Id(NamedTuple):
         return (self.bucket, self.slot)
 
 
+NO_REFERENCE = Id(INBOUND, 0, 0)       # REFERENCE all zeros: the packet references nothing (the tunnel's packets).
+                                       # It passes the REFERENCE rule in either direction from bucket 1 on, and no
+                                       # packet of ours sits at inbound 0:0: nothing is built before the first
+                                       # sync, which comes once bucket 0 has closed
+
+
 def reference_ok(reference: Id, id: Id) -> bool:
     """The REFERENCE rule: not later than the packet. Same direction:
     REFERENCE <= ID; other direction: REFERENCE.BUCKET < BUCKET."""

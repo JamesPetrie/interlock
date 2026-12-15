@@ -68,8 +68,9 @@ class _Response:
 
 class ComputeNode:
     def __init__(self, params: P.Params, dispatcher: Dispatcher, keys: PairKeys, engine: Engine,
-                 fmt: Format):
+                 fmt: Format, tunnel=None):
         self.params, self.dispatcher, self.keys, self.engine, self.fmt = params, dispatcher, keys, engine, fmt
+        self.tunnel = tunnel                                        # `tunnel.ComputeTunnel`, or None: no tunnel
         self.stats = ComputeStats()
         self.assembler = Assembler(P.INBOUND, self._key_for, fmt.request_complete)
         self._recent: OrderedDict[P.Id, _Response] = OrderedDict()   # request first ID (the sends' tag) -> response
@@ -79,8 +80,12 @@ class ComputeNode:
     async def start(self) -> None:
         await self.dispatcher.start()
         self._tasks = [asyncio.create_task(self._requests()), asyncio.create_task(self._losses())]
+        if self.tunnel is not None:
+            await self.tunnel.start()
 
     async def stop(self) -> None:
+        if self.tunnel is not None:
+            await self.tunnel.stop()
         for t in self._tasks + list(self._jobs):
             t.cancel()
         for t in self._tasks + list(self._jobs):
@@ -97,6 +102,9 @@ class ComputeNode:
     async def _requests(self) -> None:
         while True:
             pkt = await self.dispatcher.incoming.get()
+            if self.tunnel is not None and self.tunnel.owns_packet(pkt):
+                self.tunnel.receive(pkt)
+                continue
             msg = self.assembler.feed(pkt)
             if msg is not None:
                 job = asyncio.create_task(self._serve(msg))
@@ -127,6 +135,9 @@ class ComputeNode:
         tag)."""
         while True:
             id, tag, refused = await self.dispatcher.lost.get()
+            if self.tunnel is not None and self.tunnel.owns_tag(tag):
+                self.tunnel.lost(id, tag, refused)
+                continue
             if refused:
                 self.stats.refused += 1
             else:

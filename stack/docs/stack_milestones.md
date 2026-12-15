@@ -305,8 +305,10 @@ packet the stack served.
 
 For the real experiment all traffic of the node that runs the model goes
 through the interlock (Peter, 2026-12-15). The design is proposed for the
-specification in PR 55. A prototype of the tunnel exists in the working
-tree (below); it has run against the tests' stand-in only.
+specification in PR 55. A prototype of the tunnel is in the working tree
+(`ilstack/tunnel.py`, off unless asked for; its use is in the stack's
+README). It has run against the tests' stand-in for the interlock, once
+with a real ssh and sshd on one machine, and not on the board.
 
 - **An SSH connection through the interlock** carries everything that is
   not inference. Its bytes ride in our packets; the interlock does not
@@ -347,11 +349,38 @@ tree (below); it has run against the tests' stand-in only.
   (Peter: "it should reference all 0s, I want to keep the self-reference
   for inference requests"). The interlock's rule on references passes
   that value in both directions as it is (the RTL in this tree, read by
-  me); the verifier has to learn that it means no reference. The position
-  in the stream is a counter in the payload, since a repeated packet gets
-  a new ID. A
-  prototype is being written by a coding agent; nothing of it is reviewed
-  or pushed.
+  me); the verifier takes it as no reference, so a challenged tunnel
+  packet opens with nothing referenced, no proof is asked for it, and it
+  is charged the most a payload can carry. The position in the stream is
+  a counter in the payload, since a repeated packet gets a new ID.
+- **The prototype, where it goes beyond what is decided above** (my
+  choices and the coding agent's, 2026-12-15; Peter's to overrule):
+  - Compute repeats its re-send request when nothing comes: a few times
+    at growing waits, then it closes the stream with a reset. Each of
+    these is a charged packet. Peter decided the first request after a
+    timeout; the repeats are mine.
+  - Every packet of the frontend tells compute up to which outbound
+    bucket everything the interlock passed has arrived (it knows from
+    the packets' order and from the certificates). When the frontend's
+    counter shows a chunk missing that compute sent in a bucket up to
+    there, compute sends it again without a request. This repairs a
+    chunk lost on compute's leg whose sync was lost too, and it is the
+    one case in which compute repeats without a loss report or a
+    request. It needs a packet from the frontend: a lost last chunk of
+    the node waits for the frontend's next byte.
+  - What the other side asks for again is bounded per chunk on compute,
+    where each send is charged; past the bound the stream closes.
+  - While a sender's clock has no lock it sends only a bucket's first
+    packet; a tunnel packet then waits for requests and responses.
+  - One connection at a time (ssh's own multiplexing puts several
+    sessions on it). The frontend's end is a Unix socket for its own
+    user; TCP only when asked for.
+  - The payload's form (a header ahead of the bytes: flags, the stream,
+    the counters) is described in the module's header. It goes into the
+    packets doc once that draft is reviewed (PR 50) and the design is
+    settled (PR 55).
+  - An independent agent reviewed it three times; what it found is
+    fixed, and the stack's tests pass with the tunnel in (my run).
 - **Every other path of the node is closed by the cluster's admins**
   (Peter: "we'll get the admins set that up"): the engine has to run on
   the node behind the interlock, and what the node reads from shared

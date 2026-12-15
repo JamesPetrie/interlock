@@ -172,6 +172,7 @@ class BucketBuilder:
         self.max_slots = min(params.num_slot, max_slots or slots_that_fit(params, link_mbps=link_mbps))
         self._next = 0
         self._fill = 0                                             # slots taken in the last bucket built (`_next - 1`)
+        self._headed = False                                       # whether a head packet began that bucket
 
     def adapt(self, landed_p90: float | None, packet_us: float | None) -> None:
         """The cap from the sender's measures: `landed_p90` the clock's
@@ -189,33 +190,51 @@ class BucketBuilder:
             return ref.bucket + 1
         return 0
 
-    def build(self, jobs: deque[_Job]) -> list[Bucket]:
+    def build(self, jobs: deque[_Job], head: deque[_Job] | None = None, alone: bool = False) -> list[Bucket]:
+        """`head`: messages of one packet each (the tunnel's) that go only
+        into the first slot of the pick while that bucket is not started
+        yet, one a bucket, ahead of what `jobs` puts into it (the first slot
+        is the one the sender sees lost in the sync); otherwise they wait, so
+        they never take an open bucket's room from `jobs` nor run ahead of
+        the pick. `alone`: the sender sends only a bucket's first packet (its
+        clock has no lock): a head packet then waits while `jobs` has
+        messages, and `jobs` does not continue a bucket a head packet began."""
         out = []
-        while jobs:
-            pick = max(self.now_bucket(), self._needs(jobs[0], self.direction))
-            if self._fill < self.max_slots and pick <= self._next - 1:
+        while jobs or head:
+            pick = max(self.now_bucket(), self._needs(jobs[0], self.direction) if jobs else 0)
+            if jobs and self._fill < self.max_slots and pick <= self._next - 1 and not (alone and self._headed):
                 b, slot = self._next - 1, self._fill               # the last bucket is still open: continue it
             else:
                 b, slot = max(self._next, pick), 0
+            first = bool(head) and slot == 0 and b == pick and not (alone and jobs)
+            if not jobs and not first:
+                break                                              # a head waits for a pick not started yet
             bucket = Bucket(b, [])
+            if first:
+                self._place(bucket, b, 0, head)
             while jobs and slot + len(bucket.packets) < self.max_slots:
-                job = jobs[0]
-                if self._needs(job, self.direction) > b:
+                if self._needs(jobs[0], self.direction) > b:
                     break                                          # needs a later bucket: go on to that one
-                id = P.Id(self.direction, b, slot + len(bucket.packets))
-                ref = job.prev if job.prev is not None else (job.sent.reference if job.sent.reference is not None else id)
-                raw = P.Traffic(id, ref, job.sent.key_commit, job.sent.payloads[job.built]).pack()
-                bucket.packets.append((id, raw, job))
-                job.sent.ids.append(id)
-                job.prev, job.built = id, job.built + 1
-                if job.built == len(job.sent.payloads):
-                    jobs.popleft()
-                    job.sent.done.set()
+                self._place(bucket, b, slot + len(bucket.packets), jobs)
             if not bucket.packets:
                 break
             out.append(bucket)
+            self._headed = first or (slot > 0 and self._headed)
             self._next, self._fill = b + 1, slot + len(bucket.packets)
         return out
+
+    def _place(self, bucket: Bucket, b: int, slot: int, jobs: deque[_Job]) -> None:
+        """The next packet of `jobs[0]` into slot `slot` of bucket `b`."""
+        job = jobs[0]
+        id = P.Id(self.direction, b, slot)
+        ref = job.prev if job.prev is not None else (job.sent.reference if job.sent.reference is not None else id)
+        raw = P.Traffic(id, ref, job.sent.key_commit, job.sent.payloads[job.built]).pack()
+        bucket.packets.append((id, raw, job))
+        job.sent.ids.append(id)
+        job.prev, job.built = id, job.built + 1
+        if job.built == len(job.sent.payloads):
+            jobs.popleft()
+            job.sent.done.set()
 
 
 class Dispatcher:
@@ -237,6 +256,7 @@ class Dispatcher:
         self.stats = Stats()
         self.certificate_listeners: list[Callable[[P.Certificate], None]] = []
         self._jobs: deque[_Job] = deque()
+        self._head: deque[_Job] = deque()                                  # one-packet messages for a bucket's first slot
         self._buckets: deque[Bucket] = deque()
         self._released = -1                                                # the last bucket the in-loop sender released
         self._wake = asyncio.Event()
@@ -263,16 +283,20 @@ class Dispatcher:
     # --- building -----------------------------------------------------------
 
     def send(self, payloads: list[bytes], key_commit: bytes = P.NO_KEY,
-             reference: P.Id | None = None, tag: object = None) -> Sent:
+             reference: P.Id | None = None, tag: object = None, head: bool = False) -> Sent:
         """Queue a message; its buckets are built at once, or at the first
         sync when none has come yet: it starts in the last bucket built while
         that one is open (`BucketBuilder`), else in the pick. `tag` is what its
         packets stand for, found again through `tags` when a reply references
-        one of them or through `lost` when one did not make it."""
+        one of them or through `lost` when one did not make it. `head`: a
+        message of one packet, for the first slot of a bucket not started
+        yet, one such packet a bucket (`BucketBuilder.build`)."""
         if not payloads:
             raise ValueError("a message has at least one payload")
+        if head and len(payloads) != 1:
+            raise ValueError("a message for a bucket's first slot has one payload")
         sent = Sent(payloads, key_commit, reference, tag)
-        self._jobs.append(_Job(sent))
+        (self._head if head else self._jobs).append(_Job(sent))
         self._build()
         return sent
 
@@ -283,10 +307,14 @@ class Dispatcher:
         """Whether the current bucket is known, so that buckets can be built."""
         return self.clock.synced
 
+    def _locked(self) -> bool:
+        """Whether the sender's clock has a lock (without, it sends only a bucket's first packet)."""
+        return self.clock.locked
+
     def _build(self) -> None:
         if not self._ready():
             return                                                  # built once the first sync tells the bucket
-        for bucket in self.builder.build(self._jobs):
+        for bucket in self.builder.build(self._jobs, self._head, alone=not self._locked()):
             for id, raw, job in bucket.packets:
                 self.tags[id] = job.sent.tag
                 self.log.record(raw, id)
@@ -312,8 +340,9 @@ class Dispatcher:
     def forget(self, sent: Sent) -> None:
         """The caller is done with the message (answered, or given up on):
         what of it is not built yet never will be, and its tags go."""
-        for job in [j for j in self._jobs if j.sent is sent]:
-            self._jobs.remove(job)
+        for jobs in (self._jobs, self._head):
+            for job in [j for j in jobs if j.sent is sent]:
+                jobs.remove(job)
         for id in sent.ids:
             self.tags.pop(id, None)
 
@@ -321,7 +350,8 @@ class Dispatcher:
         return self.clock.stats()
 
     def builder_stats(self) -> dict:
-        return {"next_bucket": self.builder._next, "jobs_waiting": len(self._jobs), "max_slots": self.builder.max_slots}
+        return {"next_bucket": self.builder._next, "jobs_waiting": len(self._jobs) + len(self._head),
+                "max_slots": self.builder.max_slots}
 
     # --- losses ----------------------------------------------------------------
 
@@ -460,7 +490,7 @@ class Dispatcher:
         """The sync applied (`_apply_sync`); then what waits for the first
         sync is built."""
         self._apply_sync(sync)
-        if self._jobs:
+        if self._jobs or self._head:
             self._build()
 
     def _apply_sync(self, sync: P.Sync) -> None:
@@ -587,6 +617,9 @@ class ProcessDispatcher(Dispatcher):
     def _ready(self) -> bool:
         return self._current > 0
 
+    def _locked(self) -> bool:
+        return bool(self._clock_stats.get("locked"))        # as the pacer last said (each second): unknown is no lock
+
     def _dispatch(self, bucket: Bucket) -> None:
         self._writer.write(encode_bucket(bucket.number, [raw for _, raw, _ in bucket.packets]))
 
@@ -627,7 +660,7 @@ class ProcessDispatcher(Dispatcher):
                     log.exception("handling a %r frame from the pacer failed", kind)
                 if i % 32 == 31:
                     await asyncio.sleep(0)                      # a flood of frames must not starve the builder
-            if self._jobs:
+            if self._jobs or self._head:
                 try:
                     self._build()
                 except Exception:

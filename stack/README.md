@@ -28,7 +28,8 @@ ilstack/verifier.py    openings, the verifier's checks, the prover's certificate
 ilstack/export.py      a challenged exchange as an entry for the ZK prover
 ilstack/zkp.py         the ZKP hook: the prover command behind the frontend, the verify command at the verifier
 ilstack/timing.py      the timing tools: stub receiver, sender, raw-frame counter
-ilstack/cli.py         ilstack keygen | compute | engine | frontend | anchor | verify | export | timing-*
+ilstack/tunnel.py      the tunnel for the node's other traffic: an SSH connection carried in the stack's packets
+ilstack/cli.py         ilstack keygen | compute | engine | frontend | anchor | verify | export | tunnel-connect | timing-*
 deploy/                the cluster scripts: the pair's jobs and their start, the rehearsal, one exchange with
                        its proof, a command in a CPU job of its own (`cpu-job.sh`), a model's download
                        (`fetch.sbatch`), the ingress tunnel, chat.sh
@@ -475,6 +476,36 @@ server kept in the response's slot. For that the server needs more slots
 (`-np`) than there are responses at a time, and `-sps 0`, which stops it
 from handing a slot to another response whose prompt begins alike. `-c` is
 the context of all slots together.
+
+## The node's other traffic
+
+When the interlock is the compute node's only network path, one SSH
+connection is carried through it in the stack's own packets, for everything
+that is not inference (the design and its open points:
+[docs/stack_milestones.md](docs/stack_milestones.md), The node's other
+traffic). It is off unless asked for:
+
+```
+ilstack compute  ... --tunnel                     # its connections go to the node's sshd (--tunnel-target)
+ilstack frontend ... --tunnel-listen              # a Unix socket, tunnel.sock in the working directory
+ssh -o ProxyCommand='ilstack tunnel-connect <run directory>/tunnel.sock' <user>@compute
+```
+
+- Every packet the node sends through the tunnel is charged its whole
+  payload when it is challenged; packets into the node are not charged.
+  An idle connection sends nothing in either direction as long as ssh's
+  keepalives stay off, as they are by default (`ServerAliveInterval`, the
+  server's `ClientAliveInterval`).
+- One connection at a time. ssh's own multiplexing (`ControlMaster`) puts
+  several sessions on it.
+- The socket is for the frontend's user only, and `tunnel-connect` is the
+  program that speaks to it. `--tunnel-listen HOST:PORT` listens on TCP
+  instead, for any client; that connection is not authenticated, so give it
+  a loopback address.
+- `tunnel-connect` ends with status 1 when it could not connect or the
+  stream was reset, and says which.
+- Tried against the tests' stand-in for the interlock, with a real ssh and
+  sshd once on one machine. Not yet on the board.
 
 ## Ingress box
 

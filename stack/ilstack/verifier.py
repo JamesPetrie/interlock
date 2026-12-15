@@ -276,7 +276,7 @@ def build_opening(params: P.Params, log: Log, direction: int, bucket: int, slot:
     op.index = slots.index(slot)
     pkt = pkts[op.index]
     op.header, op.pld_digest = pkt.header, P.pld_digest(pkt.payload)
-    ref = None if pkt.reference == pkt.id else _open_packet(params, log, pkt.reference)
+    ref = None if pkt.reference in (pkt.id, P.NO_REFERENCE) else _open_packet(params, log, pkt.reference)
     if isinstance(ref, NotOpened):
         return ref
     return Opening(direction, bucket, slot, op, ref)
@@ -881,8 +881,8 @@ class Verifier:
                             and 0 <= hit.index < len(hit.pld_lens) and _pld_len(hit.header) == hit.pld_lens[hit.index])
         if pkt is None:
             return self._result(checks, None)
-        if pkt.reference == pkt.id:
-            checks["reference"] = op.reference is None          # a root: nothing more to open
+        if pkt.reference in (pkt.id, P.NO_REFERENCE):
+            checks["reference"] = op.reference is None          # a root, or no reference: nothing more to open
             return self._result(checks, pkt, self.charge(op, pkt))
         ref = op.reference
         checks["reference"] = ref is not None and ref.index is not None and P.reference_ok(pkt.reference, pkt.id)

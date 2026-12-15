@@ -174,6 +174,51 @@ async def _dispatcher(a, params, store, direction):
                              max_delay=a.max_delay_ms / 1000)
 
 
+def _tunnel_gap(a, params: P.Params, frontend: bool) -> float:
+    """--tunnel-gap-ms in seconds, or its default: how long the other
+    side's own repair of a lost tunnel packet can take, with a margin. A
+    repair from the sync: the bucket's end and the sync's trip, the lead
+    (--ahead), the wait for a bucket's first slot and the resend's own
+    bucket. Compute repairs from the sync alone (100 ms margin); the
+    frontend also from the certificate audit, one interval after the
+    packet's bucket at most (half an interval more as margin)."""
+    if a.tunnel_gap_ms is not None:
+        return a.tunnel_gap_ms / 1000
+    bucket = params.bucket_ms / 1000
+    sync = (a.ahead + 3) * bucket
+    return sync + 0.1 if frontend else sync + 1.5 * params.bkt_num * bucket
+
+
+def _tunnel_trip(a, params: P.Params) -> float:
+    """The frontend tunnel's `trip`, the least time between two of its
+    re-send requests: a packet's way to compute and what it causes back,
+    each way the lead (--ahead) and up to three buckets more, with a 100 ms
+    margin (113 ms at the defaults). Free packets: it only spares traffic."""
+    return (2 * a.ahead + 3) * params.bucket_ms / 1000 + 0.1
+
+
+def _tunnel_address(s: str) -> str | tuple[str, int]:
+    """--tunnel-listen and tunnel-connect's address: HOST:PORT (TCP, the
+    host given), or else the path of a Unix socket."""
+    if "/" not in s and ":" in s:
+        host, _, port = s.rpartition(":")
+        if not host or not port.isdigit():
+            raise SystemExit(f"{s}: HOST:PORT with the host given for TCP, or a path for a Unix socket")
+        return host, int(port)
+    if s.isdigit():
+        raise SystemExit(f"{s}: HOST:PORT for TCP, or a path for a Unix socket")
+    return s
+
+
+def _add_tunnel(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--tunnel-gap-ms", type=float, default=None, help="the tunnel: how long a gap in what comes in waits "
+                   "for the other side's own repair before a re-send request goes (default: the time that repair can "
+                   "take, from the sync and on the frontend's side the certificate audit, with a margin; at the "
+                   "defaults 108 ms at the frontend, 1508 ms at compute)")
+    p.add_argument("--tunnel-rate", type=float, default=None, help="the tunnel: at most this many of its packets a "
+                   "second from this node (default: no limit but one a bucket, in its first slot)")
+
+
 def _check_target(target: float) -> None:
     """A packet is due `target` into its bucket and the pacer sends it only
     while it would land before the guard, at 1 - GUARD of the bucket; the
@@ -438,14 +483,21 @@ async def compute(a) -> None:
     engine = await _loaded_engine(a, fmt)          # before the node starts: no request meets a server still loading
     pair = PairKeys(_key(a.keys, "master.key"))
     params = _params(a)
-    node = ComputeNode(params, await _dispatcher(a, params, MemoryLog(), P.OUTBOUND),
-                       pair, engine, fmt)
+    dispatcher = await _dispatcher(a, params, MemoryLog(), P.OUTBOUND)
+    tunnel = None
+    if a.tunnel:
+        from .messages import UNIT
+        from .tunnel import ComputeTunnel
+        tunnel = ComputeTunnel(dispatcher, params, _hostport(a.tunnel_target), fmt.packet_tokens * UNIT or params.s_max,
+                               _tunnel_gap(a, params, frontend=False), rate=a.tunnel_rate)
+    node = ComputeNode(params, dispatcher, pair, engine, fmt, tunnel=tunnel)
     stop = _Stop("compute", node.dispatcher.pacer_gone)
 
     def statistics() -> None:
         """The statistics line: each `STATS_PERIOD`, and once more after the stop."""
-        log.info("compute %s dispatcher %s clock %s builder %s", vars(node.stats), vars(node.dispatcher.stats),
-                 node.dispatcher.clock_stats(), node.dispatcher.builder_stats())
+        log.info("compute %s dispatcher %s clock %s builder %s%s", vars(node.stats), vars(node.dispatcher.stats),
+                 node.dispatcher.clock_stats(), node.dispatcher.builder_stats(),
+                 "" if tunnel is None else f" tunnel {tunnel.statistics()}")
     await node.start()
     try:
         from .runtime import gc_watch
@@ -463,6 +515,9 @@ async def compute(a) -> None:
         else:
             log.info("compute: %s engine, interlock at %s, %s, temperature %s top_p %s seed %s", a.engine, a.interlock,
                      fmt, a.temperature, a.top_p, a.seed)
+        if tunnel is not None:
+            log.info("compute: tunnel to %s, re-send requests after a gap of %g ms", a.tunnel_target,
+                     tunnel.endpoint.settings.gap_wait * 1000)
         while not stop.asked.is_set():
             try:
                 await asyncio.wait_for(stop.asked.wait(), STATS_PERIOD)
@@ -500,8 +555,14 @@ async def frontend(a) -> None:
     master = _key(a.keys, "master.key")
     keys = {_key(a.keys, "api.key").hex()} if a.api_keys == "keys" else set(filter(None, a.api_keys.split(",")))
     claim_master(a.keys, master)                    # before anything is sent
-    fe = Frontend(params, await _dispatcher(a, params, store, P.INBOUND),
-                  PairKeys(master), store, fmt, timeout=a.timeout, retries=a.retries)
+    dispatcher = await _dispatcher(a, params, store, P.INBOUND)
+    tunnel = None
+    if a.tunnel_listen:
+        from .tunnel import FrontendTunnel
+        where = _tunnel_address(a.tunnel_listen)            # before anything starts: a bad address stops the start
+        tunnel = FrontendTunnel(dispatcher, params, _tunnel_gap(a, params, frontend=True), rate=a.tunnel_rate,
+                                trip=_tunnel_trip(a, params))
+    fe = Frontend(params, dispatcher, PairKeys(master), store, fmt, timeout=a.timeout, retries=a.retries, tunnel=tunnel)
     stop = _Stop("frontend", fe.dispatcher.pacer_gone)
 
     def statistics() -> None:
@@ -519,6 +580,13 @@ async def frontend(a) -> None:
                             a.proof_dir or tempfile.mkdtemp(prefix="ilstack-proofs-"), timeout=a.prover_timeout,
                             keep=a.prover_keep, workers=a.prover_workers)
             log.info("frontend: proofs by `%s`, kept in %s", a.prover_cmd, prover.directory)
+        if tunnel is not None:
+            if isinstance(where, tuple):
+                where = f"{where[0]}:{await tunnel.listen(*where)}"
+            else:
+                where = await tunnel.listen_unix(os.path.abspath(where))
+            log.info("frontend: tunnel on %s (`ilstack tunnel-connect %s` as an ssh ProxyCommand), re-send "
+                     "requests after a gap of %g ms", where, where, tunnel.endpoint.settings.gap_wait * 1000)
         app = create_app(fe, tokenizer, a.model_name, keys, prover=prover)
         host, port = _hostport(a.http)
         log.info("frontend: interlock at %s, API on %s:%d, %s", a.interlock, host, port, fmt)
@@ -1395,6 +1463,72 @@ def timing_recv(a) -> None:
 
 # --- main --------------------------------------------------------------------
 
+def tunnel_connect(a) -> int:
+    """stdin to the connection, the connection to stdout, until the
+    connection ends; the end of stdin half-closes it. Over the frontend's
+    Unix socket what comes is framed (`tunnel.LOCAL_FRAME`): the bytes, the
+    far end's end of sending (stdout closes), and how the stream ended; over
+    TCP the bytes, and a reset for an end that is not clean. Exit status 1,
+    with a line on stderr that says what happened, when no connection could
+    be made or it did not end cleanly (refused, or the stream ended in RST)."""
+    import socket
+
+    from .tunnel import LOCAL_DATA, LOCAL_END, LOCAL_EOF, LOCAL_FRAME
+    where = _tunnel_address(a.address)
+    try:
+        if isinstance(where, tuple):
+            sock = socket.create_connection(where)
+        else:
+            sock = socket.socket(socket.AF_UNIX)
+            sock.connect(where)
+    except OSError as e:
+        raise SystemExit(f"tunnel-connect: no connection to {a.address}: {e}")
+
+    def up() -> None:
+        try:
+            while data := os.read(sys.stdin.fileno(), 1 << 16):
+                sock.sendall(data)
+            sock.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+    threading.Thread(target=up, name="stdin", daemon=True).start()
+    out = sys.stdout.buffer
+    why = None
+    try:
+        if sock.family != socket.AF_UNIX:
+            try:
+                while data := sock.recv(1 << 16):
+                    out.write(data)
+                    out.flush()
+            except ConnectionResetError:
+                why = ("the tunnel reset the connection (refused, or its stream ended in RST: the frontend's log "
+                       "says why)")
+        else:
+            why = "the frontend closed the connection without saying how the stream ended (did it stop?)"
+            f = sock.makefile("rb")
+            while len(head := f.read(LOCAL_FRAME.size)) == LOCAL_FRAME.size:
+                kind, n = LOCAL_FRAME.unpack(head)
+                body = f.read(n)
+                if len(body) < n:
+                    break
+                if kind == LOCAL_DATA:
+                    out.write(body)
+                    out.flush()
+                elif kind == LOCAL_EOF:                     # nothing more comes: stdout ends here
+                    out.flush()
+                    os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+                elif kind == LOCAL_END:
+                    why = body.decode(errors="replace") or None
+                    break
+    except OSError as e:
+        why = f"the connection failed: {e}"
+    finally:
+        sock.close()
+    if why is not None:
+        print(f"tunnel-connect: {why}", file=sys.stderr)
+    return 1 if why is not None else 0
+
+
 def main(argv=None) -> None:
     logged = _log_off_the_loop()
     p = argparse.ArgumentParser(prog="ilstack")
@@ -1441,6 +1575,11 @@ def main(argv=None) -> None:
     _add_engine(c, ["mock", "vllm", "llamacpp", "remote"])
     c.add_argument("--engine-at", default="127.0.0.1:8100", help="--engine remote: where `ilstack engine` listens (through a tunnel)")
     c.add_argument("--engine-timeout", type=float, default=60.0, help="--engine remote: a request without an answer for this long has failed")
+    c.add_argument("--tunnel", action="store_true", help="carry the frontend's tunnel (frontend --tunnel-listen): each "
+                   "connection through it is one to --tunnel-target (default: no tunnel)")
+    c.add_argument("--tunnel-target", default="127.0.0.1:22", help="with --tunnel: where its connections go, host:port "
+                   "(default the node's sshd)")
+    _add_tunnel(c)
 
     e = sub.add_parser("engine", help="the engine alone, for a compute node on another machine (compute --engine remote)")
     e.add_argument("--listen", default="127.0.0.1:8100", help="host:port; the link is not encrypted, so loopback and a tunnel")
@@ -1486,6 +1625,13 @@ def main(argv=None) -> None:
                    "challenges after it; with one (the default), one after the other")
     f.add_argument("--prover-keep", type=_whole, default=8, help="how many finished proofs stay in --proof-dir; "
                    "older ones are removed (default 8)")
+    f.add_argument("--tunnel-listen", nargs="?", const="tunnel.sock", default=None, metavar="PATH|HOST:PORT",
+                   help="the tunnel for the node's other traffic: a local connection here, one at a time, is carried "
+                   "through the interlock to compute's --tunnel-target (compute --tunnel); `ilstack tunnel-connect "
+                   "PATH|HOST:PORT` is an ssh ProxyCommand to it. A Unix socket, for this user only (mode 0600; "
+                   "given alone: tunnel.sock in the working directory), or TCP on the host given, which should be "
+                   "a loopback address, as the connection is not authenticated (default: no tunnel)")
+    _add_tunnel(f)
     _add_format(f)
 
     an = sub.add_parser("anchor", help="anchors against a frontend, written to the anchor log: one a run, or one each "
@@ -1575,6 +1721,11 @@ def main(argv=None) -> None:
     tx.add_argument("--in-flight", type=int, default=1, help="queued at the sender ahead of the bucket being sent: "
                     "buckets built, and messages not built whole")
 
+    tc = sub.add_parser("tunnel-connect", help="stdin and stdout to a connection: an ssh ProxyCommand to the "
+                        "frontend's tunnel (frontend --tunnel-listen); exit status 1, and a line on stderr, when it "
+                        "could not connect, the tunnel refused the connection, or its stream ended in RST")
+    tc.add_argument("address", metavar="PATH|HOST:PORT", help="the frontend's Unix socket, or its TCP address")
+
     tr = sub.add_parser("timing-recv", help="count the frames the interlock forwards onto an interface, per bucket")
     tr.add_argument("--iface", required=True, help="an interface (raw frames), or tap:<tap> with --nic and --peer-mac")
     _add_tap(tr)
@@ -1602,6 +1753,8 @@ def main(argv=None) -> None:
                 pass
         elif a.cmd == "timing-recv":
             timing_recv(a)
+        elif a.cmd == "tunnel-connect":
+            sys.exit(tunnel_connect(a))
         else:
             try:
                 asyncio.run({"compute": compute, "frontend": frontend, "engine": engine, "timing-send": timing_send}[a.cmd](a))

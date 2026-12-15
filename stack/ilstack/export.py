@@ -90,6 +90,9 @@ def find(log: Log, bucket: int, slot: int) -> Exchange | None:
     response, request = [hit], []
     pkt = hit
     while True:                                     # back along the REFERENCEs, to the packet that references itself
+        if pkt.reference == P.NO_REFERENCE:
+            raise ExportError(f"the packet in bucket {pkt.id.bucket} slot {pkt.id.slot} references nothing: a tunnel "
+                              f"packet, which no proof covers")
         if pkt.reference == pkt.id:
             if pkt.id.dir == P.OUTBOUND:
                 raise ExportError(f"the response packet in bucket {pkt.id.bucket} slot {pkt.id.slot} references no request")
