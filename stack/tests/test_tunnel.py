@@ -24,13 +24,15 @@ from interlock_standin import RealTicker, SoftwareInterlock
 from ilstack import packet as P
 from ilstack.dispatcher import Bucket, BucketBuilder, Dispatcher, Sent, _Job
 from ilstack.log import MemoryLog
-from ilstack.tunnel import (ANY, ASK, CERT_ASKS, CHUNK, FIN, HEADER, LAST_SEQ, LOSSES, MARK, MARKS, OPEN, RST,
-                            RST_AGAIN, RST_ANSWERS, TRIP, ComputeTunnel, Endpoint, FrontendTunnel, Segment, Settings,
-                            Stream, _ranges)
+from ilstack.tunnel import (ANY, ASK, CERT_ASKS, CHUNK, FIN, HEADER, LAST_SEQ, LOSSES, LOST_WAIT,
+                            LOST_WAIT_MAX, MARK, MARKS, OPEN, RST, RST_AGAIN, RST_ANSWERS, TRIP, ComputeTunnel, Endpoint,
+                            FrontendTunnel, Segment, Settings, Stream, TunnelStats, _ranges, clock_search, own_bound)
 from ilstack.wire import TcpServerWire
 
 DT = 0.001                      # the simulation's bucket
 CAP = P.S_MAX - HEADER          # data a full tunnel packet carries
+OWN = own_bound(1.0)            # the bound on one item's own-leg losses in a row, at the simulation's bucket
+SEARCH = clock_search(1.0)      # ... of them that go again at once: what a clock search can cost
 
 
 # --- the mechanism over a simulated link ---------------------------------------------
@@ -56,8 +58,9 @@ class Sim:
 
     def __init__(self, fate=None, delay=0.003, jitter=0.0, seed=0, gap_fe=0.108, gap_co=0.5, marks=MARKS,
                  interval=100, build_delay=None):
-        self.fe = Endpoint(CAP, Settings(gap_fe, marks, rst_again=RST_AGAIN), opener=True)
-        self.co = Endpoint(CAP, Settings(gap_co), opener=False)
+        self.fe = Endpoint(CAP, Settings(gap_fe, marks, rst_again=RST_AGAIN, own_losses=OWN, lost_at_once=SEARCH),
+                           opener=True)
+        self.co = Endpoint(CAP, Settings(gap_co, own_losses=OWN, lost_at_once=SEARCH), opener=False)
         self.fate = fate or (lambda side, seg: None)
         self.delay, self.jitter, self.rng, self.interval = delay, jitter, random.Random(seed), interval
         self.build_delay = build_delay or {}
@@ -1003,7 +1006,7 @@ def test_the_frontend_keeps_one_request_out_at_a_time():
 
 
 def test_computes_request_lost_on_its_own_leg_every_time_is_bounded():
-    co = Endpoint(CAP, Settings(1.5), opener=False)
+    co = Endpoint(CAP, Settings(1.5), opener=False)                 # a node's of 1 ms buckets: OWN
     co.receive(Segment(CHUNK | OPEN, 7, 0, 0, b"a").pack(), 0.0)
     co.receive(Segment(CHUNK, 7, 2, 0, b"c").pack(), 0.0)          # chunk 1 missing
     st = co.streams[7]
@@ -1014,7 +1017,7 @@ def test_computes_request_lost_on_its_own_leg_every_time_is_bounded():
             if seg.flags & ASK:
                 asks += 1
                 co.lost(tag, False, t + 0.002)                      # the sync: the interlock did not take it
-    assert asks == LOSSES + 1
+    assert asks == OWN + 1 and Settings(1.5).own_losses == OWN
     assert st.reset.startswith("re-send requests and markers were not taken by the interlock")
 
 
@@ -1048,6 +1051,152 @@ def test_the_certificates_request_goes_again_while_nothing_comes():
     asks = sim.times("fe", ASK)
     assert len(asks) == 2 and TRIP <= asks[1] - asks[0] <= TRIP + 2 * DT
     assert sim.co.stats.resent_asked == 1
+
+
+# --- outages of a sender's own leg --------------------------------------------------------
+
+def dead(sim, side_, start, end=float("inf")):
+    """A fate: every packet `side_` sends from `start` to `end` (simulated
+    seconds) is not taken by the interlock, its own leg's loss."""
+    return lambda side, seg: "own" if side == side_ and start <= sim.t < end else None
+
+
+def lost_sends(sim, side):
+    """Each item's sends lost on `side`'s own leg, in order: {(flags, seq): [times]}."""
+    out = {}
+    for t, seg, fate in sim.log[side]:
+        if fate == "own":
+            out.setdefault((seg.flags & (CHUNK | ASK | MARK | RST), seg.seq if seg.flags & CHUNK else None), []).append(t)
+    return out
+
+
+def test_repeats_after_own_leg_losses_are_spaced():
+    """At once as often as one search of the node's clock can cost an item
+    (42 at 1 ms buckets and 10 ms: 21 steps, two losses a step at most),
+    then a bucket doubled after each further loss, a quarter of a second at
+    most, LOSSES of them: past the search they span about 2.3 s."""
+    assert (LOST_WAIT, LOST_WAIT_MAX) == (0.001, 0.25)
+    assert SEARCH == 42 and OWN == SEARCH + LOSSES == 58
+    assert clock_search(10.0) == 6 and clock_search(1.0, 0.005) == 22 and own_bound(10.0) == 6 + LOSSES
+    st = Stream(1, CAP, Settings(0.1, own_losses=OWN, lost_at_once=SEARCH), TunnelStats(), opener=False)
+    waits = [st._lost_wait(n) for n in range(1, OWN + 1)]
+    assert waits[:SEARCH] == [0.0] * SEARCH and waits[SEARCH:SEARCH + 2] == [LOST_WAIT, 2 * LOST_WAIT]
+    assert max(waits) == LOST_WAIT_MAX and all(b >= a for a, b in zip(waits, waits[1:])) and 2 < sum(waits) < 2.5
+    slow = Stream(1, CAP, Settings(0.1, lost_at_once=clock_search(10.0), lost_wait=0.01), TunnelStats(), opener=False)
+    assert slow._lost_wait(6) == 0 and slow._lost_wait(7) == 0.01 and slow._lost_wait(6 + LOSSES) == LOST_WAIT_MAX
+
+
+def test_a_burst_of_losses_on_the_frontends_own_leg_does_not_end_the_stream():
+    """The probe's case: compute's chunk is lost past the interlock, and from
+    the frontend's first request on its own leg takes nothing for 150 ms.
+    Its requests and markers go again, spaced after their first losses, far
+    fewer times than the bound: the stream stays and the download completes
+    byte for byte."""
+    down = data(200_000)
+    sim = Sim()
+    outage, hit = [], {40}
+
+    def fate(side, seg):
+        if side == "co" and seg.flags & CHUNK and seg.seq in hit and not hit.discard(seg.seq):
+            return "last"                                       # its first send: past the interlock, unseen
+        if side == "fe" and seg.flags & ASK and not outage:
+            outage.append(sim.t)
+        return "own" if side == "fe" and outage and sim.t < outage[0] + 0.15 else None
+    sim.fate = fate
+    _, back = transfer(sim, b"get", down)
+    assert back == down and outage
+    assert all(st.reset is None for ep in (sim.fe, sim.co) for st in ep.streams.values())
+    lost = lost_sends(sim, "fe")
+    assert sum(map(len, lost.values())) >= 5 and max(map(len, lost.values())) < OWN    # at once only: some fifty
+
+
+@pytest.mark.parametrize("side", ["fe", "co"])
+def test_an_outage_of_a_senders_own_leg_of_a_second_is_survived(side):
+    """One side's own leg takes nothing for a second in the middle of a
+    transfer each way: what it sent goes again, spaced, and nothing is
+    charged twice (compute's chunks are each taken once); the stream stays
+    and both ways arrive byte for byte."""
+    sim = Sim()
+    sim.fate = dead(sim, side, 0.05, 1.05)
+    up, down = data(300_000), data(300_000, 2)
+    got, back = transfer(sim, up, down)
+    assert got == up and back == down
+    assert all(st.reset is None for ep in (sim.fe, sim.co) for st in ep.streams.values())
+    lost = lost_sends(sim, side)
+    assert lost and max(len(v) for v in lost.values()) < OWN
+    for times in lost.values():                                 # the spacing: never longer than its ceiling
+        assert all(b - a <= LOST_WAIT_MAX + 5 * DT for a, b in zip(times, times[1:]))
+    taken = [seg.seq for _, seg, fate in sim.log["co"] if fate != "own" and seg.flags & CHUNK]
+    assert len(taken) == len(set(taken)) == sim.co.stats.chunks                # each chunk taken (charged) once
+
+
+@pytest.mark.parametrize("side", ["fe", "co"])
+def test_a_dead_own_leg_ends_the_stream_after_the_bound(side):
+    """One side's own leg takes nothing from some point on: an item lost
+    there is sent OWN + 1 times, past a search's at once then spaced, over
+    about 2.4 s; then the
+    stream closes and its RST goes (lost as well) a bounded number of
+    times, spaced too; after that the side sends nothing."""
+    sim = Sim()
+    start = 0.05
+    sim.fate = dead(sim, side, start)
+    st = sim.fe.open()
+    st.write(data(100_000), sim.t)
+    sim.until(lambda: sim.co.streams)
+    peer(sim).write(data(100_000, 2), sim.t)
+    me = st if side == "fe" else peer(sim)
+    sim.until(lambda: me.reset is not None, limit=15)
+    assert me.reset.endswith(f"not taken by the interlock in {OWN + 1} sends"), me.reset
+    took = sim.t - start
+    print(f"dead {side} leg: the stream closed {took:.3f} s after the leg died")
+    assert 1 < took < 4                 # one item's: about 2.4 s; requests and markers share a count, two of them faster
+    sim.run(10)
+    rsts = sim.times(side, RST)
+    assert 1 <= len(rsts) <= OWN + len(RST_AGAIN) and max((b - a for a, b in zip(rsts, rsts[1:])), default=0) <= max(RST_AGAIN) + DT
+    before = len(sim.sent[side])
+    sim.run(20)
+    assert len(sim.sent[side]) == before                        # nothing more: no spinning
+
+
+def test_no_loss_no_wait_and_no_extra_outbound_packet():
+    """Without loss nothing waits or goes again: compute sends its chunks
+    only, each once."""
+    sim = Sim()
+    up, down = data(100_000), data(150_000, 2)
+    got, back = transfer(sim, up, down)
+    assert got == up and back == down
+    co = sim.co.stats
+    assert sim.count("co") == co.chunks <= -(-len(down) // CAP) + 1 and co.resent_lost == co.resent_asked == 0
+    assert not any(c.now for ep in (sim.fe, sim.co) for s in ep.streams.values() for c in s.kept.values())
+
+
+def test_a_lone_packet_lost_after_an_idle_spell_outlives_the_clocks_search():
+    """The stand-in, 1 ms buckets. After an idle spell compute's clock has
+    no lock; its reply, the one item it sends, is lost on its own leg. Its
+    clock then searches its round trip anew, and every try of the search
+    misses but the last (the probe's case; here every packet until the
+    search has gone round is dropped, as its early tries are on a real
+    link): more than LOSSES losses in a row. The bound on own-leg losses
+    covers that search, and the reply arrives."""
+    params = P.Params(num_slot=8, bkt_num=100, bucket_ms=1.0)
+
+    async def main():
+        async with tunneled(echo, params=params) as s:
+            assert await through(s, b"warm", 4) == b"warm"
+            await asyncio.sleep(0.6)                            # more than 256 syncs without a sample of its own
+            clock = s.co.dispatcher.clock
+            assert not clock.locked
+            passes, lost = clock.passes, s.co.dispatcher.stats.lost
+            s.co_wire.drop = lambda raw: clock.passes == passes and P.parse(raw).reference == P.NO_REFERENCE
+            t0 = time.monotonic()
+            assert await through(s, b"hello", 5) == b"hello"
+            took = time.monotonic() - t0
+            print(f"the reply through a whole clock search: {took * 1000:.0f} ms, "
+                  f"{s.co.dispatcher.stats.lost - lost} compute packets lost")
+            assert clock.passes == passes + 1 and took < 1.0     # the search went round at its own pace (spaced: seconds)
+            assert s.co.dispatcher.stats.lost - lost > LOSSES
+            assert s.co.tunnel.stats.reset == s.fe.tunnel.stats.reset == 0
+    run(main(), timeout=60)
 
 
 def test_a_silent_loss_of_computes_last_chunk_waits_for_a_later_byte():

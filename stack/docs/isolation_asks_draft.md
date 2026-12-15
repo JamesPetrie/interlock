@@ -64,6 +64,12 @@ The node meant here is the GPU node that will run the model.
   be switched off without a visit to the machine?
 - What does the node need a time source for? The stack does not: compute
   takes its clock from the interlock.
+- On the board's VMs, is a core given back to the host when its process
+  goes idle, and how long does waking it take? Our frontend process there
+  runs at well under half its speed when its load comes in bursts
+  (`stack_measurements.md`, The node's other traffic). Can those VMs keep
+  their cores awake (the host's idle and frequency settings), or should
+  our process keep itself awake?
 
 ## What stays ours
 

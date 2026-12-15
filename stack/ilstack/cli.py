@@ -489,7 +489,8 @@ async def compute(a) -> None:
         from .messages import UNIT
         from .tunnel import ComputeTunnel
         tunnel = ComputeTunnel(dispatcher, params, _hostport(a.tunnel_target), fmt.packet_tokens * UNIT or params.s_max,
-                               _tunnel_gap(a, params, frontend=False), rate=a.tunnel_rate)
+                               _tunnel_gap(a, params, frontend=False), rate=a.tunnel_rate,
+                               max_delay=a.max_delay_ms / 1000)
     node = ComputeNode(params, dispatcher, pair, engine, fmt, tunnel=tunnel)
     stop = _Stop("compute", node.dispatcher.pacer_gone)
 
@@ -561,7 +562,7 @@ async def frontend(a) -> None:
         from .tunnel import FrontendTunnel
         where = _tunnel_address(a.tunnel_listen)            # before anything starts: a bad address stops the start
         tunnel = FrontendTunnel(dispatcher, params, _tunnel_gap(a, params, frontend=True), rate=a.tunnel_rate,
-                                trip=_tunnel_trip(a, params))
+                                trip=_tunnel_trip(a, params), max_delay=a.max_delay_ms / 1000)
     fe = Frontend(params, dispatcher, PairKeys(master), store, fmt, timeout=a.timeout, retries=a.retries, tunnel=tunnel)
     stop = _Stop("frontend", fe.dispatcher.pacer_gone)
 

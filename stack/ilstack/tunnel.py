@@ -35,9 +35,15 @@ BOUND. One mechanism serves both directions:
 - The sender repairs what it sees lost on its own leg to the interlock: a
   chunk whose packet the dispatcher reports lost or refused (the sync, the
   pacer's drop report; the frontend also the suspects the audit settles as
-  lost) goes again at once. The frontend also sends again the chunks it sent
-  in a certificate's interval whose INWARD digest its log does not reproduce
-  and no suspect explains.
+  lost) goes again at once, as do requests, markers and RSTs, as many
+  times as one search of the node's clock can cost (`clock_search`: the
+  search needs a packet for each of its tries), then at growing waits
+  (`LOST_WAIT`, `LOST_WAIT_MAX`), LOSSES more times at most (`own_bound`):
+  a stream outlives a short outage of that leg and still closes when the
+  leg stays dead; such a loss is not charged, the wait costs time only.
+  The frontend also sends again the
+  chunks it sent in a certificate's interval whose INWARD digest its log
+  does not reproduce and no suspect explains.
 - The receiver notices a loss on the leg from the interlock to it: a chunk
   numbered past the next one expected, or (compute) the frontend's marker
   (MARK, SEQ the chunks it has sent), which follows the frontend's last
@@ -66,6 +72,7 @@ bytes come (a connection that says nothing costs nothing). `Endpoint` and
 from __future__ import annotations
 
 import asyncio
+import bisect
 import contextlib
 import fcntl
 import logging
@@ -80,6 +87,7 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass
 
 from . import packet as P
+from .clock import SWEEP_STEP
 from .dispatcher import REFUSALS, Dispatcher, Sent
 
 log = logging.getLogger(__name__)
@@ -102,8 +110,13 @@ RST_AGAIN = (0.5, 2.0)          # s after the frontend's own RST: it goes again 
                                 # past the interlock
 RST_ANSWERS = 3                 # RSTs the frontend sends in answer to the packets of a stream it does not know
 LAST_SEQ = ANY - 1              # the highest chunk number: a stream that gets there closes (RST) rather than wrap
-LOSSES = 16                     # own-leg losses of one chunk (refusals past REFUSALS among them), and compute's
-                                # sends of one chunk again on the other side's request: past either the stream closes
+LOSSES = 16                     # compute's sends of one chunk again on the other side's request (each charged): past
+                                # that the stream closes. Also the losses of one item on its sender's own leg past
+                                # those one search of the node's clock can cost (`own_bound`)
+LOST_WAIT = 0.001               # s: the wait of an item lost on its own leg past what a clock search can cost
+                                # (`clock_search`), a bucket (the node's own), doubled after each further loss
+LOST_WAIT_MAX = 0.25            # s: ... up to this: at 1 ms buckets LOSSES such waits span about 2.3 s
+CLOCK_MAX_DELAY = 0.010         # s: the longest round trip the node's clock tries (--max-delay-ms's default)
 KEEP_BYTES = 16 << 20           # what a sender keeps for resending: the newest chunks the other side has not
                                 # counted as received, up to this many bytes
 AHEAD = 8192                    # chunks a receiver holds past a gap
@@ -151,6 +164,28 @@ class Segment:
         return cls(flags, conn, seq, ack, bytes(payload[HEADER:HEADER + length]), end, bound)
 
 
+def clock_search(bucket_ms: float, max_delay: float = CLOCK_MAX_DELAY) -> int:
+    """The losses in a row one search of the node's clock can cost an item
+    it sends, on a leg that works. A clock whose lock has lapsed (no packet
+    of its own for a while) and whose try then misses searches its round
+    trip anew (`clock.SyncClock`): SWEEP_STEP of a bucket more after each
+    miss up to `max_delay`, then from zero, and every try misses until
+    then: 1 + max_delay / (SWEEP_STEP of a bucket) misses that step it (21
+    at 1 ms buckets and 10 ms). The item's sends are the tries; it has one
+    send in flight at a time, and the one in flight when the clock steps
+    belongs to the try before and misses as well: two losses a step at
+    most, 42. An item lost that often goes again at once
+    (`Stream._lost_wait`), so the search goes at its own pace (a try a
+    round trip to the sync: some 0.3 s at 1 ms buckets)."""
+    return 2 * (1 + math.ceil(max_delay / (SWEEP_STEP * bucket_ms / 1000) - 1e-9))
+
+
+def own_bound(bucket_ms: float, max_delay: float = CLOCK_MAX_DELAY) -> int:
+    """The bound on one item's losses in a row on its sender's own leg: a
+    clock search's (`clock_search`), and LOSSES at growing waits past it."""
+    return clock_search(bucket_ms, max_delay) + LOSSES
+
+
 def _ranges(data: bytes) -> list[tuple[int, int]]:
     """A re-send request's ranges, (first, end) pairs of u32: none when the data is not that."""
     if len(data) % 8:
@@ -181,7 +216,11 @@ class Settings:
     gather: float = GATHER
     asks: int = ASKS
     ask_every: float = ASK_EVERY
-    losses: int = LOSSES
+    losses: int = LOSSES            # compute's re-sends of one chunk on request
+    own_losses: int = own_bound(1.0)    # one item's losses in a row on this side's own leg (`own_bound`)
+    lost_at_once: int = clock_search(1.0)   # ... that go again at once (`clock_search`)
+    lost_wait: float = LOST_WAIT    # s: a bucket
+    lost_wait_max: float = LOST_WAIT_MAX
     keep: int = KEEP_BYTES
     ahead: int = AHEAD
 
@@ -220,7 +259,8 @@ class _Chunk:
     data: bytes
     number: int = 0                 # the stream's send that carried it last
     bucket: int | None = None       # the bucket of that send, once built
-    now: bool = False               # to go again at once
+    now: bool = False               # to go again, at once or from `at`
+    at: float = 0.0                 # when it may go again (after own-leg losses: `Stream._lost_wait`)
     why: str = ""                   # what for: a TunnelStats counter
     losses: int = 0
     refusals: int = 0
@@ -270,6 +310,7 @@ class Stream:
         self.reset: str | None = None
         self.rst_out = False
         self.rst_sends = 0
+        self.rst_losses = 0                 # own-leg losses of this side's RST
         self.rst_at = 0.0
         self.rst_again_at: list[float] | None = None   # this side's RST: when it goes again (None: not scheduled yet)
         self.number = 0
@@ -445,48 +486,78 @@ class Stream:
             self.gap_since, self.asks_sent, self.ask_at = now, 0, now + self.s.gap_wait
 
     def lost(self, tag: TunnelTag, refused: bool, now: float) -> None:
-        """The dispatcher's report that one of this stream's packets did not make it."""
+        """The dispatcher's report that one of this stream's packets did not
+        make it: it goes again, at once after its first losses on this
+        side's own leg and spaced after more (`_lost_wait`); a refusal (never
+        sent) goes again at once."""
         if self.reset is not None:
-            if tag.flags & RST and tag.number == self.number and self.rst_sends < self.s.losses:
-                self.rst_out = True
+            if tag.flags & RST and tag.number == self.number and self.rst_sends < self.s.own_losses:
+                wait = 0.0
+                if not refused:
+                    self.rst_losses += 1
+                    wait = self._lost_wait(self.rst_losses)
+                if wait <= 0:
+                    self.rst_out = True
+                else:
+                    if self.rst_again_at is None:
+                        self.rst_again_at = []
+                    bisect.insort(self.rst_again_at, now + wait)
             return
         if tag.seq is not None:
             c = self.kept.get(tag.seq)
             if c is None or c.number != tag.number:
                 return                                          # confirmed meanwhile, or an earlier send of it
+            wait = 0.0
             if refused and c.refusals < REFUSALS:
                 c.refusals += 1
             else:
                 c.losses += 1
-                if c.losses > self.s.losses:
+                if c.losses > self.s.own_losses:
                     self.abort(f"chunk {c.seq} was not taken by the interlock in {c.losses} sends")
                     return
-            c.now, c.why = True, "resent_lost"
+                wait = self._lost_wait(c.losses)
+            c.now, c.why, c.at = True, "resent_lost", now + wait
         elif tag.flags & ASK:
-            if not self._control_lost(refused):
+            wait = self._control_lost(refused)
+            if wait is None:
                 return
             self.ask_sent_at = None                             # it did not go: the next one need not wait for it
             if tag.bound != ANY:
                 if self.cert_bound is not None:                 # a certificate's request: again
-                    self.cert_at, self.cert_left = now, self.cert_left + 1
+                    self.cert_at, self.cert_left = now + wait, self.cert_left + 1
             elif self.gap_since is not None:
-                self.ask_at, self.asks_sent = now, max(0, self.asks_sent - 1)
+                self.ask_at, self.asks_sent = now + wait, max(0, self.asks_sent - 1)
         elif tag.flags & MARK and tag.number == self.number:
-            if self._control_lost(refused):
-                self.marks_at.insert(0, now)
+            wait = self._control_lost(refused)
+            if wait is not None:
+                bisect.insort(self.marks_at, now + wait)
 
-    def _control_lost(self, refused: bool) -> bool:
+    def _lost_wait(self, losses: int) -> float:
+        """How long an item lost on this side's own leg `losses` times in a
+        row waits before it goes again: not at all the first `lost_at_once`
+        times (what a search of the node's clock can cost, whose tries are
+        its sends: `clock_search`), then `lost_wait` (a bucket), doubled after
+        each further loss, `lost_wait_max` at most. A loss there is not
+        charged (the interlock did not take the packet): the wait costs time
+        only, and spreads the `own_losses` bound over seconds of a dead leg
+        instead of milliseconds."""
+        k = losses - self.s.lost_at_once
+        return 0.0 if k <= 0 else min(self.s.lost_wait_max, self.s.lost_wait * 2.0 ** min(k - 1, 64))
+
+    def _control_lost(self, refused: bool) -> float | None:
         """A re-send request or marker the interlock did not take, bounded as
-        a chunk's sends are; False when past the bound: the stream closed."""
+        a chunk's sends are and spaced the same way, by the losses since the
+        last progress: how long it waits before it goes again; None when past
+        the bound: the stream closed."""
         if refused and self.control_refusals < REFUSALS:
             self.control_refusals += 1
-            return True
+            return 0.0
         self.control_losses += 1
-        if self.control_losses > self.s.losses:
+        if self.control_losses > self.s.own_losses:
             self.abort(f"re-send requests and markers were not taken by the interlock in {self.control_losses} "
                        f"sends")
-            return False
-        return True
+            return None
+        return self._lost_wait(self.control_losses)
 
     def built(self, tag: TunnelTag, bucket: int) -> None:
         c = self.kept.get(tag.seq) if tag.seq is not None else None
@@ -555,7 +626,7 @@ class Stream:
             return out
         if self.reset is not None:
             return out
-        for c in [c for c in self.kept.values() if c.now]:
+        for c in [c for c in self.kept.values() if c.now and c.at <= now]:
             if not room():
                 return out
             c.now = False
@@ -623,8 +694,11 @@ class Stream:
         if self.reset is not None:
             return self.rst_again_at[0] if self.rst_again_at else None
         times = []
-        if any(c.now for c in self.kept.values()):
-            return now
+        again = min((c.at for c in self.kept.values() if c.now), default=None)
+        if again is not None:
+            if again <= now:
+                return now
+            times.append(again)
         if self.cert_bound is not None:
             times.append(max(self.cert_at, self._ask_free()))
         if self.gap_since is not None:
@@ -1066,8 +1140,11 @@ class FrontendTunnel(Tunnel):
     name = "tunnel (frontend)"
 
     def __init__(self, dispatcher: Dispatcher, params: P.Params, gap_wait: float, rate: float | None = None,
-                 marks: tuple = MARKS, trip: float = TRIP):
-        super().__init__(dispatcher, params, P.INBOUND, Settings(gap_wait, marks, trip, RST_AGAIN), rate=rate)
+                 marks: tuple = MARKS, trip: float = TRIP, max_delay: float = CLOCK_MAX_DELAY):
+        super().__init__(dispatcher, params, P.INBOUND,
+                         Settings(gap_wait, marks, trip, RST_AGAIN, own_losses=own_bound(params.bucket_ms, max_delay),
+                                  lost_at_once=clock_search(params.bucket_ms, max_delay),
+                                  lost_wait=params.bucket_ms / 1000), rate=rate)
         self._server: asyncio.base_events.Server | None = None
         self._path: str | None = None
         self._lock: int | None = None                           # the lock file's descriptor, held while listening
@@ -1214,8 +1291,11 @@ class ComputeTunnel(Tunnel):
     name = "tunnel (compute)"
 
     def __init__(self, dispatcher: Dispatcher, params: P.Params, target: tuple[str, int], size: int,
-                 gap_wait: float, rate: float | None = None):
-        super().__init__(dispatcher, params, P.OUTBOUND, Settings(gap_wait), size=size, rate=rate)
+                 gap_wait: float, rate: float | None = None, max_delay: float = CLOCK_MAX_DELAY):
+        super().__init__(dispatcher, params, P.OUTBOUND,
+                         Settings(gap_wait, own_losses=own_bound(params.bucket_ms, max_delay),
+                                  lost_at_once=clock_search(params.bucket_ms, max_delay),
+                                  lost_wait=params.bucket_ms / 1000), size=size, rate=rate)
         self.target = target
         self._connecting: set[int] = set()
 

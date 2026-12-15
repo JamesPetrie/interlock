@@ -232,6 +232,14 @@ packet the stack served.
   log. Works with the current gateware. Until then a sender without a
   lock sends one packet a bucket (`packet_scheduling.md`, The start-up
   sweep), so a multi-packet message after an idle gap is sent twice.
+  Seen with the tunnel on 2026-12-15 (the tests' stand-in; the coding
+  agent's repro, the clock's code read by me): when the first packet after
+  an idle gap is lost, and not late, the sender still takes it for a
+  wrong delay and sweeps the whole range, about twenty tries before one
+  lands. A lone packet after a pause, such as a keystroke through the
+  tunnel, then takes about a quarter of a second (0.27 s on the stand-in).
+  Trying the same delay once more before raising it would save that; not
+  changed.
 
 ### Challenges and proofs
 
@@ -373,6 +381,11 @@ ways (`stack_measurements.md`, The node's other traffic).
     the node waits for the frontend's next byte.
   - What the other side asks for again is bounded per chunk on compute,
     where each send is charged; past the bound the stream closes.
+  - What a sender sees lost on its own leg goes again at once for as
+    many tries as a search of its clock can take, then at growing waits,
+    and past a bound the stream closes: a stream outlives an outage of
+    that leg of a second or two and ends when the leg stays dead. These
+    repeats are not charged, the interlock not having taken the packets.
   - While a sender's clock has no lock it sends only a bucket's first
     packet; a tunnel packet then waits for requests and responses.
   - One connection at a time (ssh's own multiplexing puts several
