@@ -1525,7 +1525,8 @@ LLAMA_SERVER = """\
 ILSTACK = """\
     import json, os, signal, sys, time, urllib.request
     # a stand-in for the stack's command: its arguments, and the answer of --engine-url's /health when it started;
-    # FAKE_ILSTACK=exit:<n> ends at once, else it runs until TERM, which is recorded
+    # FAKE_ILSTACK=exit:<n> ends at once, else it runs until TERM, which is recorded; slow:<s> ends s seconds after
+    # it, ignore does not end on it
     a, rec = sys.argv[1:], os.environ["FAKE_ILSTACK_REC"]
     def note(**kv):
         with open(rec, "a") as f:
@@ -1542,6 +1543,10 @@ ILSTACK = """\
         sys.exit(int(how[5:]))
     def term(*_):
         note(term=os.getpid())
+        if how == "ignore":
+            return
+        if how.startswith("slow:"):
+            time.sleep(float(how[5:]))
         os._exit(0)
     signal.signal(signal.SIGTERM, term)
     note(**r)
@@ -1675,6 +1680,33 @@ def test_eng_sbatch_llamacpp_stopped_or_failing(llama):
     assert stop == {"term": start["pid"]} and gone(start["pid"]) and llama.recs("ilstack") == []
 
 
+def test_eng_sbatch_llamacpp_waits_for_the_engine_it_stops(llama):
+    """An engine slow to end on TERM: the job ends only after it, with its status as before (143 stopped, 1 when the
+    server ended), and the server is stopped. An engine that ignores TERM: killed ENGINE_STOP_WAIT seconds after it,
+    one line."""
+    def clear():
+        for f in ("llama", "ilstack"):
+            (llama.tmp / "rec" / f"{f}.jsonl").unlink(missing_ok=True)
+
+    for extra, status in (({}, 143), ({"FAKE_LLAMA": "die:4"}, 1), ({"FAKE_ILSTACK": "ignore", "ENGINE_STOP_WAIT": "1"},
+                                                                      143)):
+        p = llama.job("eng.sbatch", hold=True, ENGINE="llamacpp", **dict({"FAKE_ILSTACK": "slow:1.5"}, **extra))
+        soon(lambda: llama.recs("ilstack"))
+        if status == 143:
+            os.kill(p.pid, signal.SIGTERM)
+        assert p.wait(30) == status, extra
+        _, err = p.communicate()
+        start, *stop = llama.recs("llama")
+        eng, eterm = llama.recs("ilstack")
+        assert eterm == {"term": eng["pid"]} and gone(eng["pid"]) and gone(start["pid"]), extra
+        assert stop == ([] if "FAKE_LLAMA" in extra else [{"term": start["pid"]}]), extra
+        if "ENGINE_STOP_WAIT" in extra:
+            assert err == f"eng.sbatch: the engine (pid {eng['pid']}) had not ended 1 s after TERM: killed\n"
+        else:
+            assert "killed" not in err, extra
+        clear()
+
+
 def test_eng_sbatch_llamacpp_refuses_wrong_settings(llama):
     """A wrong setting: one line, nothing started."""
     two = llama.tmp / "two"
@@ -1691,6 +1723,7 @@ def test_eng_sbatch_llamacpp_refuses_wrong_settings(llama):
                                              f"one set of shards: {two}"),
             ({"IL_LLAMACPP_GGUF": "", "IL_MAVERICK_GGUF": ""}, "llama-server.sh: IL_LLAMACPP_GGUF is unset"),
             ({"IL_LLAMACPP_SLOTS": "0"}, "llama-server.sh: IL_LLAMACPP_SLOTS=0 is not a whole number above 0"),
+            ({"ENGINE_STOP_WAIT": "0"}, "eng.sbatch: ENGINE_STOP_WAIT=0 is not a whole number above 0"),
             ({"IL_LLAMACPP_SLOT_TOKENS": "2k"}, "llama-server.sh: IL_LLAMACPP_SLOT_TOKENS=2k is not a whole number above 0")):
         done = llama.job("eng.sbatch", ENGINE="llamacpp", **extra)
         assert (done.returncode, done.stderr) == (1, why + "\n"), extra
@@ -1813,6 +1846,37 @@ def test_engine_load_runs_the_levels_checks_and_stops_the_server(llama):
     assert (done.returncode, done.stderr) == (
         1, f"engine-load.sbatch: LOAD_REQUESTS (requests.py's list) is not a file: {llama.tmp}/none\n")
     assert len(llama.recs("llama")) == 2
+
+
+def test_engine_load_leaves_a_response_with_no_measurable_time_out_of_the_rates(tmp_path, capsys):
+    """drive.py: a response whose time is zero (the stand-in can answer within the clock's resolution) has no
+    tokens a second; a level's medians leave it out and its line says how many; table.py: a baseline response with
+    no generation time reported gets no rate either."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("engine_load_drive", os.path.join(DEPLOY, "engine-load", "drive.py"))
+    drive = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(drive)
+    assert (drive.rate(8, 0.5), drive.rate(8, 0.0)) == (16.0, None)
+
+    def rec(s, size=8):
+        return dict(response=size, tokens=size, s=s, requests=1, first_end=None, first_packet_s=s, prompt_ms=1.0,
+                    predicted_ms=2.0, wait_s=0.0)
+    me = types.SimpleNamespace(a=types.SimpleNamespace(packet=8))
+    d = drive.Driver.summary(me, "level0", 1, [rec(0.0), rec(0.5), rec(0.25), rec(0.0, 16)], 0.0, 1.0)
+    assert d["s_8"] == dict(median=0.25, p95=0.5, tok_per_s_median=16.0, untimed=1)
+    assert d["s_16"] == dict(median=0.0, p95=0.0, tok_per_s_median=None, untimed=1)
+    assert capsys.readouterr().out.startswith(
+        "LEVEL level0 c=1: 4 responses (2 with no measurable time, left out of the tok/s medians), no failures, 1 s, ")
+    d = drive.Driver.summary(me, "level1", 1, [rec(0.5)], 0.0, 1.0)
+    assert d["s_8"]["untimed"] == 0 and capsys.readouterr().out.startswith("LEVEL level1 c=1: 1 responses, no failures")
+
+    base = dict(rec(0.0), request_len=200, prompt_n=200, predicted_ms=0.0)
+    (tmp_path / "load.json").write_text(json.dumps(dict(args=dict(packet=8), baseline=[base], levels={}, responses=[])))
+    (tmp_path / "samples.jsonl").write_text("")
+    done = subprocess.run([sys.executable, os.path.join(DEPLOY, "engine-load", "table.py"), str(tmp_path)],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert "generation 0 ms (no generation time reported, no tok/s)" in done.stdout
 
 
 def test_books_sh_keeps_no_book_of_another_text(tmp_path):

@@ -44,6 +44,11 @@ def pct(xs, q):
     return xs[min(len(xs) - 1, int(round(q * (len(xs) - 1))))] if xs else None
 
 
+def rate(tokens, s):
+    """Tokens a second, None for a response with no measurable time (s, to the microsecond, zero)."""
+    return tokens / s if s > 0 else None
+
+
 class Driver:
     def __init__(self, a):
         self.a = a
@@ -122,10 +127,10 @@ class Driver:
         try:
             ids = await e.generate(req["ids"])
         except asyncio.CancelledError:
-            rec.update(fail="cut at the end of the drain", log=e.log, s=round(time.monotonic() - t0, 3))
+            rec.update(fail="cut at the end of the drain", log=e.log, s=round(time.monotonic() - t0, 6))
             raise
         except Exception as x:                          # noqa: BLE001 - a failure is a result here
-            rec.update(fail=f"{type(x).__name__}: {str(x)[:160]}", log=e.log, s=round(time.monotonic() - t0, 3))
+            rec.update(fail=f"{type(x).__name__}: {str(x)[:160]}", log=e.log, s=round(time.monotonic() - t0, 6))
             return rec
         s = time.monotonic() - t0
         out = fmt.finish(ids)
@@ -136,7 +141,7 @@ class Driver:
             if first is None and acc >= self.a.packet:
                 first = r["at"] + r["s"] - (t0 - self.t0)
         cut = fmt.cut(out)
-        rec.update(s=round(s, 3), first_packet_s=round(first, 3) if first is not None else None, tokens=len(out),
+        rec.update(s=round(s, 6), first_packet_s=round(first, 3) if first is not None else None, tokens=len(out),
                    requests=len(e.log), first_end=len(cut) if fmt.ended(cut) else None,
                    prompt_ms=round(sum(r["prompt_ms"] or 0 for r in e.log), 1),
                    predicted_ms=round(sum(r["predicted_ms"] or 0 for r in e.log), 1),
@@ -198,11 +203,16 @@ class Driver:
         for k in ("first_packet_s", "s", "prompt_ms", "predicted_ms", "wait_s"):
             xs = [r[k] for r in ok if r.get(k) is not None]
             d[k] = dict(median=pct(xs, .5), p95=pct(xs, .95), max=max(xs) if xs else None)
+        untimed = 0
         for size in (P, 2 * P):
             xs = [r for r in ok if r["response"] == size]
+            rates = [x for x in (rate(r["tokens"], r["s"]) for r in xs) if x is not None]
             d[f"s_{size}"] = dict(median=pct([r["s"] for r in xs], .5), p95=pct([r["s"] for r in xs], .95),
-                                  tok_per_s_median=pct([r["tokens"] / r["s"] for r in xs], .5))
-        print(f"LEVEL {name} c={clients}: {len(ok)} responses, {fails or 'no failures'}, {wall:.0f} s, "
+                                  tok_per_s_median=pct(rates, .5), untimed=len(xs) - len(rates))
+            untimed += len(xs) - len(rates)
+        print(f"LEVEL {name} c={clients}: {len(ok)} responses"
+              + (f" ({untimed} with no measurable time, left out of the tok/s medians)" if untimed else "")
+              + f", {fails or 'no failures'}, {wall:.0f} s, "
               f"{d['req_per_s']} req/s, {d['gen_tok_per_s']} tok/s ({d['gen_tok_per_s_per_stream']} a stream); "
               f"first packet median {d['first_packet_s']['median']} p95 {d['first_packet_s']['p95']} max "
               f"{d['first_packet_s']['max']} s; end median {d['s']['median']} p95 {d['s']['p95']} max {d['s']['max']} "
@@ -256,7 +266,8 @@ class Driver:
                   + (f"FAILED {r['fail']}" if "fail" in r else
                      f"first packet {r['first_packet_s']} s, end {r['s']} s, {r['requests']} requests, "
                      f"prompt {r['prompt_ms']} ms ({r['prompt_n']} evaluated), gen {r['predicted_ms']} ms, "
-                     f"{r['tokens'] / r['s']:.1f} tok/s, wait {r['wait_s']} s, first end {r['first_end']}"), flush=True)
+                     + (f"{rate(r['tokens'], r['s']):.1f} tok/s" if r["s"] > 0 else "no measurable time (no tok/s)")
+                     + f", wait {r['wait_s']} s, first end {r['first_end']}"), flush=True)
         every = []
         for i, c in enumerate(int(x) for x in a.levels.split(",")):
             if a.deadline and time.time() + a.seconds + a.drain > a.deadline:

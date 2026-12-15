@@ -19,7 +19,8 @@
 # ENGINE=llamacpp: llama.cpp's llama-server on the site's GGUF file (IL_LLAMACPP_*, site.sh; llama-server.sh starts it
 # on loopback in this job, its output in $IL_RUN/llama-server-<job id>.log), then, once it answers, the engine against
 # it with MODEL (default the site's IL_LLAMACPP_TOKENIZER) its tokenizer files; TP, GPU_MEM and ENGINE_ARGS play no
-# part. The job ends when either of the two ends, and the server is stopped by its pid when the job ends. The server
+# part. The job ends when either of the two ends: then the engine is stopped and waited for (TERM, KILL after
+# ENGINE_STOP_WAIT seconds, default 30, with a line), then the server by its pid (llama-server.sh). The server
 # splits the model by layers over all the job's GPUs: the 4-bit Maverick takes four H100 (--gpus=4 -c 16 --mem=96G).
 # Nothing here has a deadline: no pacer.
 # The GPUs, cores and memory below are the job's defaults; whoever submits it gives others on sbatch's command line
@@ -58,9 +59,32 @@ if [ "${ENGINE:-mock}" = llamacpp ]; then
     echo "eng.sbatch: ENGINE=llamacpp: neither MODEL nor the site's IL_LLAMACPP_TOKENIZER names the tokenizer files" >&2
     exit 1
   fi
+  STOP_WAIT=${ENGINE_STOP_WAIT:-30}
+  case "$STOP_WAIT" in
+    ''|*[!0-9]*|0*) echo "eng.sbatch: ENGINE_STOP_WAIT=$STOP_WAIT is not a whole number above 0" >&2; exit 1 ;;
+  esac
   . "$IL_STACK/deploy/llama-server.sh" || exit 1
   ENG=
-  trap 'if [ -n "$ENG" ]; then kill "$ENG" 2>/dev/null; fi; llama_server_stop' EXIT
+  engine_stop() {       # the engine still running: TERM, KILL after STOP_WAIT s, and waited for, so none outlives the job
+    local p=$ENG i
+    if [ -z "$p" ]; then return 0; fi
+    ENG=
+    if kill -0 "$p" 2>/dev/null; then
+      kill -TERM "$p" 2>/dev/null
+      for ((i = 0; i < STOP_WAIT * 10; i++)); do
+        kill -0 "$p" 2>/dev/null || break
+        sleep 0.1
+      done
+      if kill -0 "$p" 2>/dev/null; then
+        kill -KILL "$p" 2>/dev/null
+        echo "eng.sbatch: the engine (pid $p) had not ended $STOP_WAIT s after TERM: killed" >&2
+      fi
+    fi
+    wait "$p" 2>/dev/null
+    return 0
+  }
+  trap 'trap "" TERM; engine_stop; llama_server_stop' EXIT   # the engine first (it talks to the server); a second
+                                                              # TERM does not cut the stops short
   trap 'exit 143' TERM
   llama_server_start "$IL_RUN/llama-server-${SLURM_JOB_ID:-$$}.log" || exit 1
   ilstack engine --keys "$IL_KEYS" --listen "$LISTEN" --engine llamacpp --engine-url "$LLAMACPP_URL" \

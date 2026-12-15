@@ -32,10 +32,11 @@ for r in L["baseline"]:
         print("  FAILED", r["fail"])
         continue
     re_eval = r["prompt_n"] - r["request_len"]
+    gen = (f"{r['tokens'] / (r['predicted_ms'] / 1000):.1f} tok/s while generating" if r["predicted_ms"] > 0 else
+           "no generation time reported, no tok/s")
     print(f"  request {r['request_len']} + response {r['response']}: first packet {r['first_packet_s']:.2f} s, end "
           f"{r['s']:.2f} s, {r['requests']} requests, prompt {r['prompt_ms']:.0f} ms, generation {r['predicted_ms']:.0f}"
-          f" ms ({r['tokens'] / (r['predicted_ms'] / 1000):.1f} tok/s while generating), evaluated beyond the request "
-          f"{re_eval}, first end token {r['first_end']}")
+          f" ms ({gen}), evaluated beyond the request {re_eval}, first end token {r['first_end']}")
 print()
 rows = []
 for name, v in L["levels"].items():

@@ -2288,3 +2288,35 @@ report). Nothing here has run on a GPU or with the Maverick file's weights.
   other nodes). It needs an admin; Peter tells them, and an hourly check
   ran that day. The run went to four H100 instead (above). A run on a B300
   needs Peter's go again.
+- **The deploy scripts start this engine since 2026-12-15** (the study
+  agent's work, read by me): `eng.sbatch` with `ENGINE=llamacpp` starts
+  llama-server on the site's GGUF file and the engine against it,
+  `exchange.sh` takes the engine job's engine from the environment,
+  `deploy/llamacpp/` holds the build's and the tokenizer fetch's recipes
+  (a rebuild by the recipe has the version line, the libraries it links
+  and their names in common with the build that served; the files'
+  hashes differ, for one library shown to be the build path it embeds,
+  for the rest likely that and not shown; the rebuilt binary has not
+  served on a GPU), `deploy/engine-load/` the load test.
+- **The flow of the next run, tried on a CPU through the board**
+  (2026-12-15, run `llamacpp-exchange`): one exchange with llama-server
+  behind the engine, a small model in place of Maverick and no proof.
+  Passed. The board nodes see the scratch storage, and compute on the
+  board reaches an engine on the H100 node. The Maverick run is then one
+  command on the login node, not run, a GPU run that needs Peter's go
+  (four H100, the engine and the proof one after the other):
+
+      IL_SITE=vcf-beta2 ANCHOR_LOG=<the board session's log> ENGINE=llamacpp \
+        MAX_NEW_TOKENS=718 PACKET_TOKENS=359 ENDPOINT=chat PROMPT='<prompt>' \
+        CPU_JOB_NODE=rtx-cc-1 ZKP_DRIVER=maverick MODEL_HASH=<the proof side's> \
+        bash ~/ilstack/stack/deploy/exchange.sh
+
+  The agent's line, its proof side not checked by me: the proof scripts'
+  Maverick mode has run against stand-ins only (17.4). The CPU jobs are
+  named a node because the main partition includes the B300 node, whose
+  jobs are refused the scratch, where the proofs are kept. Request and
+  response have to stay within what one H100 proves, about 1,100 tokens
+  together (17.4): two packets of response leave about 380 for the
+  request.
+- **A server option against the re-evaluation** (`--swa-full`): tried on
+  a CPU with a small model only (above); on Maverick it takes a GPU run.
