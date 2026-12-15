@@ -10,6 +10,11 @@ against the mock's answer, which is the prompt as the mock tokenizer frames it (
                                                   /chat/completions a chat request, PROMPT its one user message),
                                                   request i (1 to CLIENTS) with PROMPT where {i} is i and a literal \n
                                                   a newline; for the real engine
+    load.py [options] mix PHASE CLIENTS SECONDS LIST   CLIENTS processes from the same moment, each sending the next
+                                                  request of LIST (deploy/engine-load/requests.py's list: its content
+                                                  as one chat request's user message) as soon as its last is answered,
+                                                  in the list's order shared by all, for SECONDS or until the list is
+                                                  used up; for the real engine
 
 Each request is a new connection with a 1000-character prompt naming the phase and the request. The mock's answer
 is 1007 tokens with its EOS: the pair's MAX_NEW_TOKENS must be at least that, or every answer is cut and mismatches.
@@ -20,14 +25,20 @@ max ..", in conc mode also "; client CPU C s in W s, U cores", the clients' own 
 time (a client starved of CPU makes a fast stack look slow). Exit status 0 when every request was answered with 200
 and the expected text, 1 otherwise.
 once does not check the text: its records have i, the request's number, and no client, and sha256 (of the text) in
-place of text_ok; a 200 counts as ok, in its line and its exit status.
+place of text_ok; a 200 counts as ok, in its line and its exit status. mix neither: its records have the client, i
+(the client's request number), the row's set, j and request_len, and sha256; its line also says how many of the
+list's requests there were, how many were skipped, whether the list was used up, and the clients' CPU time. Through
+the stack every response has the deployment's length (MAX_NEW_TOKENS), whatever the list's response field says, which
+is not used: a request is skipped when its tokens with that response do not fit the context a response has (the slot's
+tokens, with llama.cpp's server). mix's options: --set (only the list's rows of that set, e.g. level0; default all),
+--response-tokens (default $MAX_NEW_TOKENS), --slot-tokens (default $IL_LLAMACPP_SLOT_TOKENS, the site's).
 health writes /health's answer as one JSON line (with "health": LABEL) and prints "health LABEL: " with the
 frontend's counters (completions, retries, lost, refused, timeouts, failures, the certificates' and not_opened) and
 the clock's (locked, syncs, landed_mean/p90/max: where in the bucket packets were checked, as a fraction of it;
 send_err_us_mean/max, dropped); exit status 1 when it gets no answer or a certificate mismatched
 (certificates_mismatched).
-Options: --url (default http://$TAP_CLIENT_NODE:8000/v1/chat/completions; once: .../v1/completions), --keys (the
-directory with api.key, default $IL_KEYS), --timeout (seconds per request, default 60), --out.
+Options: --url (default http://$TAP_CLIENT_NODE:8000/v1/chat/completions; once: .../v1/completions; mix: a chat
+URL only), --keys (the directory with api.key, default $IL_KEYS), --timeout (seconds per request, default 60), --out.
 """
 import argparse
 import hashlib
@@ -79,12 +90,21 @@ def request(url: str, key: str, timeout: float, phase: str, client: int, i: int)
 def completion(args: tuple) -> dict:
     """One completions request of once, sent at `start` (epoch); its record."""
     url, key, timeout, phase, i, prompt, start = args
+    chat = urllib.parse.urlsplit(url).path.endswith("/chat/completions")
+    prompt = prompt.replace("{i}", str(i)).replace("\\n", "\n")
+    time.sleep(max(0.0, start - time.time()))
+    return answer(url, key, timeout, {"messages": [{"role": "user", "content": prompt}]} if chat else {"prompt": prompt},
+                  {"phase": phase, "i": i})
+
+
+def answer(url: str, key: str, timeout: float, body: dict, rec: dict) -> dict:
+    """One completions request (a chat one to a URL ending in /chat/completions), its text not checked: into rec, its
+    start (t0), the HTTP status (or the error with no answer), with a 200 the text's sha256, finish_reason and tokens,
+    else the error, and the seconds it took; rec returned."""
     u = urllib.parse.urlsplit(url)
     chat = u.path.endswith("/chat/completions")
-    prompt = prompt.replace("{i}", str(i)).replace("\\n", "\n")
-    body = json.dumps({"messages": [{"role": "user", "content": prompt}]} if chat else {"prompt": prompt}).encode()
-    time.sleep(max(0.0, start - time.time()))
-    rec = {"phase": phase, "i": i, "t0": round(time.time(), 3)}
+    body = json.dumps(body).encode()
+    rec["t0"] = round(time.time(), 3)
     t = time.monotonic()
     try:
         conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
@@ -110,6 +130,50 @@ def completion(args: tuple) -> dict:
         rec["error"] = str(e)[:200]
     rec["seconds"] = round(time.monotonic() - t, 4)
     return rec
+
+
+NEXT = None         # mix: the shared order's next row (a multiprocessing.Value) and the rows, both set before the fork
+ROWS: list = []
+
+
+def mixer(args: tuple) -> tuple[list[dict], float]:
+    """One closed-loop client of mix: the shared order's next request as soon as its last is answered, from `start`
+    until `end` (epoch) or the list's end; its records and CPU time."""
+    url, key, timeout, phase, c, start, end = args
+    time.sleep(max(0.0, start - time.time()))
+    cpu = time.process_time()
+    recs: list = []
+    while time.time() < end:
+        with NEXT.get_lock():
+            n = NEXT.value
+            NEXT.value += 1
+        if n >= len(ROWS):
+            break
+        row = ROWS[n]
+        recs.append(answer(url, key, timeout, {"messages": [{"role": "user", "content": row["content"]}]},
+                           {"phase": phase, "client": c, "i": len(recs), "set": row["set"], "j": row["j"],
+                            "request_len": row["request_len"]}))
+    return recs, time.process_time() - cpu
+
+
+def mix_rows(path: str, wanted: str | None, response: int, slot: int) -> tuple[list[dict], int]:
+    """requests.py's list: its rows of the set wanted (all: None) in its order, those whose request with the response
+    fits the slot's tokens, and how many did not. ValueError for a row that is not one of requests.py's."""
+    rows, skipped = [], 0
+    with open(path) as f:
+        for n, line in enumerate(f, 1):
+            if not line.strip():
+                continue
+            r = json.loads(line)
+            if not isinstance(r, dict) or not isinstance(r.get("content"), str) or type(r.get("request_len")) is not int:
+                raise ValueError(f"{path}:{n} is no request of requests.py's list (content, request_len)")
+            if wanted is not None and r.get("set") != wanted:
+                continue
+            if r["request_len"] + response > slot:
+                skipped += 1
+                continue
+            rows.append({k: r.get(k) for k in ("set", "j", "request_len", "content")})
+    return rows, skipped
 
 
 def ok(r: dict) -> bool:
@@ -171,7 +235,34 @@ def health(url: str, timeout: float, label: str, out) -> int:
     return 1 if fe.get("certificates_mismatched") else 0
 
 
+def mix_settings(a, url: str) -> str | None:
+    """mix's settings checked, the list read into a.rows (a.skipped: how many did not fit); what is wrong, or None."""
+    if not urllib.parse.urlsplit(url).path.endswith("/chat/completions"):
+        return f"--url {url} is no chat API (.../chat/completions): the list's requests are chat messages"
+    if a.clients < 1 or a.seconds <= 0:
+        return "CLIENTS and SECONDS above zero, please"
+    for opt, env, what in (("response_tokens", "MAX_NEW_TOKENS", "the deployment's response length"),
+                           ("slot_tokens", "IL_LLAMACPP_SLOT_TOKENS", "the tokens a request with its response has")):
+        v = getattr(a, opt)
+        if v is None:
+            return f"no --{opt.replace('_', '-')} and no {env}: {what}"
+        if not v.isdigit() or int(v) < 1:
+            return f"--{opt.replace('_', '-')} {v} is not a whole number above zero"
+        setattr(a, opt, int(v))
+    try:
+        a.rows, a.skipped = mix_rows(a.list, a.set, a.response_tokens, a.slot_tokens)
+    except OSError as e:
+        return f"the list: {e.strerror}: {e.filename}"
+    except ValueError as e:
+        return str(e)
+    if not a.rows:
+        return (f"no request of {a.list}{f' set {a.set}' if a.set is not None else ''} fits: {a.skipped} with "
+                f"{a.response_tokens} response tokens over the slot's {a.slot_tokens}")
+    return None
+
+
 def main(argv: list[str]) -> int:
+    global NEXT, ROWS
     ap = argparse.ArgumentParser(prog="load.py", description="load for the pair with the mock engine")
     ap.add_argument("--url")
     ap.add_argument("--keys", default=os.environ.get("IL_KEYS"))
@@ -191,6 +282,14 @@ def main(argv: list[str]) -> int:
     o.add_argument("phase")
     o.add_argument("clients", type=int)
     o.add_argument("prompt")
+    m = sub.add_parser("mix")
+    m.add_argument("phase")
+    m.add_argument("clients", type=int)
+    m.add_argument("seconds", type=float)
+    m.add_argument("list")
+    m.add_argument("--set")
+    m.add_argument("--response-tokens", default=os.environ.get("MAX_NEW_TOKENS"))
+    m.add_argument("--slot-tokens", default=os.environ.get("IL_LLAMACPP_SLOT_TOKENS"))
     a = ap.parse_args(argv)
     url = a.url
     if not url:
@@ -198,6 +297,11 @@ def main(argv: list[str]) -> int:
             print("load.py: no --url and no TAP_CLIENT_NODE (the site file) for the frontend's", file=sys.stderr)
             return 1
         url = f"http://{os.environ['TAP_CLIENT_NODE']}:8000/v1/{'' if a.mode == 'once' else 'chat/'}completions"
+    if a.mode == "mix":
+        why = mix_settings(a, url)
+        if why:
+            print(f"load.py: mix: {why}", file=sys.stderr)
+            return 1
     out = open(a.out, "a") if a.out else sys.stdout
     if a.mode == "health":
         return health(url, a.timeout, a.label, out)
@@ -219,6 +323,18 @@ def main(argv: list[str]) -> int:
                 time.sleep(a.pause)
             recs.append(request(url, key, a.timeout, a.phase, 0, i))
             print(json.dumps(recs[-1]), file=out, flush=True)
+    elif a.mode == "mix":
+        ctx = multiprocessing.get_context("fork")
+        NEXT, ROWS = ctx.Value("l", 0), a.rows
+        start = time.time() + 1.0
+        jobs = [(url, key, a.timeout, a.phase, k, start, start + a.seconds) for k in range(a.clients)]
+        with ctx.Pool(a.clients) as pool:
+            done = pool.map(mixer, jobs)
+        recs = [r for rs, _ in done for r in rs]
+        cpu = sum(c for _, c in done)
+        for r in sorted(recs, key=lambda r: r["t0"]):
+            print(json.dumps(r), file=out)
+        out.flush()
     elif a.mode == "once":
         start = time.time() + 1.0
         jobs = [(url, key, a.timeout, a.phase, i, a.prompt, start) for i in range(1, a.clients + 1)]
@@ -238,6 +354,10 @@ def main(argv: list[str]) -> int:
             print(json.dumps(r), file=out)
         out.flush()
     line = summary(a.phase, recs)
+    if a.mode == "mix":
+        line += (f"; list {a.list}{f' set {a.set}' if a.set is not None else ''}: {len(ROWS) + a.skipped} requests,"
+                 f" {a.skipped} skipped (with {a.response_tokens} response tokens over the slot's {a.slot_tokens}),"
+                 f" {'used up' if NEXT.value > len(ROWS) else f'{len(ROWS) - len(recs)} not sent'}")
     if cpu is not None:
         wall = time.monotonic() - t - 1.0                   # less the second before the clients' common start
         line += f"; client CPU {cpu:.2f} s in {wall:.2f} s, {cpu / wall if wall > 0 else 0:.2f} cores"

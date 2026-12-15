@@ -5,6 +5,7 @@ nodes end to end, and a verify over tunnel packets."""
 import ast
 import asyncio
 import contextlib
+import dataclasses
 import os
 import random
 import signal
@@ -796,18 +797,30 @@ def test_the_tunnel_between_real_nodes(tmp_path):
 
 # --- verify over tunnel packets -----------------------------------------------------------
 
+CHECKED = """
+    import os, sys
+    open(os.path.join(os.path.dirname(__file__), "checked"), "a").write(sys.argv[1] + "\\n")
+    sys.exit(1)
+"""                                                         # a verify command that says it ran, and accepts nothing
+
+
 def test_verify_charges_a_tunnel_packet_the_worst_case_without_failing(tmp_path, monkeypatch, capsys):
     """A challenged outbound tunnel packet opens (it references nothing:
-    nothing more to open) and verifies; the prover has no exchange to prove
-    (NOT PROVEN, the prover command never runs), and it is charged the most
-    a payload carries; the run does not fail. Without --zkp-verify it is
-    charged as any filled slot. An inbound one opens and verifies too."""
-    from test_zkp import CHECK, NO_PROOF, PARAMS, PROVE, UNPROVEN, anchored, choose, seen, serving, stub, verify
+    nothing more to open) and verifies, and no proof covers it: with
+    --zkp-verify or without, no proof is counted or checked (neither the
+    prover command nor the verify command runs), it is charged its type and
+    REFERENCE as opened and the most a payload carries, and it passes. The
+    frontend, asked all the same, refuses to export it. An opening of it
+    that does not verify FAILS, charged the most the slot carries. An
+    inbound one opens and verifies, and carries no charge."""
+    from test_zkp import NO_PROOF, PARAMS, PROVE, WORST, anchored, choose, seen, serving, stub, verify
 
+    from ilstack import api, verifier, zkp
     from ilstack.api import create_app
     from ilstack.tokenizers import MockTokenizer
     from ilstack.zkp import Prover
-    check = " ".join(stub(tmp_path, "check.py", CHECK))
+    check = " ".join(stub(tmp_path, "check.py", CHECKED))
+    zkp_args = ("--zkp-verify", check, "--model-hash", "model-1")
 
     async def main():
         async with tunneled(echo, params=PARAMS) as s:
@@ -822,24 +835,46 @@ def test_verify_charges_a_tunnel_packet_the_worst_case_without_failing(tmp_path,
                 out_pkt = tunnel_packets(s.fe_log, P.OUTBOUND)[0]
                 in_pkt = tunnel_packets(s.fe_log, P.INBOUND)[0]
                 pos = (out_pkt.id.bucket, out_pkt.id.slot)
-                choose(monkeypatch, pos)
+                said = (f"challenge 1: bucket {pos[0]} slot 0: packet {out_pkt.id} -> {P.NO_REFERENCE}: VERIFIED; "
+                        f"a tunnel packet, which no proof covers; " + NO_PROOF)
+                assert NO_PROOF == "charge 11,558 bits (type 6, reference 64, payload 11,488)"
                 capsys.readouterr()
-                assert await verify(url, tmp_path, "-n", "1", "--zkp-verify", check, "--model-hash", "model-1") == 0
-                lines = capsys.readouterr().out.splitlines()
-                assert lines[-2] == (f"challenge 1: bucket {pos[0]} slot 0: packet {out_pkt.id} -> "
-                                     f"{P.NO_REFERENCE}: VERIFIED; NOT PROVEN (no export: the packet in bucket "
-                                     f"{pos[0]} slot 0 references nothing: a tunnel packet, which no proof covers); "
-                                     + NO_PROOF), lines
-                assert lines[-1] == "0/1 verified, 1 not proven; 0 of 1 packets proven"
-                assert seen(tmp_path) == []                     # the prover command never ran
-                choose(monkeypatch, pos)
-                assert await verify(url, tmp_path, "-n", "1") == 0
-                lines = capsys.readouterr().out.splitlines()
-                assert lines[-2].endswith(": VERIFIED; " + UNPROVEN) and lines[-1] == "1/1 verified"
+                for more, summary in ((zkp_args, "1/1 verified; 0 of 0 packets proven"), ((), "1/1 verified")):
+                    choose(monkeypatch, pos)
+                    assert await verify(url, tmp_path, "-n", "1", *more) == 0
+                    lines = capsys.readouterr().out.splitlines()
+                    assert lines[-2:] == [said, summary], (more, lines)
+                    assert seen(tmp_path) == [] and not (tmp_path / "checked").exists()    # no prover, no verify command
+                # the frontend's answer when a proof is asked for all the same: the export's refusal
+                job = await asyncio.to_thread(prover.submit, *pos)
+                while (reply := prover.reply(job["id"]))["status"] != "done":
+                    await asyncio.sleep(0.01)
+                assert reply["error"] == (f"no export: the packet in bucket {pos[0]} slot 0 references nothing: a "
+                                          f"tunnel packet, which no proof covers") and reply["proof_bytes"] is None
+                assert seen(tmp_path) == []
+                # an opening of it that does not verify fails, and pays the most the slot can carry
+                real = verifier.build_opening
+
+                def tampered(params, log, d, bucket, slot):
+                    op = real(params, log, d, bucket, slot)
+                    return dataclasses.replace(op, hit=dataclasses.replace(op.hit, pld_digest=bytes(32)))
+                monkeypatch.setattr(api, "build_opening", tampered)       # /verifier/open
+                monkeypatch.setattr(zkp, "build_opening", tampered)       # /verifier/challenge
+                for more, summary in ((zkp_args, "0/1 verified; 0 of 0 packets proven"), ((), "0/1 verified")):
+                    choose(monkeypatch, pos)
+                    assert await verify(url, tmp_path, "-n", "1", *more) == 1
+                    lines = capsys.readouterr().out.splitlines()
+                    assert lines[-3] == (f"challenge 1: bucket {pos[0]} slot 0: packet {out_pkt.id} -> "
+                                         f"{P.NO_REFERENCE}: FAILED {{'pkt_digest': False}}; " + WORST), (more, lines)
+                    assert lines[-2].endswith(": 1 challenge, check pkt_digest") and lines[-1] == summary, lines
+                    assert seen(tmp_path) == [] and not (tmp_path / "checked").exists()
+                monkeypatch.undo()
                 assert await verify(url, tmp_path, "--direction", "inbound", "--position",
                                     f"{in_pkt.id.bucket}:{in_pkt.id.slot}") == 0
                 lines = capsys.readouterr().out.splitlines()
-                assert ": VERIFIED" in lines[-2] and lines[-1] == "1/1 verified", lines
+                assert lines[-2:] == [f"challenge 1: bucket {in_pkt.id.bucket} slot {in_pkt.id.slot}: packet "
+                                      f"{in_pkt.id} -> {P.NO_REFERENCE}: VERIFIED", "1/1 verified"], lines
+            prover.close()
     run(main(), timeout=60)
 
 

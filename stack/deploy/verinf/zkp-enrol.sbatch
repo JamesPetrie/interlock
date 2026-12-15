@@ -59,7 +59,8 @@ if [ -z "${TORCH_EXTENSIONS_DIR:-}" ]; then
   export TORCH_EXTENSIONS_DIR=$HOME/.cache/torch_extensions_il${SM:+_sm$SM}
 fi
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
-export LIGERO_ELL=8192 LIGERO_KDEG=16384 LIGERO_NLIG=65536 LIGERO_T_QUERIES=54   # the driver's target configuration
+export LIGERO_ELL=8192 LIGERO_K_DEG=16384 LIGERO_N_LIG=65536 LIGERO_T_QUERIES=54   # the driver's target configuration
+                                                    # (its names, demo/demo_maverick_moe.py's: K_DEG and N_LIG)
 export TMPDIR=$LOCAL
 
 C=$(git -C "$IL_VERINF" rev-parse --short HEAD 2>/dev/null) || C=unknown

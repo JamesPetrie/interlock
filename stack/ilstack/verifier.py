@@ -61,7 +61,9 @@ that text draws a byte:
    not a failed one; an opening that is given and does not verify is a
    failed one. A filled slot whose opening verified and whose
    payload no accepted proof explains pays its type and REFERENCE as
-   opened and the worst case's payload part.
+   opened and the worst case's payload part. So does a tunnel packet, one
+   that references nothing (`packet.NO_REFERENCE`), at once: no proof
+   covers it, and none is asked for.
 
 An opening carries headers and digests, never a payload.
 
@@ -640,7 +642,7 @@ class Charge:
     filled: bool | None                 # None: the worst case, no opening that verifies (`Verifier.worst_case`)
     type: float                         # for the slot being filled or empty, against its fill chance
     reference: float = 0.0              # a filled slot: for its REFERENCE, against the predicted one
-    payload: float | None = None        # a filled slot: an accepted proof's U, else `Verifier.worst_payload`; None: no proof asked for
+    payload: float | None = None        # a filled slot: an accepted proof's U, else (a tunnel packet: always) `Verifier.worst_payload`; None: not known without a proof
     header: float = 0.0                 # the worst case: the header, in place of the reference part
 
     @property
@@ -984,14 +986,18 @@ class Verifier:
         """The charge for a checked slot, from its public fields. An empty
         slot (`pkt` None) pays for being empty. A filled one pays for being
         filled and for its REFERENCE: nothing when it is the predicted one,
-        the field's width otherwise. Its payload's part comes with a proof.
-        None in the input direction: egress slots are what is charged."""
+        the field's width otherwise. Its payload's part comes with a proof,
+        but for a tunnel packet (REFERENCE `packet.NO_REFERENCE`), which no
+        proof covers: its payload's part is `worst_payload` at once. None in
+        the input direction: egress slots are what is charged. ValueError as
+        for `worst_payload`."""
         if op.dir != P.OUTBOUND:
             return None
         q, predicted = self.predict(op.dir, op.bucket, op.slot)
         if pkt is None:
             return Charge(False, _bits(1 - q))
-        return Charge(True, _bits(q), 0.0 if predicted is not None and predicted == pkt.reference else float(REFERENCE_BITS))
+        return Charge(True, _bits(q), 0.0 if predicted is not None and predicted == pkt.reference else float(REFERENCE_BITS),
+                      self.worst_payload() if pkt.reference == P.NO_REFERENCE else None)
 
     def worst_payload(self) -> float:
         """The payload part for a challenge that does not pass, whatever

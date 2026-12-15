@@ -58,7 +58,8 @@ export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 SRC=$IL_VERINF
 export LIGERO_VERIFY_PROOF=$SRC/verifier/target/release/verify_proof
 export VERINF_MODEL=$IL_MODEL
-export LIGERO_ELL=8192 LIGERO_KDEG=16384 LIGERO_NLIG=65536
+export LIGERO_ELL=8192 LIGERO_KDEG=16384 LIGERO_NLIG=65536       # Llama-2-7b's driver's names (demo/demo_llama7b.py)
+export LIGERO_K_DEG=16384 LIGERO_N_LIG=65536                     # the Maverick driver's (demo/demo_maverick_moe.py)
 export DEMO_SELF_POLICY=1
 
 mapfile -d '' ARGS < "$ZKP_DIR/driver.args"

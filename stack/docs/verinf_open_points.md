@@ -1560,6 +1560,11 @@ The assistant's additions, 2026-12-11, for when the asks are collected:
   nearly all of it at positions where the token is the proof's first
   choice by a narrow margin. Is that expected (the model, its vocabulary,
   the 4-bit weights)?
+- added 2026-12-15: checking a proof takes longer than making it. The
+  Maverick proof of 1,127 tokens was made in 1 h 05 min on one H100 and
+  verified in 3 h 03 min on 30 CPU threads, nearly all of it the check of
+  the linear columns (17.4). How is the verifier's time meant to come
+  down (more cores, a GPU for the check, fewer opened columns)?
 
 #### 17.4 Between the toy test and a proof of one of our packets
 
@@ -1822,8 +1827,13 @@ records' summaries read by me):
   its admission report on one H100, on a real response of the 4-bit
   engine, 1,127 tokens with the request. The admission step passed on the
   H100, proving took 65 minutes, the proof is 36.9 GB, and U is the
-  pass's. Verification runs as a CPU job of its own (job 2491); its
-  result is added here when it ends.
+  pass's. Verification ran as a CPU job of its own (job 2491, 30
+  threads on the H100 node's CPU): accepted, all twelve checks, in
+  3 h 03 min with 37 GiB of memory. Nearly all of that time is the check
+  of the linear columns. VerInf's own figure for its A100 proof at 1,000
+  tokens is 1 h 51 min; its CPU is not recorded and ours ran beside
+  other jobs. A proof made in an hour that takes three hours to check is
+  a point for the asks (17.3): how the verifier's time is meant to scale.
   This proof carries none of our claims: no key, no ciphertext, no
   challenge. The same proof through `interlock_challenge.py` with the hook
   (17.2), for a packet the stack served and `ilstack verify` challenged,
@@ -2239,7 +2249,12 @@ report). Nothing here has run on a GPU or with the Maverick file's weights.
     evaluates 6 to 349 tokens again (its rule for this model's attention
     window, read by the agent in `server-slot-sched.cpp`). The ids are a
     generation of the model all the same. `--swa-full` should give exact
-    reuse for about 27 GiB more on the GPUs (inferred, not run);
+    reuse for about 27 GiB more on the GPUs (inferred, not run). Tried on
+    a CPU with a small model that has such a window (job 2511, the
+    agent's): without the option a continuation evaluated its last packet
+    and five tokens again, the pattern seen on Maverick; with it, one
+    token; the ids the same either way. Not run on Maverick or on a GPU:
+    that takes a GPU run, and its cost in memory there is not measured;
   - the run without the stops, which was to be the reference, does not
     settle "cache on equals uninterrupted" on a GPU: it differs from the
     served response at a near tie even where no packet boundary is

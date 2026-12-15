@@ -3,7 +3,11 @@ site nothing is submitted; a job file run without submit.sh stops before anythin
 in a CPU job of its own, against stand-ins for srun and scancel. deploy/fetch.sbatch: a repository of the Hugging Face
 hub fetched with hf download and checked against the hub's list, against stand-ins for hf and the hub.
 deploy/verinf/zkp-prove.py and its job with ZKP_DRIVER (Llama-2-7b as before, or Llama 4 Maverick), and
-zkp-enrol.sbatch, against stand-ins for sbatch, squeue, scancel and VerInf's two drivers."""
+zkp-enrol.sbatch, against stand-ins for sbatch, squeue, scancel and VerInf's two drivers. eng.sbatch with each engine,
+llama.cpp's llama-server started and stopped by deploy/llama-server.sh, and the engine's load test (deploy/engine-load:
+books.sh, requests.py, engine-load.sbatch with drive.py, check-served.py and table.py), against stand-ins for
+llama-server, the stack's command, squeue and curl. llamacpp/build.sh (its pins and steps, in a job or through
+cpu-job.sh) against stand-ins for the tools it calls, and llamacpp/tokenizer.sh's fetch.sbatch submission."""
 import fcntl
 import hashlib
 import itertools
@@ -12,6 +16,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import textwrap
@@ -22,7 +27,7 @@ import pytest
 
 DEPLOY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "deploy")
 JOBS = ("co.sbatch", "fe.sbatch", "eng.sbatch", "timing-send.sbatch", "timing-stub.sbatch", "verinf/zkp-prove.sbatch",
-        "verinf/zkp-enrol.sbatch", "fetch.sbatch")
+        "verinf/zkp-enrol.sbatch", "fetch.sbatch", "engine-load/engine-load.sbatch")
 SBATCH = """\
     import json, os, sys
     # a stand-in for sbatch: what it was given, and some of the environment the job would take
@@ -103,6 +108,10 @@ def test_submit_puts_the_site_options_first(tmp_path):
         assert given(enrol, **extra)["argv"] == (["--partition=gpu-part"] + node +
                                                  [f"--output={run}/zkp-enrol-%j.out", enrol])
     assert given("eng.sbatch", IL_ZKP_NODE="gpu-3")["argv"][:2] == ["--partition=gpu-part", "--nodelist=gpu-0"]
+    # the engine's load test: the GPU node, as the engine
+    load = os.path.join(DEPLOY, "engine-load", "engine-load.sbatch")
+    assert given(os.path.join("engine-load", "engine-load.sbatch"), "--gpus=4", cwd=tmp_path)["argv"] == [
+        "--partition=gpu-part", "--nodelist=gpu-0", f"--output={run}/engine-load-%j.out", "--gpus=4", load]
     # the CPU job: the site's CPU partition, no reservation, no node, its output file; an empty partition adds nothing
     fetch = os.path.join(DEPLOY, "fetch.sbatch")
     assert given("fetch.sbatch", "-c", "2", "--mem=2G") == {
@@ -1082,8 +1091,8 @@ ZKP_ROOT = "ab" * 32
 ZKP_SEED = "SEED-0f1e2d3c4b5a69788796a5b4c3d2e1f0"      # the seed's place in the enrolment file: never in the output
 ZKP_RECORD = """\
     import json, os, sys, time
-    ENV = ("LIGERO_T_QUERIES", "LIGERO_ELL", "LIGERO_KDEG", "LIGERO_NLIG", "TMPDIR", "DEMO_SELF_POLICY", "VERINF_MODEL",
-           "ILK_ENTRY", "LIGERO_VERIFY_PROOF", "HF_HUB_OFFLINE", "PYTHONPATH")
+    ENV = ("LIGERO_T_QUERIES", "LIGERO_ELL", "LIGERO_KDEG", "LIGERO_NLIG", "LIGERO_K_DEG", "LIGERO_N_LIG", "TMPDIR",
+           "DEMO_SELF_POLICY", "VERINF_MODEL", "ILK_ENTRY", "LIGERO_VERIFY_PROOF", "HF_HUB_OFFLINE", "PYTHONPATH")
     a, fail = sys.argv[1:], os.environ.get("ZKP_TEST_FAIL", "")
     val = lambda o: a[a.index(o) + 1]
     rec = {"prog": os.path.basename(sys.argv[0]), "argv": a, "cwd": os.getcwd(),
@@ -1228,7 +1237,7 @@ def test_zkp_job_llama7b_branch_as_before(zkp_job):
         assert run["argv"] == ZKP_7B_ARGS + ["--proof-out", f"{local}/proof.json"]
         assert run["env"] == {
             "LIGERO_T_QUERIES": None, "LIGERO_ELL": "8192", "LIGERO_KDEG": "16384", "LIGERO_NLIG": "65536",
-            "TMPDIR": os.environ.get("TMPDIR"), "DEMO_SELF_POLICY": "1", "VERINF_MODEL": zkp_job.env["IL_MODEL"],
+            "LIGERO_K_DEG": "16384", "LIGERO_N_LIG": "65536", "TMPDIR": os.environ.get("TMPDIR"), "DEMO_SELF_POLICY": "1", "VERINF_MODEL": zkp_job.env["IL_MODEL"],
             "ILK_ENTRY": str(zkp_job.zdir / "entry.json"), "HF_HUB_OFFLINE": "1", "PYTHONPATH": None,
             "LIGERO_VERIFY_PROOF": str(zkp_job.clone / "verifier" / "target" / "release" / "verify_proof")}
         assert (zkp_job.zdir / "proof.json").read_text() == "a proof"
@@ -1259,9 +1268,9 @@ def test_zkp_job_maverick_three_steps(zkp_job):
                                             f"{local}/admission.json", "--proof-out", f"{local}/proof.json"]
     for run in (demo, adm, prove):
         assert run["cwd"] == str(zkp_job.clone / "prover")
-        assert {k: run["env"][k] for k in ("LIGERO_T_QUERIES", "LIGERO_ELL", "LIGERO_KDEG", "LIGERO_NLIG", "TMPDIR",
+        assert {k: run["env"][k] for k in ("LIGERO_T_QUERIES", "LIGERO_ELL", "LIGERO_K_DEG", "LIGERO_N_LIG", "TMPDIR",
                                            "DEMO_SELF_POLICY")} == {
-            "LIGERO_T_QUERIES": "54", "LIGERO_ELL": "8192", "LIGERO_KDEG": "16384", "LIGERO_NLIG": "65536",
+            "LIGERO_T_QUERIES": "54", "LIGERO_ELL": "8192", "LIGERO_K_DEG": "16384", "LIGERO_N_LIG": "65536",
             "TMPDIR": local, "DEMO_SELF_POLICY": "1"}
     assert adm["wc"] == prove["wc"] == {"nlink": 1, "mode": 0o600, "text": ZKP_SEED + " ledger:"}
     shared = zkp_job.enrol / "maverick.wcommit"
@@ -1370,8 +1379,10 @@ def test_zkp_enrol(zkp_job):
     local = zkp_local(run)
     assert run["argv"] == ["--from-gguf", zkp_job.gguf, "--enroll-weights", f"{local}/maverick.wcommit"]
     assert run["cwd"] == str(zkp_job.clone / "prover")
-    assert {k: run["env"][k] for k in ("LIGERO_T_QUERIES", "LIGERO_ELL", "LIGERO_KDEG", "LIGERO_NLIG", "TMPDIR")} == {
-        "LIGERO_T_QUERIES": "54", "LIGERO_ELL": "8192", "LIGERO_KDEG": "16384", "LIGERO_NLIG": "65536", "TMPDIR": local}
+    assert {k: run["env"][k] for k in ("LIGERO_T_QUERIES", "LIGERO_ELL", "LIGERO_K_DEG", "LIGERO_N_LIG", "LIGERO_KDEG",
+                                       "LIGERO_NLIG", "TMPDIR")} == {     # the Maverick driver's names, not Llama-2-7b's
+        "LIGERO_T_QUERIES": "54", "LIGERO_ELL": "8192", "LIGERO_K_DEG": "16384", "LIGERO_N_LIG": "65536",
+        "LIGERO_KDEG": None, "LIGERO_NLIG": None, "TMPDIR": local}
     e = zkp_job.enrol
     assert e.stat().st_mode & 0o777 == 0o700 and sorted(os.listdir(e)) == ["maverick.wcommit", "root"]
     assert (e / "maverick.wcommit").stat().st_mode & 0o777 == 0o600
@@ -1442,3 +1453,627 @@ def test_zkp_enrol_refuses_a_clone_without_the_maverick_path(zkp_job):
     assert done.returncode == 0, done.stdout + done.stderr
     assert done.stdout.splitlines()[0] == f"zkp-enrol.sbatch: the driver from the clone IL_VERINF={clone}, commit {head}"
     assert len(zkp_job.runs()) == 1 and ZKP_SEED not in done.stdout + done.stderr
+
+
+# --- eng.sbatch, llama-server.sh, engine-load/ --------------------------------------------------------------------
+
+LLAMA_SERVER = """\
+    import json, os, signal, sys, threading, time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    # a stand-in for llama-server: its options, library path and pid on record; /health is 503 while it loads
+    # (FAKE_LLAMA_LOAD seconds), then 200; /props, /metrics and /completion as the adapter and the load driver use
+    # them, the ids greedy (a function of the context); TERM is recorded. FAKE_LLAMA: fail (ends while loading),
+    # die:<s> (ends s seconds after its start)
+    a, rec = sys.argv[1:], os.environ["FAKE_LLAMA_REC"]
+    opt = lambda o: a[a.index(o) + 1]
+    def note(**kv):
+        with open(rec, "a") as f:
+            f.write(json.dumps(kv) + "\\n")
+    note(argv=a, ld=os.environ.get("LD_LIBRARY_PATH"), pid=os.getpid())
+    how = os.environ.get("FAKE_LLAMA", "")
+    if how == "fail":
+        time.sleep(0.3)
+        print("error loading model", file=sys.stderr)
+        sys.exit(3)
+    if how.startswith("die:"):
+        threading.Timer(float(how[4:]), lambda: os._exit(5)).start()
+    def term(*_):
+        note(term=os.getpid())
+        os._exit(0)
+    signal.signal(signal.SIGTERM, term)
+    n, ctx, t0 = int(opt("-np")), int(opt("-c")), time.monotonic()
+    load, turn, state = float(os.environ.get("FAKE_LLAMA_LOAD", "0.3")), [0], {}
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+        def reply(self, code, obj=None, text=None):
+            body = text.encode() if text is not None else json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def do_GET(self):
+            if time.monotonic() - t0 < load:
+                return self.reply(503, {"error": {"message": "Loading model"}})
+            if self.path == "/health":
+                return self.reply(200, {"status": "ok"})
+            if self.path == "/props":
+                return self.reply(200, {"total_slots": n, "build_info": "stand-in", "model_path": opt("-m"),
+                                        "default_generation_settings": {"n_ctx": ctx // n}})
+            if self.path == "/metrics":
+                return self.reply(200, text="llamacpp:requests_processing 1\\nllamacpp:requests_deferred 0\\n"
+                                            "llamacpp:n_decode_total 10\\nllamacpp:n_busy_slots_per_decode 1\\n"
+                                            "llamacpp:tokens_predicted_total 5\\n")
+            self.reply(404, {})
+        def do_POST(self):
+            b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            ids, out = list(b["prompt"]), []
+            for _ in range(b["n_predict"]):
+                ctx_ids = ids + out
+                out.append((len(ctx_ids) * 7 + ctx_ids[-1]) % 200 + 1)
+            pinned = isinstance(b.get("id_slot"), int) and b["id_slot"] >= 0
+            slot = b["id_slot"] if pinned else turn[0] % n
+            turn[0] += not pinned
+            print(f"selected slot by {'id' if pinned else 'LRU'}", file=sys.stderr, flush=True)
+            cached = len(state.get(slot, [])) if b.get("cache_prompt") else 0
+            state[slot] = ids + out
+            self.reply(200, {"tokens": out, "stop_type": "limit", "truncated": False, "id_slot": slot,
+                             "timings": {"prompt_n": len(ids) - cached, "cache_n": cached, "prompt_ms": 1.0,
+                                         "predicted_n": len(out), "predicted_ms": 2.0}})
+    ThreadingHTTPServer(("127.0.0.1", int(opt("--port"))), H).serve_forever(poll_interval=0.05)
+    """
+ILSTACK = """\
+    import json, os, signal, sys, time, urllib.request
+    # a stand-in for the stack's command: its arguments, and the answer of --engine-url's /health when it started;
+    # FAKE_ILSTACK=exit:<n> ends at once, else it runs until TERM, which is recorded
+    a, rec = sys.argv[1:], os.environ["FAKE_ILSTACK_REC"]
+    def note(**kv):
+        with open(rec, "a") as f:
+            f.write(json.dumps(kv) + "\\n")
+    r = {"argv": a, "pid": os.getpid()}
+    if "--engine-url" in a:
+        try:
+            r["health"] = urllib.request.urlopen(a[a.index("--engine-url") + 1] + "/health", timeout=5).status
+        except Exception as e:
+            r["health"] = repr(e)
+    how = os.environ.get("FAKE_ILSTACK", "")
+    if how.startswith("exit:"):
+        note(**r)
+        sys.exit(int(how[5:]))
+    def term(*_):
+        note(term=os.getpid())
+        os._exit(0)
+    signal.signal(signal.SIGTERM, term)
+    note(**r)
+    time.sleep(60)
+    """
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture
+def llama(tmp_path):
+    """eng.sbatch and engine-load.sbatch run here with bash, against stand-ins for llama-server and the stack's command
+    (in a virtualenv of its own whose python is this one) and an squeue that answers nothing; a test site, a GGUF
+    directory of one set of two shards, a tokenizer directory. job(name, hold, **env) runs a job file (hold: started,
+    in a session of its own), recs(which) gives the stand-ins' records (llama, ilstack)."""
+    bin_, venv, run, keys, gguf, tok, rec = (tmp_path / d for d in ("bin", "venv", "run", "keys", "gguf", "tok", "rec"))
+    for d in (bin_, venv / "bin", run, keys, gguf, tok, rec):
+        d.mkdir(parents=True)
+    for where, body in ((bin_ / "llama-server", LLAMA_SERVER), (venv / "bin" / "ilstack", ILSTACK),
+                        (bin_ / "squeue", "import sys\nsys.exit(1)\n")):
+        where.write_text(f"#!{sys.executable}\n" + textwrap.dedent(body))
+        where.chmod(0o755)
+    (venv / "bin" / "python").symlink_to(sys.executable)
+    (venv / "bin" / "activate").write_text(f'PATH="{venv / "bin"}:$PATH"\n')
+    for i in (1, 2):
+        (gguf / f"m-Q4-0000{i}-of-00002.gguf").write_text("weights")
+    (tmp_path / "site.sh").write_text(textwrap.dedent(SITE))
+    drop = {"ENGINE", "MODEL", "TP", "GPU_MEM", "ENGINE_ARGS", "EXTRA", "MAX_NEW_TOKENS", "PACKET_TOKENS", "LD_LIBRARY_PATH"}
+    env = {k: v for k, v in os.environ.items()
+           if k not in drop and not k.startswith(("IL_", "TAP_", "ENGINE_", "LLAMACPP_", "LOAD_", "FAKE_", "SLURM_"))}
+    env.update(PATH=f"{bin_}{os.pathsep}{os.environ['PATH']}", IL_SITE=str(tmp_path / "site.sh"),
+               IL_STACK=os.path.dirname(DEPLOY), IL_ENV=str(venv), IL_RUN=str(run), IL_KEYS=str(keys),
+               IL_LLAMACPP_SERVER=str(bin_ / "llama-server"), IL_LLAMACPP_GGUF=str(gguf), IL_LLAMACPP_TOKENIZER=str(tok),
+               SLURM_JOB_ID="4321", LLAMACPP_PORT=str(free_port()), ENGINE_LISTEN="127.0.0.1:9999",
+               FAKE_LLAMA_REC=str(rec / "llama.jsonl"), FAKE_ILSTACK_REC=str(rec / "ilstack.jsonl"))
+
+    def job(name, hold=False, **extra):
+        e = {k: v for k, v in dict(env, IL_SUBMITTED=os.path.basename(name), **extra).items() if v is not None}
+        cmd = ["bash", os.path.join(DEPLOY, name)]
+        if hold:
+            return subprocess.Popen(cmd, env=e, cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    start_new_session=True)
+        return subprocess.run(cmd, env=e, cwd=tmp_path, capture_output=True, text=True, timeout=120)
+
+    def recs(which):
+        f = rec / f"{which}.jsonl"
+        return [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
+
+    return types.SimpleNamespace(tmp=tmp_path, run=run, keys=keys, gguf=gguf, tok=tok, env=env, job=job, recs=recs,
+                                 port=env["LLAMACPP_PORT"], shard=str(gguf / "m-Q4-00001-of-00002.gguf"))
+
+
+def llama_line(llama, slots="24", tokens=2048, extra=()):
+    return ["-m", llama.shard, "--host", "127.0.0.1", "--port", llama.port, "-np", slots, "-c", str(int(slots) * tokens),
+            "--no-context-shift", "-sps", "0", "-cram", "0", "-ngl", "all", "-fit", "off", "-sm", "layer", "-lm", "none",
+            "--metrics", "-t", "8", *extra]
+
+
+def test_eng_sbatch_llamacpp_starts_the_server_then_the_engine_and_stops_the_server(llama):
+    """ENGINE=llamacpp: llama-server on the site's GGUF (the first shard of the directory's set) with the slots, their
+    context and the options the adapter needs, the site's further options last and its libraries first on the
+    library path; the engine only once /health answers, against it, with the site's tokenizer files as its model;
+    when the engine ends, the server is stopped by its pid and the job ends with the engine's status."""
+    done = llama.job("eng.sbatch", ENGINE="llamacpp", FAKE_ILSTACK="exit:0", MAX_NEW_TOKENS="718", PACKET_TOKENS="359",
+                     IL_LLAMACPP_SLOTS="5", IL_LLAMACPP_SLOT_TOKENS="1000", IL_LLAMACPP_ARGS="--swa-full  -t 4",
+                     IL_LLAMACPP_LIBS="/opt/cuda/lib:/opt/x", LD_LIBRARY_PATH="/usr/local/lib")
+    assert done.returncode == 0, done.stdout + done.stderr
+    start, stop = llama.recs("llama")
+    assert start["argv"] == llama_line(llama, "5", 1000, ["--swa-full", "-t", "4"])
+    assert start["ld"] == "/opt/cuda/lib:/opt/x:/usr/local/lib" and stop == {"term": start["pid"]} and gone(start["pid"])
+    [eng] = llama.recs("ilstack")
+    assert eng["argv"] == ["engine", "--keys", str(llama.keys), "--listen", "127.0.0.1:9999", "--engine", "llamacpp",
+                           "--engine-url", f"http://127.0.0.1:{llama.port}", "--model", str(llama.tok),
+                           "--max-new-tokens", "718", "--packet-tokens", "359"]
+    assert eng["health"] == 200
+    out = done.stdout.splitlines()
+    assert out[0] == f"engine on {os.uname().nodename.split('.')[0]} at 127.0.0.1:9999"
+    assert out[1].startswith(f"llama-server: {llama.env['IL_LLAMACPP_SERVER']} -m {llama.shard} ")
+    assert out[1].endswith(f"(output in {llama.run}/llama-server-4321.log)")
+    assert re.fullmatch(rf"llama-server ready after \d+ s: pid {start['pid']} at http://127.0.0.1:{llama.port}", out[2])
+    assert out[-2:] == ["eng.sbatch: the engine ended, status 0", f"llama-server (pid {start['pid']}) stopped"]
+    assert (llama.run / "llama-server-4321.log").exists()
+    # no libraries: the library path as it was; a file as the GGUF; MODEL over the site's tokenizer; the defaults
+    (llama.tmp / "rec" / "llama.jsonl").unlink()
+    (llama.tmp / "rec" / "ilstack.jsonl").unlink()
+    one = llama.tmp / "one.gguf"
+    one.write_text("weights")
+    done = llama.job("eng.sbatch", ENGINE="llamacpp", FAKE_ILSTACK="exit:3", IL_LLAMACPP_GGUF=str(one), MODEL="/m/tok")
+    assert done.returncode == 3, done.stdout + done.stderr
+    start, _ = llama.recs("llama")
+    assert start["argv"][:2] == ["-m", str(one)] and start["argv"][6:10] == ["-np", "24", "-c", str(24 * 2048)]
+    assert start["ld"] is None and start["argv"][-1] == "8"
+    [eng] = llama.recs("ilstack")
+    assert eng["argv"][eng["argv"].index("--model") + 1] == "/m/tok"
+    assert eng["argv"][-4:] == ["--max-new-tokens", "256", "--packet-tokens", "0"]
+    assert "eng.sbatch: the engine ended, status 3" in done.stdout
+
+
+def test_eng_sbatch_llamacpp_stopped_or_failing(llama):
+    """The job stopped (TERM) while the engine runs: the engine and the server stopped, status 143. The server ends
+    while the engine runs: the engine is stopped, one line, status 1. The server ends while loading, or is not ready
+    in time (then it is stopped): one line, no engine."""
+    p = llama.job("eng.sbatch", hold=True, ENGINE="llamacpp")
+    soon(lambda: llama.recs("ilstack"))
+    os.kill(p.pid, signal.SIGTERM)
+    assert p.wait(30) == 143
+    start, stop = llama.recs("llama")
+    eng, eterm = llama.recs("ilstack")
+    assert stop == {"term": start["pid"]} and eterm == {"term": eng["pid"]} and gone(start["pid"]) and gone(eng["pid"])
+    for f in ("llama", "ilstack"):
+        (llama.tmp / "rec" / f"{f}.jsonl").unlink()
+    done = llama.job("eng.sbatch", ENGINE="llamacpp", FAKE_LLAMA="die:4")
+    assert done.returncode == 1 and done.stderr == "eng.sbatch: llama-server ended (status 5): the engine ends with it\n"
+    eng, eterm = llama.recs("ilstack")
+    assert eterm == {"term": eng["pid"]} and gone(eng["pid"])
+    assert done.stdout.splitlines()[-1].endswith(") had ended")
+    (llama.tmp / "rec" / "ilstack.jsonl").unlink()
+    done = llama.job("eng.sbatch", ENGINE="llamacpp", FAKE_LLAMA="fail")
+    assert (done.returncode, done.stderr) == (1, "llama-server.sh: llama-server ended while loading, status 3 (its output: "
+                                                 f"{llama.run}/llama-server-4321.log)\n")
+    assert llama.recs("ilstack") == [] and "error loading model" in (llama.run / "llama-server-4321.log").read_text()
+    (llama.tmp / "rec" / "llama.jsonl").unlink()
+    done = llama.job("eng.sbatch", ENGINE="llamacpp", FAKE_LLAMA_LOAD="30", LLAMACPP_WAIT="1")
+    assert (done.returncode, done.stderr) == (1, "llama-server.sh: llama-server not ready after 1 s (LLAMACPP_WAIT; its "
+                                                 f"output: {llama.run}/llama-server-4321.log)\n")
+    start, stop = llama.recs("llama")
+    assert stop == {"term": start["pid"]} and gone(start["pid"]) and llama.recs("ilstack") == []
+
+
+def test_eng_sbatch_llamacpp_refuses_wrong_settings(llama):
+    """A wrong setting: one line, nothing started."""
+    two = llama.tmp / "two"
+    two.mkdir()
+    (two / "a.gguf").write_text("")
+    (two / "b.gguf").write_text("")
+    for extra, why in (
+            ({"IL_LLAMACPP_TOKENIZER": ""}, "eng.sbatch: ENGINE=llamacpp: neither MODEL nor the site's "
+                                            "IL_LLAMACPP_TOKENIZER names the tokenizer files"),
+            ({"IL_LLAMACPP_SERVER": ""}, "llama-server.sh: the site's IL_LLAMACPP_SERVER (llama-server) is unset"),
+            ({"IL_LLAMACPP_SERVER": str(llama.tmp / "none")},
+             f"llama-server.sh: the site's IL_LLAMACPP_SERVER (llama-server) is not an executable file: {llama.tmp}/none"),
+            ({"IL_LLAMACPP_GGUF": str(two)}, "llama-server.sh: IL_LLAMACPP_GGUF is not a GGUF file, nor a directory of "
+                                             f"one set of shards: {two}"),
+            ({"IL_LLAMACPP_GGUF": "", "IL_MAVERICK_GGUF": ""}, "llama-server.sh: IL_LLAMACPP_GGUF is unset"),
+            ({"IL_LLAMACPP_SLOTS": "0"}, "llama-server.sh: IL_LLAMACPP_SLOTS=0 is not a whole number above 0"),
+            ({"IL_LLAMACPP_SLOT_TOKENS": "2k"}, "llama-server.sh: IL_LLAMACPP_SLOT_TOKENS=2k is not a whole number above 0")):
+        done = llama.job("eng.sbatch", ENGINE="llamacpp", **extra)
+        assert (done.returncode, done.stderr) == (1, why + "\n"), extra
+        assert llama.recs("llama") == [] and llama.recs("ilstack") == []
+    # the site's GGUF defaults to the Maverick proofs' copy
+    done = llama.job("eng.sbatch", ENGINE="llamacpp", FAKE_ILSTACK="exit:0", IL_LLAMACPP_GGUF=None,
+                     IL_MAVERICK_GGUF=str(llama.gguf))
+    assert done.returncode == 0, done.stderr
+    assert llama.recs("llama")[0]["argv"][:2] == ["-m", llama.shard]
+
+
+def test_eng_sbatch_mock_and_vllm_as_before(llama):
+    """ENGINE=mock (the default) and vllm: the engine command of before, no llama-server."""
+    done = llama.job("eng.sbatch", FAKE_ILSTACK="exit:0")
+    assert done.returncode == 0, done.stderr
+    done = llama.job("eng.sbatch", FAKE_ILSTACK="exit:0", ENGINE="vllm", MODEL="org/m", TP="2", GPU_MEM="0.5",
+                     ENGINE_ARGS="max_model_len=8192 language_model_only=true", EXTRA="--seed 1", MAX_NEW_TOKENS="64",
+                     PACKET_TOKENS="32")
+    assert done.returncode == 0, done.stderr
+    mock, vllm = llama.recs("ilstack")
+    head = ["engine", "--keys", str(llama.keys), "--listen", "127.0.0.1:9999"]
+    assert mock["argv"] == head + ["--engine", "mock", "--model", "Qwen/Qwen2.5-0.5B-Instruct", "--tensor-parallel", "1",
+                                   "--gpu-mem", "0.3", "--max-new-tokens", "256", "--packet-tokens", "0"]
+    assert vllm["argv"] == head + ["--engine", "vllm", "--model", "org/m", "--tensor-parallel", "2", "--gpu-mem", "0.5",
+                                   "--engine-arg=max_model_len=8192", "--engine-arg=language_model_only=true",
+                                   "--max-new-tokens", "64", "--packet-tokens", "32", "--seed", "1"]
+    assert "health" not in mock and llama.recs("llama") == [] and not os.listdir(llama.run)
+
+
+BOOK = "Title\n\n*** START OF THE PROJECT GUTENBERG EBOOK {n} ***\n\nCHAPTER I\n\n{body}\n\n*** END OF THE PROJECT " \
+       "GUTENBERG EBOOK {n} ***\n\nlicence text\n"
+
+
+def books(where, n=2, paras=20):
+    where.mkdir()
+    for b in range(n):
+        body = "\n\n".join(" ".join(f"book{b} paragraph{i} word{w}" for w in range(12)) for i in range(paras))
+        (where / f"pg{b + 1}.txt").write_text(BOOK.format(n=b, body=body))
+
+
+def requests_py(tmp_path, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("IL_")}
+    env["PYTHONPATH"] = os.path.dirname(DEPLOY)
+    return subprocess.run([sys.executable, os.path.join(DEPLOY, "engine-load", "requests.py"), *args], env=env,
+                          capture_output=True, text=True, timeout=60)
+
+
+def test_requests_py_cuts_distinct_requests_of_the_shapes(tmp_path):
+    """Each request: a book's next unused paragraphs in turn (no paragraph twice, no two books joined), cut to the
+    wanted length, an instruction last, as one user message in the chat format; the same shapes at every level."""
+    from ilstack.tokenizers import MockTokenizer
+    books(tmp_path / "books")
+    out = tmp_path / "r.jsonl"
+    done = requests_py(tmp_path, "--tokenizer", "mock", "--packet", "8", "--tmin", "200", "--tmax", "400", "--lmin",
+                       "160", "--levels", "2", "--per-level", "6", "--high", "300", str(tmp_path / "books"), str(out))
+    assert done.returncode == 0, done.stderr
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert [(r["set"], r["j"]) for r in rows] == [("baseline", 0), ("baseline", 1)] + [
+        (f"level{lv}", j) for lv in range(2) for j in range(6)]
+    assert len({tuple(r["ids"]) for r in rows}) == len(rows)
+    mock = MockTokenizer()
+    seen = {}
+    for r in rows:
+        assert r["ids"] == mock.chat([{"role": "user", "content": r["content"]}]) and r["request_len"] == len(r["ids"])
+        assert abs(r["request_len"] - (r["total"] - r["response"])) <= 3 and r["response"] in (8, 16)
+        assert r["content"].endswith("Write plain prose paragraphs only: no title, headings, lists or bullet points.") \
+            or r["content"].endswith("no title or headings.")
+        text = r["content"].split("\n\n")[0]
+        assert text.startswith(f"book{int(r['book'][2:]) - 1} paragraph{r['para']} ")
+        assert r["para"] >= seen.get(r["book"], -1) + 1
+        seen[r["book"]] = r["para"]
+    assert [r["book"] for r in rows[:4]] == ["pg1", "pg2", "pg1", "pg2"]
+    assert [(r["total"], r["response"]) for r in rows[2:8]] == [(r["total"], r["response"]) for r in rows[8:14]]
+    assert done.stdout.startswith("14 requests (2 levels x 6 + 2 baseline), all distinct: True; ")
+    # the books run out; no books; no tokenizer
+    done = requests_py(tmp_path, "--tokenizer", "mock", "--per-level", "40", str(tmp_path / "books"), str(out))
+    assert (done.returncode, done.stderr.strip()) == (1, "requests.py: the books are used up")
+    done = requests_py(tmp_path, "--tokenizer", "mock", str(tmp_path), str(out))
+    assert (done.returncode, done.stderr) == (1, f"requests.py: no books in {tmp_path} (books.sh fetches them)\n")
+    done = requests_py(tmp_path, str(tmp_path / "books"), str(out))
+    assert (done.returncode, done.stderr) == (1, "requests.py: no --tokenizer and no IL_LLAMACPP_TOKENIZER (the site's)\n")
+
+
+def test_engine_load_runs_the_levels_checks_and_stops_the_server(llama):
+    """engine-load.sbatch: the server started as for the engine, the baseline and the levels through the adapter, the
+    server stopped, every response's ids checked, the tables; a served.txt changed afterwards fails the check."""
+    books(llama.tmp / "books")
+    req = llama.tmp / "r.jsonl"
+    done = requests_py(llama.tmp, "--tokenizer", "mock", "--packet", "8", "--tmin", "200", "--tmax", "400", "--lmin",
+                       "160", "--levels", "2", "--per-level", "6", str(llama.tmp / "books"), str(req))
+    assert done.returncode == 0, done.stderr
+    out = llama.tmp / "load"
+    done = llama.job(os.path.join("engine-load", "engine-load.sbatch"), LOAD_REQUESTS=str(req), LOAD_OUT=str(out),
+                     IL_LLAMACPP_TOKENIZER="mock", LOAD_LEVELS="1,2", LOAD_SECONDS="1", LOAD_DRAIN="10",
+                     PACKET_TOKENS="8", IL_LLAMACPP_SLOTS="4")
+    assert done.returncode == 0, done.stdout + done.stderr
+    start, stop = llama.recs("llama")
+    assert start["argv"][6:10] == ["-np", "4", "-c", str(4 * 2048)] and stop == {"term": start["pid"]}
+    lines = done.stdout.splitlines()
+    assert "served.txt: 14 responses {'baseline:c1': 2, 'level0:c1': 6, 'level1:c2': 6}; all consistent" in lines
+    assert [x.split(":")[0] for x in lines if x.startswith("LEVEL level")] == ["LEVEL level0 c=1", "LEVEL level1 c=2"]
+    assert f"llama-server (pid {start['pid']}) stopped" in lines
+    slots = next(x for x in lines if x.startswith("the server's slot choices: "))
+    assert "selected slot by LRU" in slots and "selected slot by id" in slots
+    assert lines[-1].startswith("engine-load end ") and lines[-1].endswith(", status 0")
+    assert sorted(os.listdir(out)) == ["load.json", "samples.jsonl", "served.txt", "server.log", "table.txt"]
+    load = json.loads((out / "load.json").read_text())
+    assert {k: (v["responses"], v["failures"]) for k, v in load["levels"].items()} == {"c1": (6, {}), "c2": (6, {})}
+    assert load["props"] == {"total_slots": 4, "build_info": "stand-in", "n_ctx_slot": 2048}
+    table = (out / "table.txt").read_text()
+    assert "| clients | responses |" in table and table.startswith("BASELINE (one request alone)")
+    served = (out / "served.txt").read_text()
+    got = re.search(r"^REPLY 1 .* GOT (\d+)", served, re.M)
+    (out / "served.txt").write_text(served[:got.start(1)] + str(int(got.group(1)) % 200 + 1) + served[got.end(1):])
+    check = subprocess.run([sys.executable, os.path.join(DEPLOY, "engine-load", "check-served.py"),
+                            str(out / "served.txt"), "8"], capture_output=True, text=True, timeout=30)
+    assert check.returncode == 1 and "1 problems" in check.stdout and "SERVED is not what the replies gave" in check.stdout
+    # no list: one line, nothing started
+    done = llama.job(os.path.join("engine-load", "engine-load.sbatch"), LOAD_REQUESTS=str(llama.tmp / "none"))
+    assert (done.returncode, done.stderr) == (
+        1, f"engine-load.sbatch: LOAD_REQUESTS (requests.py's list) is not a file: {llama.tmp}/none\n")
+    assert len(llama.recs("llama")) == 2
+
+
+def test_books_sh_keeps_no_book_of_another_text(tmp_path):
+    """A book whose text is not that of 2026-12-15: one line, the file not kept, the books after it not fetched."""
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "curl").write_text("#!/bin/sh\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && out=$2; shift; done\n"
+                               "echo \"$1\" >> \"$(dirname \"$out\")/asked\"; echo 'another text' > \"$out\"\n")
+    (bin_ / "curl").chmod(0o755)
+    done = subprocess.run([os.path.join(DEPLOY, "engine-load", "books.sh"), str(tmp_path / "books")],
+                          env=dict(os.environ, PATH=f"{bin_}{os.pathsep}{os.environ['PATH']}"), capture_output=True,
+                          text=True, timeout=30)
+    assert done.returncode == 1 and done.stdout == ""
+    assert done.stderr == ("books.sh: pg1342.txt (Pride and Prejudice) is not the text of 2026-12-15: sha256 "
+                           f"{hashlib.sha256(b'another text' + chr(10).encode()).hexdigest()}\n")
+    assert sorted(os.listdir(tmp_path / "books")) == ["asked"]
+    assert (tmp_path / "books" / "asked").read_text() == "https://www.gutenberg.org/cache/epub/1342/pg1342.txt\n"
+
+
+# --- llamacpp/build.sh, llamacpp/tokenizer.sh ---------------------------------------------------------------------
+
+BUILD_TOOL = """\
+    import json, os, shutil, sys
+    # a stand-in for each tool llamacpp/build.sh calls (python3, pip, nvcc, git, cmake, ldd, llama-server), by the name
+    # it is called by; each call on record with its library path and CUDA_VISIBLE_DEVICES. It makes what the real
+    # one would (the virtualenv's pip, cmake, the toolkit, the clone, the build) as copies of itself. FAKE_BUILD names
+    # a tool that fails (pip-cuda, nvcc, cmake-build) or ldd-missing (a library not found); FAKE_HEAD the clone's commit
+    name, a = os.path.basename(sys.argv[0]), sys.argv[1:]
+    how = os.environ.get("FAKE_BUILD", "")
+    with open(os.environ["FAKE_BUILD_REC"], "a") as f:
+        f.write(json.dumps({"tool": name, "argv": a, "ld": os.environ.get("LD_LIBRARY_PATH"),
+                            "cvd": os.environ.get("CUDA_VISIBLE_DEVICES")}) + "\\n")
+    def tool(where):
+        os.makedirs(os.path.dirname(where), exist_ok=True)
+        shutil.copy(sys.argv[0], where)
+    def fail(why):
+        print(why, file=sys.stderr)
+        sys.exit(1)
+    if name == "python3":
+        tool(os.path.join(a[2], "bin", "pip"))
+    elif name == "pip" and "--target" in a:
+        if how == "pip-cuda":
+            fail("ERROR: No matching distribution found")
+        c = os.path.join(a[a.index("--target") + 1], "nvidia", "cu13")
+        tool(os.path.join(c, "bin", "nvcc"))
+        os.makedirs(os.path.join(c, "include"))
+        os.makedirs(os.path.join(c, "lib"))
+        for f in ("include/nvml.h", "lib/libcudart.so.13", "lib/libcublas.so.13", "lib/libcublasLt.so.13"):
+            open(os.path.join(c, f), "w").close()
+    elif name == "pip":
+        for t in ("cmake", "ninja"):
+            if not os.path.exists(os.path.join(os.path.dirname(sys.argv[0]), t)):
+                tool(os.path.join(os.path.dirname(sys.argv[0]), t))
+    elif name == "nvcc" and a == ["--version"]:
+        print("Cuda compilation tools, release 13.2, V13.2.86")
+    elif name == "nvcc":
+        if how == "nvcc":
+            fail("math_functions.h(553): error: exception specification is incompatible")
+        open(a[a.index("-o") + 1], "w").close()
+    elif name == "git" and a[0] == "clone":
+        os.makedirs(os.path.join(a[-1], ".git"))
+        with open(os.path.join(a[-1], ".git", "head"), "w") as f:
+            f.write(os.environ.get("FAKE_HEAD", "1579b02545274244eb159d204218d8dfab37baf0"))
+    elif name == "git" and "rev-parse" in a:
+        print(open(os.path.join(a[1], ".git", "head")).read())
+    elif name == "git" and "status" in a:
+        if os.path.exists(os.path.join(a[1], ".git", "dirty")):
+            print(" M CMakeLists.txt")
+    elif name == "cmake" and a[0] == "--build":
+        if how == "cmake-build":
+            fail("FAILED: ggml/src/ggml-cuda/ggml-cuda.cu.o")
+        tool(os.path.join(a[1], "bin", "llama-server"))
+        open(os.path.join(a[1], "bin", "libggml-cuda.so"), "w").close()
+    elif name == "cmake":
+        os.makedirs(a[a.index("-B") + 1], exist_ok=True)
+    elif name == "ldd":
+        for f in a:
+            print(f"{f}:\\n\\tlibcudart.so.13 => " + ("not found" if how == "ldd-missing" else
+                                                       f"{os.environ['LD_LIBRARY_PATH']}/libcudart.so.13"))
+    elif name == "llama-server":
+        print("0.00.022.780 E ggml_cuda_init: failed to initialize CUDA: no CUDA-capable device is detected\\n"
+              "version: 1.1.1-dev (build 1, commit 1579b02)\\nbuilt with GNU 15.2.0 for Linux x86_64", file=sys.stderr)
+    """
+BUILD_SRUN = """\
+    import json, os, sys
+    # a stand-in for srun: its options on record, then the command run here as a job's (SLURM_JOB_ID set)
+    args, opts = sys.argv[1:], {}
+    while args and args[0].startswith("-"):
+        k, _, v = args.pop(0).partition("=")
+        opts[k] = v
+    with open(os.environ["FAKE_BUILD_REC"], "a") as f:
+        f.write(json.dumps({"tool": "srun", "opts": opts}) + "\\n")
+    os.chdir(opts["--chdir"])
+    os.execvpe(args[0], args, dict(os.environ, SLURM_JOB_ID="99"))
+    """
+
+
+@pytest.fixture
+def build(tmp_path):
+    """llamacpp/build.sh against BUILD_TOOL (python3, git, ldd on the path; the rest it makes) and BUILD_SRUN, a site
+    with a CPU partition; run(dir, **env) runs it in a job (SLURM_JOB_ID), calls() gives the calls since the last."""
+    bin_, rec = tmp_path / "bin", tmp_path / "build.jsonl"
+    bin_.mkdir()
+    for name, body in (("python3", BUILD_TOOL), ("git", BUILD_TOOL), ("ldd", BUILD_TOOL), ("srun", BUILD_SRUN),
+                       ("scancel", "import sys\n")):
+        (bin_ / name).write_text(f"#!{sys.executable}\n" + textwrap.dedent(body))
+        (bin_ / name).chmod(0o755)
+    (tmp_path / "site.sh").write_text("# a site for the test\nIL_CPU_PARTITION=cpu-part\n")
+    env = {k: v for k, v in os.environ.items()
+           if k != "LD_LIBRARY_PATH" and not k.startswith(("SLURM_", "CPU_JOB_", "IL_", "FAKE_", "CUDA_"))}
+    env.update(PATH=f"{bin_}{os.pathsep}{os.environ['PATH']}", FAKE_BUILD_REC=str(rec), IL_SITE=str(tmp_path / "site.sh"),
+               TMPDIR=str(tmp_path))
+    seen = [0]
+
+    def run(where, job="99", **extra):
+        e = {k: v for k, v in dict(env, SLURM_JOB_ID=job, **extra).items() if v is not None}
+        return subprocess.run([os.path.join(DEPLOY, "llamacpp", "build.sh"), str(where)], env=e, cwd=tmp_path,
+                              capture_output=True, text=True, timeout=60)
+
+    def calls():
+        lines = rec.read_text().splitlines() if rec.exists() else []
+        new, seen[0] = lines[seen[0]:], len(lines)
+        return [json.loads(line) for line in new]
+    return types.SimpleNamespace(run=run, calls=calls, tmp=tmp_path)
+
+
+def test_llamacpp_build_pins_and_order(build):
+    """In a job: cmake and ninja into a virtualenv, the toolkit's parts at their versions, a small .cu file for both
+    GPUs, the clone of the tag checked at its commit and unchanged, cmake with the versioned libraries, the SASS
+    targets and -rpath-link, llama-server alone built; its libraries checked and its version printed with the
+    toolkit's library path and no GPU for CUDA; the site's two settings last."""
+    d = build.tmp / "w"
+    done = build.run(d)
+    assert done.returncode == 0, done.stdout + done.stderr
+    venv, t = d / "tools" / "venv", d / "tools" / "cuda-13.2.2"
+    c, s = t / "nvidia" / "cu13", d / "src" / "llama.cpp"
+    b = s / "build-cuda"
+    calls = build.calls()
+    assert [(x["tool"], x["argv"][0]) for x in calls] == [
+        ("python3", "-m"), ("pip", "install"), ("pip", "install"), ("nvcc", "-gencode"), ("nvcc", "--version"),
+        ("git", "clone"), ("git", "-C"), ("git", "-C"), ("cmake", "-S"), ("cmake", "--build"), ("ldd", str(b / "bin" /
+        "llama-server")), ("llama-server", "--version")]
+    assert calls[0]["argv"] == ["-m", "venv", str(venv)]
+    assert calls[1]["argv"] == ["install", "-q", "--disable-pip-version-check", "cmake==4.5.1", "ninja==1.13.2"]
+    assert calls[2]["argv"] == [
+        "install", "-q", "--disable-pip-version-check", "--target", str(t), "cuda-toolkit[nvcc,cudart,cublas,cccl,crt,"
+        "nvml]==13.2.2", "nvidia-cuda-nvcc==13.2.86", "nvidia-cuda-runtime==13.2.86", "nvidia-cublas==13.4.1.3",
+        "nvidia-cuda-cccl==13.2.86", "nvidia-cuda-crt==13.2.86", "nvidia-nvml-dev==13.2.86", "nvidia-nvvm==13.2.86",
+        "nvidia-cuda-nvrtc==13.2.86"]
+    assert calls[3]["argv"][:4] == ["-gencode", "arch=compute_90,code=sm_90", "-gencode", "arch=compute_103,code=sm_103"]
+    assert calls[5]["argv"] == ["clone", "-q", "--depth", "1", "--branch", "v1.1.1", "https://github.com/ggml-org/llama.cpp",
+                                str(s)]
+    assert calls[6]["argv"] == ["-C", str(s), "rev-parse", "HEAD"]
+    configure = calls[8]["argv"]
+    for opt in ("-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=90-real;103-real",
+                "-DGGML_CUDA_NO_VMM=ON", f"-DCMAKE_CUDA_COMPILER={c}/bin/nvcc", f"-DCUDAToolkit_ROOT={c}",
+                f"-DCUDA_cudart_LIBRARY={c}/lib/libcudart.so.13", f"-DCUDA_cublas_LIBRARY={c}/lib/libcublas.so.13",
+                f"-DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath-link,{c}/lib", f"-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-rpath-link,{c}/lib",
+                "-DGGML_NATIVE=OFF"):
+        assert opt in configure
+    assert configure[:4] == ["-S", str(s), "-B", str(b)]
+    assert calls[9]["argv"][:2] == ["--build", str(b)] and calls[9]["argv"][-2:] == ["--target", "llama-server"]
+    assert calls[10]["argv"] == [str(b / "bin" / "llama-server"), str(b / "bin" / "libggml-cuda.so")]
+    assert (calls[10]["ld"], calls[11]["ld"], calls[11]["cvd"]) == (f"{c}/lib", f"{c}/lib", "")
+    out = done.stdout.splitlines()
+    assert "version: 1.1.1-dev (build 1, commit 1579b02)" in out and "built with GNU 15.2.0 for Linux x86_64" in out
+    assert "build.sh: CUDA: Cuda compilation tools, release 13.2, V13.2.86" in out
+    assert out[-2:] == [f"IL_LLAMACPP_SERVER={b}/bin/llama-server", f"IL_LLAMACPP_LIBS={c}/lib"]
+    assert sorted(os.listdir(d / "log")) == ["build.log", "cmake.log", "git.log", "nvcc-test.log", "pip-cmake.log",
+                                             "pip-cuda.log", "venv.log"]
+    # again: what is there stays, the build is cmake's again
+    done = build.run(d)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert [x["tool"] for x in build.calls()] == ["pip", "nvcc", "nvcc", "git", "git", "cmake", "cmake", "ldd",
+                                                  "llama-server"]
+
+
+def test_llamacpp_build_stops_at_a_wrong_clone_or_a_failing_step(build):
+    """A clone at another commit or with changed files, a failing step (the end of its log, then one line), a library
+    not found: status 1, nothing built after it."""
+    d = build.tmp / "w"
+    s = d / "src" / "llama.cpp"
+    done = build.run(d, FAKE_HEAD="f" * 40)
+    assert (done.returncode, done.stderr) == (1, f"build.sh: {s} is at {'f' * 40}, not 1579b02545274244eb159d204218d8dfab37baf0"
+                                                 " (v1.1.1): remove it, or give another directory\n")
+    assert "cmake" not in [x["tool"] for x in build.calls()]
+    shutil.rmtree(s)
+    assert build.run(d).returncode == 0
+    build.calls()
+    (s / ".git" / "dirty").write_text("")
+    done = build.run(d)
+    assert (done.returncode, done.stderr) == (1, f"build.sh: {s} has changed files (git status): remove it, or give "
+                                                 "another directory\n")
+    (s / ".git" / "dirty").unlink()
+    for how, why, log in (
+            ("cmake-build", "the build of llama-server failed", "build.log"),
+            ("ldd-missing", None, None)):
+        done = build.run(d, FAKE_BUILD=how)
+        assert done.returncode == 1
+        if log:
+            assert done.stderr == f"FAILED: ggml/src/ggml-cuda/ggml-cuda.cu.o\nbuild.sh: {why} (its output: {d}/log/{log})\n"
+        else:
+            assert done.stderr.endswith(f"build.sh: llama-server lacks libraries with {d}/tools/cuda-13.2.2/nvidia/cu13/lib"
+                                        " on the library path\n") and "libcudart.so.13 => not found" in done.stderr
+        assert "llama-server" not in [x["tool"] for x in build.calls()]
+    e = build.tmp / "e"
+    done = build.run(e, FAKE_BUILD="nvcc")
+    assert done.returncode == 1 and done.stderr.endswith(
+        f"error: exception specification is incompatible\nbuild.sh: CUDA 13.2.2 does not compile a small .cu file on "
+        f"this node (its output: {e}/log/nvcc-test.log)\n")
+    assert [x["tool"] for x in build.calls()][-1] == "nvcc" and not (e / "src" / "llama.cpp").exists()
+    done = build.run(build.tmp / "f", FAKE_BUILD="pip-cuda")
+    assert done.returncode == 1 and done.stderr.endswith(f"build.sh: pip could not install CUDA 13.2.2 (its output: "
+                                                         f"{build.tmp}/f/log/pip-cuda.log)\n")
+    done = subprocess.run([os.path.join(DEPLOY, "llamacpp", "build.sh")], capture_output=True, text=True, timeout=30)
+    assert (done.returncode, done.stderr) == (1, "build.sh: usage: build.sh <dir>\n")
+
+
+def test_llamacpp_build_outside_a_job_runs_in_a_cpu_job(build):
+    """Outside a job it runs itself in a CPU job (cpu-job.sh): 10 cores, 32G, 90 minutes, unless the caller says
+    otherwise; a relative directory as an absolute one."""
+    done = build.run("rel", job=None)
+    assert done.returncode == 0, done.stdout + done.stderr
+    calls = build.calls()
+    srun = calls[0]
+    assert srun["tool"] == "srun" and [x["tool"] for x in calls[1:3]] == ["python3", "pip"]
+    assert {k: srun["opts"][k] for k in ("--cpus-per-task", "--mem", "--time", "--partition", "--chdir")} == {
+        "--cpus-per-task": "10", "--mem": "32G", "--time": "90", "--partition": "cpu-part", "--chdir": str(build.tmp)}
+    assert re.fullmatch(r"llamacpp-build-\d+", srun["opts"]["--job-name"])
+    assert done.stdout.splitlines()[-1] == f"IL_LLAMACPP_LIBS={build.tmp}/rel/tools/cuda-13.2.2/nvidia/cu13/lib"
+    done = build.run("rel", job=None, CPU_JOB_CORES="4", CPU_JOB_TL="20")
+    assert done.returncode == 0, done.stdout + done.stderr
+    srun = build.calls()[0]
+    assert (srun["opts"]["--cpus-per-task"], srun["opts"]["--time"], srun["opts"]["--mem"]) == ("4", "20", "32G")
+
+
+def test_llamacpp_tokenizer_submits_fetch_with_the_pinned_files(tmp_path):
+    """tokenizer.sh: fetch.sbatch through submit.sh with the repository, commit and five files, the directory as an
+    absolute path, its small job ahead of the caller's options; FETCH_CHECK_ONLY passes, other FETCH_* do not."""
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "sbatch").write_text(f"#!{sys.executable}\nimport json, os, sys\nprint(json.dumps({{'argv': sys.argv[1:], "
+                                 "'env': {k: v for k, v in os.environ.items() if k.startswith('FETCH_')}}))\n")
+    (bin_ / "sbatch").chmod(0o755)
+    (tmp_path / "site.sh").write_text("# a site for the test\nIL_CPU_PARTITION=cpu-part\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("IL_", "FETCH_"))}
+    env.update(PATH=f"{bin_}{os.pathsep}{os.environ['PATH']}", IL_SITE=str(tmp_path / "site.sh"),
+               IL_RUN=str(tmp_path / "run"), FETCH_STREAMS="9")
+
+    def tok(*args, **extra):
+        return subprocess.run([os.path.join(DEPLOY, "llamacpp", "tokenizer.sh"), *args], env=dict(env, **extra),
+                              cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    done = tok("meta-tok", "-w", "n1")
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {
+        "argv": ["--partition=cpu-part", f"--output={tmp_path}/run/fetch-%j.out", "-c", "2", "--mem=4G",
+                 "--time=00:15:00", "-w", "n1", os.path.join(DEPLOY, "fetch.sbatch")],
+        "env": {"FETCH_REPO": "RedHatAI/Llama-4-Maverick-17B-128E-Instruct-FP8",
+                "FETCH_REVISION": "2d711ab90b3c085135df9c666bd72d3731d1eb89", "FETCH_DIR": f"{tmp_path}/meta-tok",
+                "FETCH_INCLUDE": "tokenizer.json tokenizer_config.json chat_template.jinja special_tokens_map.json "
+                                 "generation_config.json", "FETCH_CHECK_ONLY": "0"}}
+    assert json.loads(tok("/t", FETCH_CHECK_ONLY="1").stdout)["env"]["FETCH_CHECK_ONLY"] == "1"
+    done = tok()
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", "tokenizer.sh: usage: tokenizer.sh <dir> [sbatch options]\n")

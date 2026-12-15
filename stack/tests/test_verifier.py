@@ -40,14 +40,15 @@ def all_packets(log, direction):
     return out
 
 
-def gapped_log(slots, params=PARAMS):
+def gapped_log(slots, params=PARAMS, tunnel=()):
     """A hand-made log: one certificate, and root response packets in these
-    slots of bucket BUCKET. The stack fills slots from the first on; this
-    leaves gaps."""
+    slots of bucket BUCKET, tunnel packets (referencing nothing) in those of
+    them in `tunnel`. The stack fills slots from the first on; this leaves
+    gaps."""
     log = MemoryLog()
     for s in slots:
         id = P.Id(P.OUTBOUND, BUCKET, s)
-        log.record(P.Traffic(id, id, payload=bytes([s]) * 8).pack())
+        log.record(P.Traffic(id, P.NO_REFERENCE if s in tunnel else id, payload=bytes([s]) * 8).pack())
     digests = {d: P.cert_digest(P.bkt_digest(P.parse(raw).record for raw in log.bucket(d, b)) for b in range(params.bkt_num))
                for d in P.DIRECTIONS}
     log.certificate(P.Certificate(P.VERSION, params.device, 0, params.bkt_num, bytes(16),
@@ -246,6 +247,26 @@ def test_charges():
     s = Scheduled(MAC, PARAMS)
     told = [s.check(opened(log, slot), stream_of(log))["charge"] for slot in (3, 6, 2, 4)]
     assert [(c.type, c.reference) for c in told] == [(1.0, 0.0), (1.0, 64.0), (math.inf, 64.0), (0.0, 0.0)]
+
+
+def test_a_tunnel_packet_is_charged_the_most_its_payload_carries():
+    """A tunnel packet references nothing, and no proof covers it: once its
+    opening verifies, its charge is whole, its type and REFERENCE as opened
+    and the worst case's payload part. An opening of it that does not
+    verify is charged nothing here (`verify` charges it the worst case)."""
+    log = gapped_log([2, 3, 6], tunnel={3})
+    v = Verifier(MAC, PARAMS)
+    res = v.check(opened(log, 3), stream_of(log))
+    assert res["verified"] and res["reference"] == P.NO_REFERENCE and res["checks"]["reference"]
+    c = res["charge"]
+    assert c.filled and (c.type, c.reference, c.header, c.payload) == (6.0, REFERENCE_BITS, 0.0, v.worst_payload())
+    assert c.total == 6 + 64 + 11_488 and str(c) == "charge 11,558 bits (type 6, reference 64, payload 11,488)"
+    assert c.total < v.worst_case(P.OUTBOUND, BUCKET, 3).total                 # the opened header is not charged whole
+    # a root next to it: its payload's part still comes with a proof
+    assert v.check(opened(log, 2), stream_of(log))["charge"].payload is None
+    op = opened(log, 3)
+    res = v.check(dataclasses.replace(op, hit=dataclasses.replace(op.hit, pld_digest=bytes(32))), stream_of(log))
+    assert not res["verified"] and not res["checks"]["pkt_digest"] and res["charge"] is None
 
 
 def test_the_worst_case_is_the_most_a_slot_can_carry():

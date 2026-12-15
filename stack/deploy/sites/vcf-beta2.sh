@@ -41,6 +41,25 @@ IL_CUDA_HOME=$HOME/VerInf/venv/lib/python3.14/site-packages/nvidia/cu13
 # of unsloth/Llama-4-Maverick-17B-128E-Instruct-GGUF at 41032e5471dd6ea5b349062d978626215d6c5bba (2026-12-12).
 IL_MAVERICK_GGUF=/scratch/$USER/models/Llama-4-Maverick-17B-128E-Instruct-GGUF/UD-Q4_K_XL
 
+# llama.cpp's llama-server for the engine on the 4-bit GGUF above (deploy/llama-server.sh): llama.cpp 1579b02 (v1.1.1)
+# built for CUDA (SASS for sm_90 and sm_103) against the CUDA 13.2.2 toolkit from PyPI, whose libraries the nodes lack
+# (2026-12-14); the tokenizer files: Meta's, from RedHatAI/Llama-4-Maverick-17B-128E-Instruct-FP8 at
+# 2d711ab90b3c085135df9c666bd72d3731d1eb89 (tokenizer.json, tokenizer_config.json, chat_template.jinja,
+# special_tokens_map.json, generation_config.json: the same blobs as meta-llama's). 24 slots of 2048 tokens, as in the
+# load test on four H100 (2026-12-15): more slots than its 16 clients, room for its longest request with its response
+# (1,100 tokens). deploy/llamacpp/build.sh is that build's recipe, deploy/llamacpp/tokenizer.sh that fetch.
+IL_LLAMACPP_SERVER=/scratch/$USER/mav-eng/gguf-engine/src/llama.cpp/build-cuda/bin/llama-server
+IL_LLAMACPP_LIBS=/scratch/$USER/mav-eng/gguf-engine/tools/cuda-13.2.2/nvidia/cu13/lib
+IL_LLAMACPP_TOKENIZER=/scratch/$USER/mav-eng/gguf-engine/meta-tok
+IL_LLAMACPP_SLOTS=24
+IL_LLAMACPP_SLOT_TOKENS=2048
+# exchange.sh's engine job with ENGINE=llamacpp: as the load test's, four H100 on the H100 node (16 cores, 96G);
+# not the B300 node, whose jobs were refused the scratch (the GGUF, the build) on 2026-12-15.
+IL_LLAMACPP_NODE=h100-sxm-1
+IL_LLAMACPP_GPUS=4
+IL_LLAMACPP_CORES=16
+IL_LLAMACPP_MEM=96G
+
 # Where the Maverick proofs are made, kept and fetched (tens of GB each; the home holds 100 GiB): on the scratch
 # (1024 GiB), which the proof job's node and the CPU jobs' see; the board's client node has to see it too (the
 # frontend keeps the proofs there).

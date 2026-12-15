@@ -43,6 +43,11 @@
 #   ANCHOR_LOG    required: the anchor log of this board session (one per session, a new one only right after the
 #                 board is restarted); never chosen here
 #   PROMPT        the request's prompt, a literal \n is a newline (default Hi\nAnswer:); {i}: the request's number
+#   ENGINE        the engine job's engine (eng.sbatch's): vllm (default) or llamacpp, llama.cpp's llama-server on the
+#                 site's GGUF (IL_LLAMACPP_*, site.sh); with llamacpp MODEL defaults to the site's
+#                 IL_LLAMACPP_TOKENIZER, ENG_NODE, ENG_GPUS, ENG_CORES and ENG_MEM to its IL_LLAMACPP_NODE, _GPUS,
+#                 _CORES and _MEM, and ENG_WAIT to 600 (the server loads the model before the engine starts: 200 s
+#                 from a cold page cache on four H100, 2026-12-15)
 #   MODEL         the engine's model (default IL_MODEL, site.sh's); TOKENIZER and MODEL_NAME default to it
 #   MODEL_HASH    verify's --model-hash, handed to each proof's check (default llama-2-7b-hf)
 #   ENDPOINT      the API the request goes to: completions (default; the prompt is tokenized as it is, so it must
@@ -52,13 +57,16 @@
 #                 memory vLLM may take (0.3) and vLLM's further engine arguments (none; no comma: sbatch's --export)
 #   ENG_GPUS, ENG_CORES, ENG_MEM    the engine job's GPUs (default TP), cores and memory as sbatch's --mem (default
 #                 eng.sbatch's own)
+#   ENG_NODE      the engine job's node (default submit.sh's: the site's IL_GPU_NODE); compute then reaches the
+#                 engine at that node, at ENGINE_AT's port (the site's, default 8100)
 #   TL, WAIT      start.sh's: the pair's time limit in minutes (default 120, or more as below), seconds to wait for
 #                 /health (300)
 #   ANCHOR_WAIT   seconds each anchor may take (default 300)
 #   COMPUTE_WAIT  seconds after the first anchor for compute's start line, if not there yet (default 120)
 #   ENG_TL        the engine job's time limit in minutes (default 10, or more as below); eng.sbatch's own never
 #                 applies
-#   ENG_WAIT      seconds from the engine's submission to its line with the sampling settings (default 360)
+#   ENG_WAIT      seconds from the engine's submission to its line with the sampling settings (default 360;
+#                 llamacpp 600)
 #   REQ_TIMEOUT   seconds the request may take (default 200); its step may take 10 s more, with REQUESTS above 1
 #                 load.py's job's time in the queue included, and that job's time limit is those in minutes, rounded up
 #   REQUESTS      requests sent at the same moment (default 1; more: load.py once in a CPU job, its records in
@@ -405,8 +413,25 @@ case "$ANCHOR_LOG" in /*) ;; *) ANCHOR_LOG="$PWD/$ANCHOR_LOG" ;; esac
 [ -d "$(dirname "$ANCHOR_LOG")" ] || fail "ANCHOR_LOG=$ANCHOR_LOG: its directory is not there"
 DEFAULT_PROMPT='Hi\nAnswer:'
 PROMPT="${PROMPT:-$DEFAULT_PROMPT}"
-MODEL="${MODEL:-$IL_MODEL}"
+ENG_ENGINE="${ENGINE:-vllm}"    # the engine job's; ENGINE below is compute's (start.sh's): remote
+case "$ENG_ENGINE" in
+  vllm) DEF_MODEL=$IL_MODEL DEF_ENG_WAIT=360 ;;
+  llamacpp)
+    DEF_MODEL=${IL_LLAMACPP_TOKENIZER:-} DEF_ENG_WAIT=600
+    ENG_NODE="${ENG_NODE:-${IL_LLAMACPP_NODE:-}}" ENG_GPUS="${ENG_GPUS:-${IL_LLAMACPP_GPUS:-}}"
+    ENG_CORES="${ENG_CORES:-${IL_LLAMACPP_CORES:-}}" ENG_MEM="${ENG_MEM:-${IL_LLAMACPP_MEM:-}}"
+    [ -n "${MODEL:-$DEF_MODEL}" ] ||
+      fail "ENGINE=llamacpp: neither MODEL nor the site's IL_LLAMACPP_TOKENIZER names the tokenizer files" ;;
+  *) fail "ENGINE=$ENG_ENGINE: the engine job's engine, vllm or llamacpp, please" ;;
+esac
+MODEL="${MODEL:-$DEF_MODEL}"
 case "$MODEL" in *,*) fail "MODEL=$MODEL: a comma would split sbatch's --export" ;; esac
+if [ -n "${ENG_NODE:-}" ]; then                 # compute reaches the engine there, at ENGINE_AT's port
+  [[ $ENG_NODE =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail "ENG_NODE=$ENG_NODE: a node's name, please"
+  PORT=${ENGINE_AT##*:}
+  [ -n "${ENGINE_AT:-}" ] && [ "$PORT" != "$ENGINE_AT" ] || PORT=8100
+  export ENGINE_AT="$ENG_NODE:$PORT"
+fi
 export ENGINE=remote MODEL TOKENIZER="${TOKENIZER:-$MODEL}" MODEL_NAME="${MODEL_NAME:-$MODEL}"
 MODEL_HASH="${MODEL_HASH:-llama-2-7b-hf}" ENDPOINT="${ENDPOINT:-completions}"
 case "$ENDPOINT" in
@@ -435,7 +460,7 @@ export PROVER_WORKERS="${PROVER_WORKERS:-1}"
 if [ -n "$MAV" ]; then export PROVER_KEEP="${PROVER_KEEP:-2}"; fi          # the frontend's own: 8
 ZKP_JOBS="${ZKP_JOBS:-1}"
 ANCHOR_WAIT="${ANCHOR_WAIT:-300}" COMPUTE_WAIT="${COMPUTE_WAIT:-120}"
-ENG_WAIT="${ENG_WAIT:-360}" REQ_TIMEOUT="${REQ_TIMEOUT:-200}" REQUESTS="${REQUESTS:-1}"
+ENG_WAIT="${ENG_WAIT:-$DEF_ENG_WAIT}" REQ_TIMEOUT="${REQ_TIMEOUT:-200}" REQUESTS="${REQUESTS:-1}"
 if [ -z "${VERIFY_N:-}" ]; then PACKET="${PACKET:-1}"
 elif [ -n "${PACKET:-}" ]; then fail "PACKET and VERIFY_N together: verify challenges the one or the other"; fi
 CHECK_CMD="$IL_STACK/deploy/verinf/zkp-verify-job.sh"        # each check in a CPU job of its own, beside verify's
@@ -536,7 +561,8 @@ say "settings: MODEL $MODEL, MODEL_HASH $MODEL_HASH, ENDPOINT $ENDPOINT, PROMPT 
     "REQUESTS $REQUESTS, $CHALLENGE, ZKP_TL $ZKP_TL min, ZKP_TIMEOUT $ZKP_TIMEOUT s, VERIFY_WAIT $VERIFY_WAIT s," \
     "PROVER_WORKERS $PROVER_WORKERS, ZKP_JOBS $ZKP_JOBS, ZKP_VERIFY_TL $CHECK_TL min, ZKP_DRIVER $ZKP_DRIVER," \
     "PROVER_TIMEOUT $PROVER_TIMEOUT s, PROVER_KEEP ${PROVER_KEEP:-8 (the frontend default)};" \
-    "engine job: TP $TP, GPU_MEM $GPU_MEM, ENG_GPUS $ENG_GPUS, ENG_CORES ${ENG_CORES:-eng.sbatch default}," \
+    "engine job: ENGINE $ENG_ENGINE, ENG_NODE ${ENG_NODE:-site.sh IL_GPU_NODE} (ENGINE_AT ${ENGINE_AT:-}), TP $TP," \
+    "GPU_MEM $GPU_MEM, ENG_GPUS $ENG_GPUS, ENG_CORES ${ENG_CORES:-eng.sbatch default}," \
     "ENG_MEM ${ENG_MEM:-eng.sbatch default}, ENGINE_ARGS $ENGINE_ARGS;" \
     "MAX_NEW_TOKENS ${MAX_NEW_TOKENS:-} PACKET_TOKENS ${PACKET_TOKENS:-}; ZKP_WORK ${ZKP_WORK:-}," \
     "PROOF_DIR $PROOF_DIR, VPROOFS $VPROOFS;" \
@@ -590,7 +616,8 @@ done
 # --- 2. the engine -------------------------------------------------------------------------------------------------
 STEP="engine submission"
 ENG_SB=(--parsable -t "$ENG_TL" --gpus="$ENG_GPUS" ${ENG_CORES:+-c "$ENG_CORES"} ${ENG_MEM:+--mem="$ENG_MEM"}
-        --export="ALL,ENGINE=vllm,MODEL=$MODEL,TP=$TP,GPU_MEM=$GPU_MEM,ENGINE_ARGS=$ENGINE_ARGS")
+        ${ENG_NODE:+-w "$ENG_NODE"}
+        --export="ALL,ENGINE=$ENG_ENGINE,MODEL=$MODEL,TP=$TP,GPU_MEM=$GPU_MEM,ENGINE_ARGS=$ENGINE_ARGS")
 say "submit.sh eng.sbatch ${ENG_SB[*]}"
 ENG=$("$IL_STACK/deploy/submit.sh" eng.sbatch "${ENG_SB[@]}"); RC=$?
 ENG=${ENG%%;*}

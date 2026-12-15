@@ -1048,6 +1048,13 @@ def verify(a) -> int:
     most: without an opening that verifies, the most its slot can carry
     (`Verifier.worst_case`); after one, a filled slot's type and REFERENCE
     as opened and the most its payload can carry (`Verifier.worst_payload`).
+    A tunnel packet (one that references nothing) is charged that way too,
+    and passes when its opening verifies: no proof covers it, and none is
+    counted or checked, with --zkp-verify or without; its line says so.
+    (With --zkp-verify its challenge goes to the frontend as any other, the
+    slot's content being known only from the opening; the frontend refuses
+    to export the packet, runs no prover for it, and that refusal is not
+    looked at.)
     Of those challenges, one in a bucket without a certificate of the
     stream is NO CERTIFICATE, one the frontend answers without an opening
     (`NotOpened`) is NOT OPENED, and a filled slot whose opening verified
@@ -1339,7 +1346,10 @@ def verify(a) -> int:
         proof was asked for, what failed if it failed, the charge from what
         its opening showed). The charge is None without an opening that
         verifies, and in the input direction; a filled slot without an
-        accepted proof pays the most its payload can carry. A bucket without
+        accepted proof pays the most its payload can carry. So does a tunnel
+        packet in the output direction, which no proof covers: none is
+        counted for it, and its reply is not looked at past the opening (with
+        --zkp-verify, the frontend's refusal to export it). A bucket without
         a certificate of the stream is not sent to the frontend. With
         --zkp-verify, the reply is the one collected."""
         if cov.certificate(bucket) is None:
@@ -1367,6 +1377,8 @@ def verify(a) -> int:
         if not verified:
             return line, "failed", 0, ("check " if len(failed) == 1 else "checks ") + ", ".join(failed), None
         charge = res["charge"]                                  # the slot's charge; the payload's part comes with the proof
+        if op.dir == P.OUTBOUND and res["reference"] == P.NO_REFERENCE:     # a tunnel packet: charged whole already
+            return f"{line}; a tunnel packet, which no proof covers", "verified", 0, None, charge    # (`Verifier.charge`)
         if zkp is None or op.hit.index is None:
             return line, "verified", 0, None, charge
         accepted, report, u_bits = proof(reply, op, fetched)

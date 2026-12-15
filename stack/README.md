@@ -462,8 +462,8 @@ ilstack compute --engine remote --engine-at 127.0.0.1:8100 --model $M --interloc
 `llama-server`, which is started on its own with the GGUF file and loads the
 model itself; the stack waits for it at `--engine-url` and sends it token
 ids. `--model` then names the directory with the model's tokenizer files,
-which the completion rules come from. The deploy scripts do not start it
-yet.
+which the completion rules come from. `deploy/eng.sbatch` starts it in the
+engine's job (below); by hand:
 
 ```
 llama-server -m <file>.gguf --host 127.0.0.1 --port 8080 -ngl all -np <slots> -c <slots x tokens> --no-context-shift -sps 0
@@ -476,6 +476,22 @@ server kept in the response's slot. For that the server needs more slots
 (`-np`) than there are responses at a time, and `-sps 0`, which stops it
 from handing a slot to another response whose prompt begins alike. `-c` is
 the context of all slots together.
+
+With `ENGINE=llamacpp`, `deploy/eng.sbatch` starts `llama-server` on the
+site's GGUF file with those options (`deploy/llama-server.sh`, the site's
+`IL_LLAMACPP_*` settings in `deploy/site.sh`), then the engine against it,
+and stops the server when the job ends. `deploy/engine-load/` is the
+engine's load test on its own, without the board (its files' headers have
+the settings):
+
+```
+deploy/llamacpp/build.sh <dir>        # once: llama-server built with CUDA, in a CPU job; its last lines: the site's settings
+deploy/llamacpp/tokenizer.sh <dir>    # once: the model's tokenizer files (fetch.sbatch), the site's IL_LLAMACPP_TOKENIZER
+ENGINE=llamacpp MAX_NEW_TOKENS=718 PACKET_TOKENS=359 bash ~/ilstack/stack/deploy/submit.sh eng.sbatch --gpus=4 -c 16 --mem=96G
+deploy/engine-load/books.sh <books>                     # once, where the web is reachable: the texts, not in the repository
+deploy/cpu-job.sh ~/ilstack/env/bin/python deploy/engine-load/requests.py <books> <list>    # the request list
+LOAD_REQUESTS=<list> deploy/submit.sh engine-load/engine-load.sbatch                         # four GPUs by default
+```
 
 ## The node's other traffic
 
@@ -504,8 +520,9 @@ ssh -o ProxyCommand='ilstack tunnel-connect <run directory>/tunnel.sock' <user>@
   a loopback address.
 - `tunnel-connect` ends with status 1 when it could not connect or the
   stream was reset, and says which.
-- Tried against the tests' stand-in for the interlock, with a real ssh and
-  sshd once on one machine. Not yet on the board.
+- Tried against the tests' stand-in for the interlock with a real ssh and
+  sshd on one machine, and on the board with a byte server in place of
+  ssh (`docs/stack_measurements.md`).
 
 ## Ingress box
 

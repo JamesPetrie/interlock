@@ -192,9 +192,9 @@ tried on the test stand-in, not on the board (`verinf_open_points.md`,
 Status 2026-12-15: the engine for Maverick is llama.cpp on the proof's own
 4-bit file (Peter's decision; it served the file on four H100 and its
 tokens are the proof copy's first choice at nearly every position), the
-model is enrolled, and the first full proof is made: a real response of
-1,127 tokens with its request, on one H100, by VerInf's plain driver
-without our claims (`verinf_open_points.md`, 17.4 and 17.6). Next on the
+model is enrolled, and the first full proof is made and verified: a real
+response of 1,127 tokens with its request, on one H100, by VerInf's plain
+driver without our claims (`verinf_open_points.md`, 17.4 and 17.6). Next on the
 stack's side is a load test under realistic load. Peter, 2026-12-15: a mix
 of context lengths, weighted towards the long ones, and no longer than
 what we can prove. A proof covers the request and the response up to the
@@ -307,8 +307,10 @@ For the real experiment all traffic of the node that runs the model goes
 through the interlock (Peter, 2026-12-15). The design is proposed for the
 specification in PR 55. A prototype of the tunnel is in the working tree
 (`ilstack/tunnel.py`, off unless asked for; its use is in the stack's
-README). It has run against the tests' stand-in for the interlock, once
-with a real ssh and sshd on one machine, and not on the board.
+README). It has run against the tests' stand-in for the interlock with a
+real ssh and sshd on one machine, and on the board with a byte server in
+place of ssh: the image on the board passes the tunnel's packets both
+ways (`stack_measurements.md`, The node's other traffic).
 
 - **An SSH connection through the interlock** carries everything that is
   not inference. Its bytes ride in our packets; the interlock does not
@@ -349,9 +351,10 @@ with a real ssh and sshd on one machine, and not on the board.
   (Peter: "it should reference all 0s, I want to keep the self-reference
   for inference requests"). The interlock's rule on references passes
   that value in both directions as it is (the RTL in this tree, read by
-  me); the verifier takes it as no reference, so a challenged tunnel
-  packet opens with nothing referenced, no proof is asked for it, and it
-  is charged the most a payload can carry. The position in the stream is
+  me; the image on the board, by the run of 2026-12-15); the verifier
+  takes it as no reference, so a challenged tunnel packet opens with
+  nothing referenced, no proof is asked for it, and it is charged the
+  most a payload can carry. The position in the stream is
   a counter in the payload, since a repeated packet gets a new ID.
 - **The prototype, where it goes beyond what is decided above** (my
   choices and the coding agent's, 2026-12-15; Peter's to overrule):
@@ -377,8 +380,12 @@ with a real ssh and sshd on one machine, and not on the board.
     user; TCP only when asked for.
   - The payload's form (a header ahead of the bytes: flags, the stream,
     the counters) is described in the module's header. It goes into the
-    packets doc once that draft is reviewed (PR 50) and the design is
-    settled (PR 55).
+    packets doc, and the charge of a challenged tunnel packet into the
+    verifier doc, once those drafts are reviewed (PRs 50 and 51) and the
+    design is settled (PR 55).
+  - `verify` charges a challenged tunnel packet whole by itself, with or
+    without the ZKP hook, and counts it as passed when its opening
+    verifies; no proof is counted or checked for it.
   - An independent agent reviewed it three times; what it found is
     fixed, and the stack's tests pass with the tunnel in (my run).
 - **Every other path of the node is closed by the cluster's admins**

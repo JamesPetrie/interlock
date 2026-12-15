@@ -460,12 +460,13 @@ def test_listen_main_says_what_is_missing(monkeypatch, capsys):
 
 class Frontend(http.server.ThreadingHTTPServer):
     """A stand-in for the frontend's API with the mock engine: the mock's answer, /health's counters; a completion's
-    prompt reversed (`prompts`: those it got). `wrong`: a prompt prefix it answers with another text."""
+    prompt reversed (`prompts`: those it got; `chats`: the chat requests' bodies). `wrong`: a prompt prefix it answers
+    with another text; `delay`: seconds before each chat answer."""
     daemon_threads = True
 
     def __init__(self, port: int = 0, key: str = "apikey"):
         super().__init__(("127.0.0.1", port), FrontendHandler)
-        self.key, self.wrong, self.requests, self.prompts = key, None, 0, []
+        self.key, self.wrong, self.requests, self.prompts, self.chats, self.delay = key, None, 0, [], [], 0.0
         self.health = {"status": "ok", "frontend": {"completions": 3, "lost": 0, "certificates_mismatched": 0},
                        "clock": {"locked": True, "syncs": 1000}}
         threading.Thread(target=self.serve_forever, daemon=True).start()
@@ -503,6 +504,8 @@ class FrontendHandler(http.server.BaseHTTPRequestHandler):
             self.server.prompts.append(req["prompt"])
             return self.reply(200, {"choices": [{"text": req["prompt"][::-1], "finish_reason": "length"}],
                                     "usage": {"completion_tokens": 400}})
+        self.server.chats.append(req)
+        time.sleep(self.server.delay)
         content = req["messages"][0]["content"]
         text = ("<user>" + content)[::-1]
         if self.server.wrong and content.startswith(self.server.wrong):
@@ -520,8 +523,9 @@ def frontend():
 
 def load(tmp_path, *args, **extra):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("IL_", "TAP_"))}
-    return subprocess.run([sys.executable, os.path.join(DEPLOY, "load.py"), *args], env=dict(env, **extra),
-                          capture_output=True, text=True, timeout=60)
+    env = {k: v for k, v in dict(env, **extra).items() if v is not None}
+    return subprocess.run([sys.executable, os.path.join(DEPLOY, "load.py"), *args], env=env, capture_output=True,
+                          text=True, timeout=60)
 
 
 def test_load_py_once_sends_its_requests_at_once_unchecked(tmp_path, frontend):
@@ -557,6 +561,95 @@ def test_load_py_once_to_the_chat_api_sends_the_prompt_as_a_user_message(tmp_pat
     for r in recs:
         assert (r["status"], r["finish_reason"], r["tokens"]) == (200, "stop", 1007)
         assert r["sha256"] == hashlib.sha256(f"<user>Q{r['i']}"[::-1].encode()).hexdigest()
+
+
+def mix_list(path, lens=(100, 200, 300, 400, 500, 600, 700, 800), base=(150, 250)):
+    """A list as requests.py writes it: baseline rows, then set level0, each with its own content."""
+    rows = [("baseline", j, n) for j, n in enumerate(base)] + [("level0", j, n) for j, n in enumerate(lens)]
+    with open(path, "w") as f:
+        for k, (st, j, n) in enumerate(rows):
+            f.write(json.dumps({"set": st, "j": j, "total": n + 359 * (1 + k % 2), "response": 359 * (1 + k % 2),
+                                "request_len": n, "book": "pg1", "para": k, "ask": 0,
+                                "content": f"text {st} {j}\n\nWrite on.", "ids": [1] * n}) + "\n")
+    return [{"set": st, "j": j, "request_len": n, "content": f"text {st} {j}\n\nWrite on."} for st, j, n in rows]
+
+
+def test_load_py_mix_sends_the_lists_requests_in_its_order(tmp_path, frontend):
+    """mix: closed-loop clients take the list's requests in its order, shared, each its content as one user message
+    (no max_tokens: the deployment's response length); a request whose tokens with that response do not fit the slot's
+    is skipped and counted; the list's response field is not used; the text not checked, its sha256 recorded."""
+    (tmp_path / "api.key").write_text("apikey\n")
+    lst, out = tmp_path / "list.jsonl", tmp_path / "load.jsonl"
+    rows = mix_list(lst)
+    common = ["--url", frontend.url, "--keys", str(tmp_path), "--out", str(out)]
+    done = load(tmp_path, *common, "mix", "M", "2", "5", str(lst), "--set", "level0", "--response-tokens", "359",
+                "--slot-tokens", "1000")
+    assert done.returncode == 0, done.stderr
+    fits = [r for r in rows if r["set"] == "level0" and r["request_len"] <= 641]
+    assert sorted(c["messages"][0]["content"] for c in frontend.chats) == sorted(r["content"] for r in fits)
+    assert all(c == {"messages": [{"role": "user", "content": c["messages"][0]["content"]}]} for c in frontend.chats)
+    recs = [json.loads(line) for line in out.read_text().splitlines()]
+    assert sorted(r["j"] for r in recs) == [r["j"] for r in fits]
+    for c in (0, 1):                                    # each client's requests later in the shared order
+        js = [r["j"] for r in recs if r["client"] == c]
+        assert js == sorted(js) and [r["i"] for r in recs if r["client"] == c] == list(range(len(js)))
+    for r in recs:
+        row = next(x for x in fits if x["j"] == r["j"])
+        assert (r["phase"], r["set"], r["request_len"], r["status"], r["finish_reason"], r["tokens"]) == (
+            "M", "level0", row["request_len"], 200, "stop", 1007)
+        assert r["sha256"] == hashlib.sha256(("<user>" + row["content"])[::-1].encode()).hexdigest()
+        assert "text_ok" not in r
+    assert done.stderr.startswith('phase M: 6 requests, ok 6, status {"200": 6}, text mismatches 0, ')
+    assert (f"; list {lst} set level0: 8 requests, 2 skipped (with 359 response tokens over the slot's 1000), used up; "
+            "client CPU ") in done.stderr
+    # all sets, the deployment's MAX_NEW_TOKENS and the site's slot tokens from the environment; out of time
+    frontend.chats.clear()
+    frontend.delay = 0.3
+    done = load(tmp_path, *common, "mix", "T", "1", "0.5", str(lst), MAX_NEW_TOKENS="718", IL_LLAMACPP_SLOT_TOKENS="1000")
+    assert done.returncode == 0, done.stderr
+    sent = [c["messages"][0]["content"] for c in frontend.chats]
+    fits = [r["content"] for r in rows if r["request_len"] <= 282]
+    assert 1 <= len(sent) < len(fits) and sent == fits[:len(sent)]
+    assert (f"; list {lst}: 10 requests, 6 skipped (with 718 response tokens over the slot's 1000), "
+            f"{len(fits) - len(sent)} not sent; ") in done.stderr
+    # a request not answered with 200: exit 1
+    frontend.delay, frontend.key = 0.0, "other"
+    done = load(tmp_path, *common, "mix", "K", "1", "5", str(lst), "--response-tokens", "1", "--slot-tokens", "1000")
+    assert done.returncode == 1 and done.stderr.startswith('phase K: 10 requests, ok 0, status {"401": 10}, ')
+
+
+def test_load_py_mix_refuses_before_sending(tmp_path, frontend):
+    """mix: a URL of no chat API, no response length or slot tokens, a list that is not there or not requests.py's,
+    none of its requests fitting: one line, nothing sent."""
+    (tmp_path / "api.key").write_text("apikey\n")
+    lst = tmp_path / "list.jsonl"
+    mix_list(lst)
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text(lst.read_text().splitlines()[0] + "\n" + json.dumps({"set": "x", "prompt": "p"}) + "\n")
+    common = ["--url", frontend.url, "--keys", str(tmp_path)]
+    fit = ["--response-tokens", "359", "--slot-tokens", "1000"]
+    for args, extra, why in (
+            (["--url", frontend.url.replace("/chat/", "/"), "mix", "A", "1", "1", str(lst), *fit], {},
+             f"--url {frontend.url.replace('/chat/', '/')} is no chat API (.../chat/completions): the list's requests "
+             "are chat messages"),
+            (["mix", "A", "1", "1", str(lst), "--slot-tokens", "1000"], {"MAX_NEW_TOKENS": None},
+             "no --response-tokens and no MAX_NEW_TOKENS: the deployment's response length"),
+            (["mix", "A", "1", "1", str(lst), "--response-tokens", "359"], {},
+             "no --slot-tokens and no IL_LLAMACPP_SLOT_TOKENS: the tokens a request with its response has"),
+            (["mix", "A", "1", "1", str(lst), "--response-tokens", "1k", "--slot-tokens", "1000"], {},
+             "--response-tokens 1k is not a whole number above zero"),
+            (["mix", "A", "0", "1", str(lst), *fit], {}, "CLIENTS and SECONDS above zero, please"),
+            (["mix", "A", "1", "1", str(tmp_path / "none"), *fit], {},
+             f"the list: No such file or directory: {tmp_path / 'none'}"),
+            (["mix", "A", "1", "1", str(bad), *fit], {}, f"{bad}:2 is no request of requests.py's list (content, "
+                                                         "request_len)"),
+            (["mix", "A", "1", "1", str(lst), "--set", "level0", "--response-tokens", "1000", "--slot-tokens", "1000"],
+             {}, f"no request of {lst} set level0 fits: 8 with 1000 response tokens over the slot's 1000"),
+            (["mix", "A", "1", "1", str(lst), "--set", "level9", *fit], {},
+             f"no request of {lst} set level9 fits: 0 with 359 response tokens over the slot's 1000")):
+        done = load(tmp_path, *common, *args, **extra)
+        assert (done.returncode, done.stdout, done.stderr) == (1, "", f"load.py: mix: {why}\n"), args
+    assert frontend.requests == 0
 
 
 def test_load_py_sends_checks_and_summarises(tmp_path, frontend):
@@ -945,9 +1038,25 @@ def test_exchange_sh_passes_the_engine_jobs_and_the_requests_settings(tmp_path, 
 
 
 @pytest.mark.parametrize("given, said", [
-    ({}, "; engine job: TP 1, GPU_MEM 0.3, ENG_GPUS 1, ENG_CORES eng.sbatch default, ENG_MEM eng.sbatch default, ENGINE_ARGS ;"),
+    ({}, "; engine job: ENGINE vllm, ENG_NODE site.sh IL_GPU_NODE (ENGINE_AT ), TP 1, GPU_MEM 0.3, ENG_GPUS 1, "
+         "ENG_CORES eng.sbatch default, ENG_MEM eng.sbatch default, ENGINE_ARGS ;"),
     ({"TP": "4", "ENG_GPUS": "8", "GPU_MEM": "1", "ENGINE_ARGS": "a=1 b=x"},
-     "; engine job: TP 4, GPU_MEM 1, ENG_GPUS 8, ENG_CORES eng.sbatch default, ENG_MEM eng.sbatch default, ENGINE_ARGS a=1 b=x;"),
+     "; engine job: ENGINE vllm, ENG_NODE site.sh IL_GPU_NODE (ENGINE_AT ), TP 4, GPU_MEM 1, ENG_GPUS 8, "
+     "ENG_CORES eng.sbatch default, ENG_MEM eng.sbatch default, ENGINE_ARGS a=1 b=x;"),
+    ({"ENGINE": "llamacpp", "IL_LLAMACPP_TOKENIZER": "/tok", "IL_LLAMACPP_NODE": "gpu-7", "IL_LLAMACPP_GPUS": "4",
+      "IL_LLAMACPP_CORES": "16", "IL_LLAMACPP_MEM": "96G", "ENGINE_AT": "gpu-0:8100"},
+     "; engine job: ENGINE llamacpp, ENG_NODE gpu-7 (ENGINE_AT gpu-7:8100), TP 1, GPU_MEM 0.3, ENG_GPUS 4, "
+     "ENG_CORES 16, ENG_MEM 96G, ENGINE_ARGS ;"),
+    ({"ENGINE": "llamacpp", "IL_LLAMACPP_TOKENIZER": "/tok", "IL_LLAMACPP_NODE": "gpu-7", "IL_LLAMACPP_GPUS": "4",
+      "ENG_NODE": "gpu-8", "ENG_GPUS": "2", "ENG_CORES": "12", "ENGINE_AT": "gpu-0"},
+     "; engine job: ENGINE llamacpp, ENG_NODE gpu-8 (ENGINE_AT gpu-8:8100), TP 1, GPU_MEM 0.3, ENG_GPUS 2, "
+     "ENG_CORES 12, ENG_MEM eng.sbatch default, ENGINE_ARGS ;"),
+    ({"ENG_NODE": "gpu-9", "ENGINE_AT": "gpu-0:8200"}, "; engine job: ENGINE vllm, ENG_NODE gpu-9 (ENGINE_AT gpu-9:8200), "
+                                                       "TP 1,"),
+    ({"ENGINE": "mock"}, "FAILED at settings: ENGINE=mock: the engine job's engine, vllm or llamacpp, please"),
+    ({"ENGINE": "llamacpp"}, "FAILED at settings: ENGINE=llamacpp: neither MODEL nor the site's IL_LLAMACPP_TOKENIZER "
+                             "names the tokenizer files"),
+    ({"ENG_NODE": "gpu-1,gpu-2"}, "FAILED at settings: ENG_NODE=gpu-1,gpu-2: a node's name, please"),
     ({"TP": "8", "ENG_GPUS": "4"}, "FAILED at settings: ENG_GPUS=4: fewer GPUs than the engine's tensor-parallel size "
                                    "TP (8)"),
     ({"GPU_MEM": "30"}, "FAILED at settings: GPU_MEM=30: a share above 0, at most 1, please (e.g. 0.9)"),
@@ -959,13 +1068,33 @@ def test_exchange_sh_passes_the_engine_jobs_and_the_requests_settings(tmp_path, 
     ({"ENDPOINT": "responses"}, "FAILED at settings: ENDPOINT=responses: completions or chat, please"),
 ])
 def test_exchange_sh_takes_its_engine_jobs_settings(tmp_path, given, said):
-    """The engine job's settings in the settings line, or a refusal."""
+    """The engine job's settings in the settings line, or a refusal; with ENGINE=llamacpp the site's IL_LLAMACPP_*
+    for the job, those given over them, and ENG_WAIT 600 s; ENG_NODE moves ENGINE_AT's host there, its port kept."""
     last, settings = exchange_settings(tmp_path, **given)
     if said.startswith("FAILED"):
         assert (last, settings) == (said, [])
     else:
         assert last == "FAILED at mac key: keygen exit 1: " and len(settings) == 1, (last, settings)
         assert said in settings[0] and ", MODEL_HASH llama-2-7b-hf, ENDPOINT completions, PROMPT " in settings[0]
+        llamacpp = given.get("ENGINE") == "llamacpp"
+        assert settings[0].count(f"ENG_TL {14 if llamacpp else 10} min, ENG_WAIT {600 if llamacpp else 360} s,") == 1
+        assert ("settings: MODEL /tok," if llamacpp else "settings: MODEL " + os.path.join(
+            os.environ["HOME"], "models", "Llama-2-7b-hf") + ",") in settings[0]
+
+
+def test_exchange_sh_with_the_llamacpp_engine(tmp_path):
+    """ENGINE=llamacpp: the engine job submitted with ENGINE=llamacpp and the tokenizer files as MODEL, the site's
+    GPUs, cores, memory and node; compute (start.sh: ENGINE=remote) with the same MODEL, reaching the engine at that
+    node; ENG_TL from ENG_WAIT's 600 s."""
+    start = EXCHANGE_START + 'echo "$ENGINE $ENGINE_AT $MODEL $TOKENIZER" > "$IL_RUN/start.env"\n'
+    rc, progress = exchange(tmp_path, start=start, STANDIN_VERIFY="pass", ENGINE="llamacpp", IL_LLAMACPP_TOKENIZER="/tok",
+                            IL_LLAMACPP_NODE="gpu-7", IL_LLAMACPP_GPUS="4", IL_LLAMACPP_CORES="16", IL_LLAMACPP_MEM="96G",
+                            ENGINE_AT="gpu-0:8100")
+    assert rc == 0, progress
+    assert calls(tmp_path, "submit.sh") == [["submit.sh", "eng.sbatch", "--parsable", "-t", "14", "--gpus=4", "-c", "16",
+                                             "--mem=96G", "-w", "gpu-7",
+                                             "--export=ALL,ENGINE=llamacpp,MODEL=/tok,TP=1,GPU_MEM=0.3,ENGINE_ARGS="]]
+    assert (tmp_path / "run" / "start.env").read_text() == "remote gpu-7:8100 /tok /tok\n"
 
 
 def test_exchange_sh_says_why_verify_did_not_run(tmp_path):
