@@ -179,7 +179,8 @@ B300 (`verinf_open_points.md`, 17.2 and 17.5; `stack_measurements.md`,
 Proofs). The FP8 copy is on the cluster, fetched with the login Peter placed
 there and checked against the hub's hashes, and its engine test passed on
 two B300 with Peter's go: vLLM loads the model and answers a request the
-same way twice. Its rate with many requests at a time is not measured, and
+same way twice. The engine stays on two B300; no run on eight H100 is made
+(Peter, 2026-12-15). Its rate with many requests at a time is not measured, and
 nothing of Maverick has gone through the board yet. Without a GPU, the
 check of a Maverick proof was built and tried on the toy model's proof,
 and the scripts of a run were taught a Maverick challenge's length. At
@@ -187,6 +188,23 @@ upstream's times such a challenge takes longer than a board session lasts.
 It needs the board only up to its second anchor: read in the code, and
 tried on the test stand-in, not on the board (`verinf_open_points.md`,
 17.4).
+
+Status 2026-12-15: the engine for Maverick is llama.cpp on the proof's own
+4-bit file (Peter's decision; it served the file on four H100 and its
+tokens are the proof copy's first choice at nearly every position), the
+model is enrolled, and the first full proof is made: a real response of
+1,127 tokens with its request, on one H100, by VerInf's plain driver
+without our claims (`verinf_open_points.md`, 17.4 and 17.6). Next on the
+stack's side is a load test under realistic load. Peter, 2026-12-15: a mix
+of context lengths, weighted towards the long ones, and no longer than
+what we can prove. A proof covers the request and the response up to the
+challenged packet, so that limit is on the two together, and a request has
+to leave room for its response. The day's length tests put the limit at
+about 1,100 tokens on an H100 (17.4); longer proofs need a B300 and are
+untried. The first load test, the engine alone on four H100 with request
+and response capped at 1,100 tokens together, has Peter's go of that day.
+Still ahead after it: the same load through the board, and a proof with
+our claims for a packet the stack served.
 
 ## Not built yet
 
@@ -281,3 +299,64 @@ tried on the test stand-in, not on the board (`verinf_open_points.md`,
   ([The verifier](verifier_draft.md#the-verifier)).
 - **Log retention.** The log keeps everything; nothing ages out with the
   challenge window.
+
+### The node's other traffic
+
+For the real experiment all traffic of the node that runs the model goes
+through the interlock (Peter, 2026-12-15). Not built; a reading study of
+that day is behind the figures, none of them tried.
+
+- **An SSH connection through the interlock** carries everything that is
+  not inference. Its bytes ride in our packets; the interlock does not
+  look at payloads, so no gateware change is needed (the study's reading
+  of the RTL in this tree).
+- **Its slots are scheduled and rare:** for example one outbound slot a
+  second, announced with a fill probability (Peter's example: P = 0.5,
+  one bit a second). The slot's content is charged apart from that: no
+  proof covers it, so a filled slot costs the largest payload. The
+  channel is then nearly free to have and dear to use, and it stays
+  silent during the measured part of a run.
+- **Response slots are offered with a fixed probability** while a request
+  is outstanding (Peter, 2026-12-15), as the first form of the response
+  scheduling under Challenges and proofs.
+- **First carrier: a byte pipe on the stack's own messages** (Peter,
+  2026-12-15: "the byte pipe option with no admin involvement sounds good
+  for experimenting"; "can't we just use the existing stack?"). The
+  tunnel's bytes travel as messages on the stack's own send path. Until
+  scheduling exists compute sends a tunnel packet whenever it has bytes
+  (Peter: "the compute side can just send ssh packets at any time now";
+  "the 1/s constraint is only needed when scheduling is in place"); in
+  the final form the frontend asks for the node's next packet through the
+  schedule packet. A tunnel packet takes the slot that is least likely to
+  be lost (Peter), which by the pacer's design is the first of a bucket
+  (loss by slot not looked up). Bytes into the node are not confirmed:
+  the frontend sees from the sync, and for a whole interval from its
+  certificate, that the interlock did not take something of its own and
+  repeats; compute speaks only when it sees a gap in the numbering
+  (Peter, who expects loss between the interlock and compute to be
+  rare). It first gives the frontend time to notice the loss and repeat
+  by itself, and asks for a re-send only after a timeout (Peter). The
+  same holds out of the node (Peter: "why not just use the same mechanism
+  on the other direction?"): compute repeats by itself only what the sync
+  shows as lost, and the frontend asks for a re-send when it sees a gap
+  or a certificate whose outbound digest its log does not reproduce,
+  which also catches a lost last packet. The reference field marks what
+  belongs to the stream: a tunnel packet's reference is all zeros
+  (Peter: "it should reference all 0s, I want to keep the self-reference
+  for inference requests"). The interlock's rule on references passes
+  that value in both directions as it is (the RTL in this tree, read by
+  me); the verifier has to learn that it means no reference. The position
+  in the stream is a counter in the payload, since a repeated packet gets
+  a new ID. A
+  prototype is being written by a coding agent; nothing of it is reviewed
+  or pushed.
+- **Every other path of the node is closed by the cluster's admins**
+  (Peter: "we'll get the admins set that up"): the engine has to run on
+  the node behind the interlock, and what the node reads from shared
+  storage today has to be on its own disk. The list of what to ask them
+  for is not written up yet.
+- **Open:** whether the carrier for the real experiment stays the byte
+  pipe or becomes a network device made by the admins, with the kernel's
+  TCP on it; how to reach the node when the board or compute is down,
+  since such a path bypasses the interlock and is charged while it is
+  connected.

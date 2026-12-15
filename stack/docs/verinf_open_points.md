@@ -599,7 +599,7 @@ made it. List of 2026-12-03, continued on 2026-12-04.
 | 82 | The drawn run's `ilstack verify` used up our user's memory allowance on the login node, and everything of ours there crawled. Run `ex1209c` (2026-12-09): `verify -n 40000` with `--zkp-verify`, started by `exchange.sh` on `vcf-login-0`. The node gives each user's slice two cores and 3 GB (`memory.high`; `memory.max` 4 GB; no swap). Ours peaked at 3524 MB, with 827,145 `high` events and 143 minutes of memory stall on the slice's own counter; a login took five minutes and each command in it minutes more (the node's `/proc/pressure` and the slices' cgroup files, read by me over one session, 12:27 to 12:48 UTC). Peter, while out: "I'm worried we make the login node useless for other users as well, please check and fix if that is the case". | **For the other users: the figures say no.** Over the five minutes in which our slice stood at 75 % memory pressure, five other users' slices and the system slice stood at 0.00, with totals of seconds since the node's start. A sixth user's slice stands at its own 3 GB limit with a steady 25 %, before and after our stop; a slice is charged its own memory only (my reading of the accounting, not tested). The node-wide figure (88 % of the time some task stalled on memory) reads like a stalled node and misled me at first: it counts stalled tasks wherever they are, and fell to 48 % when ours went. CPU pressure on the node was 1 %; a listing and a write in the home took milliseconds. **For us: the run was lost.** I stopped it: TERM to `exchange.sh` at 12:36:25 UTC, its finish trap done at 12:43:43 (the pair stopped, no job of ours left in the queue, the run's line `FAILED at verify: stopped by TERM`). A fresh login took 3 s at 12:46; our slice was at 94 MB with no pressure at 12:48. | **Not shown: what in `verify` held the memory.** Its size was never read. That it was `verify` follows from the slice falling from its peak to 20 MB as `verify` ended, with no other large process of ours, and from the node's free memory rising by 3.4 GB with its page cache unchanged. The proofs are not it: `verify` writes a download to its file in pieces. My suspect: with `--zkp-verify` every challenge is sent before any reply is waited for, and each reply is held until its turn. **What the run's records show** (the frontend's output, the exchange log and the accounting, read by me): `verify` never got past sending. 28,672 of the 40,000 challenges reached the frontend, 25,876 of them in the first two and a half minutes (up to 12,079 a minute), then 382 in a minute, then tens, five a minute at the end; the fall at 10:02 UTC is where I place the allowance being reached (inferred). The frontend answered every one, its loop's longest stall 11 ms. `verify` asked for no challenge's state and for no proof, printed no challenge line and started no check. Six of the sent draws held a response packet (3.1 expected: 138 packets among 1,280,000 positions), one position twice, and the frontend's prover command made all ten proofs in GPU jobs, 4 h 19 min of GPU time; each job's own check accepted its proof, and `verify` fetched none. So the run gave the proofs' times, sizes and U ([stack_measurements.md](stack_measurements.md), Proofs, run `ex1209c`) and no verdict. Two more things to mend in `verify` with the memory: it collects no reply before its last challenge is sent, and a position drawn twice is proven twice (four of the ten jobs). Mended the same day (mine, software; a coding agent's change, the diff read and the suite run by me, the figures the agent's on the tests' stand-in). `verify` kept every challenge's reply until its line was printed, and a reply carries a digest for every bucket of its certificate: about 113 KB each with a thousand buckets, 1.19 GB at 10,000 draws, so about 4.6 GB at 40,000. A reply that comes whole, with no proof to wait for, is now checked as it comes and only its outcome kept: 44 MB at 40,000 draws. A position drawn again is challenged once and proven once, and each of its draws stays a line and a count of its own. Left as it is: no proof is collected before the first pass of sending ends. With no reply held that pass takes a minute or two against a proof's quarter of an hour, and the path goes with Proofs outside the frontend ([stack_milestones.md](stack_milestones.md)). The call was mine too: the 40,000 draws were sized for the chance of landing on packets, not for what `verify` holds, and `verify` ran on the login node (Peter, the same day: "yeah, please don't run any intensive task on the login"). No second drawn run on this cluster: at the new location `verify` goes into a CPU job first. **In CPU jobs, the same day** (mine, software; a coding agent's change, the diff read and its tests run by me): `deploy/cpu-job.sh` runs a command in a Slurm CPU job of its own and passes its output and exit status on, and `deploy/rehearse.sh` runs its four load phases and its `verify` through it. Run once on this cluster before the shutdown (run `rc1209`, [stack_measurements.md](stack_measurements.md), Timing): `done`, five jobs, each started at once. A job's ways to fail (out of time, out of memory, a stop by a signal) are covered by tests against stand-ins for srun and scancel only. `deploy/exchange.sh` got the same minutes before the shutdown: its `verify`, drawn or on one packet, and its requests side by side each in a CPU job, and each proof's check always in a job (the setting `ZKP_CHECK` is gone). Not run: an exchange needs the engine's GPU job, and the cluster closed minutes later. What it rests on was tried in the last minutes, with two jobs of a few seconds: a job submitted from inside a CPU job ran as a job of its own beside it, with the environment of the outer one, as a check started by `verify` in its job would. |
 | 83 | The example exchange shows the bound's minimum and nothing else: every token of `ex1209b`'s response pays one unit of the log table, so each of its packets comes to the same U (point 6). Peter, 2026-12-09, first asked for an example "where at least a few tokens flip naturally between the workload and the proof", then: "close tokens are also good, just not have the same minimum charge for each token in the example", and that the example be a response of several packets with the proof "on a packet other than the first". | Run `pp1209` scored eight greedy responses position by position without a proof or the board ([stack_measurements.md](stack_measurements.md), Proofs; the tool is `stack/deploy/verinf/zkp-positions.py`). Inside a list of numbers nearly every token is at the minimum. What is above it sits where compute fills the last packet after the answer's end (full-length packets only; the frontend cuts the client's text at the end): there the model writes on freely, with close calls and a few flips. So nothing in the engine has to be forced (Peter's question: "can't we force the model to go on?"): a response that ends inside its last packet is the example. | The example: `Count from 35 to 900. Write every number on one line, separated by commas.`, three packets, the challenge on the third (the assistant's proposal; Peter: "yes, soounds good"). By `pp1209` its packets come to 8.34, 8.09 and 19.63 bits, if the board run writes the same tokens: at one exact tie the engine's token depends on its batch. Run `ex1209d` (2026-12-09, through the board, the last run on this cluster): the board run wrote the same tokens (the proof logs' token hashes equal those of `pp1209`'s tokens, worked out by me), and the third packet came out VERIFIED on two accepted proofs with U 19.6342 bits over its 359 tokens, 871 units where the minimum is 359; `pp1209`'s position-by-position figures are this packet's ([stack_measurements.md](stack_measurements.md), Proofs). |
 | 84 | The engine and VerInf's prover on Beta 2's GPU node, without the board (2026-12-10, run `gpu-b2`; Peter: "can we do GPU testing without the FPGA?", and to one GPU on `b300-cc-1` for up to an hour: "yes"). The node has Python 3.14 only, B300 GPUs, gcc 15 and no CUDA compiler, and the old home's environments (Python 3.12) do not carry over. Three things stood in the way, none of them in the stack's code or in VerInf's. **(a) The engine:** on the B300 vLLM uses FlashInfer's attention and builds its kernel in the warm-up, which needs a CUDA compiler: `RuntimeError: Could not find nvcc and default cuda_home='/usr/local/cuda' doesn't exist` (job 1405). **(b) VerInf's environment from its unpinned requirements** gets torch 2.15, whose headers refuse the `-std=c++17` that VerInf builds its kernels with: `#error C++20 or later compatible compiler is required to use ATen.` **(c) The CUDA compiler from wheels,** as at Beta 1, needs its companions at its own version (`nv/target: No such file or directory` without `nvidia-cuda-cccl`; `nvidia-nvvm` had come in at 13.5 beside a compiler at 13.0) and a link `libcudart.so` to `libcudart.so.13` in the toolkit's `lib` (`ld: cannot find -lcudart`); Beta 1's environment had that link too. | Without (a) no engine at such a location, without (b) and (c) no proof. (a) shows only in a GPU job. (b) and (c) show without one: VerInf's kernels build on CPU, which is how the test agent found them before any GPU time was spent. | **Done at Beta 2 (the test agent's work; the environment listings, the clone's state and the results read by me).** (a) FlashInfer's precompiled kernels in the stack's environment, installed without a GPU (`stack/README.md`; the site's freeze file). (b) torch at 2.13.0 in VerInf's environment, the version this commit proved with at Beta 1. (c) The toolkit wheels (`nvidia-cuda-nvcc`, `-crt`, `-cccl`, `nvidia-nvvm`) at 13.0 and the link made by hand; `IL_CUDA_HOME` in the site file. VerInf's clone is unchanged (`4e782d2`, clean); its verify command was built there with a Rust toolchain in the home. **Result ([stack_measurements.md](stack_measurements.md), Proofs, 2026-12-10):** the engine wrote `ex1209b`'s 1077 tokens token for token, and the proof of the first 718 was accepted with `ex1209b`'s U to the last digit. Proving took about half as long again as on the H100, with three times the GPU memory; not explained. **For the ZKP people:** (b). (c) is the location's: VerInf's README asks for nvcc on the PATH, and a node without a toolkit gets one from wheels. **Not in the repo:** the steps of VerInf's environment beyond this row; the scripts as run are with the run's records. |
-| 85 | The same proof on an H100 node at Beta 2, to tell the node from the software (2026-12-11, run `gpu-h100`; Peter, to one GPU on `h100-sxm-1`: "yep, you can try the h100"). Finding 84's proof had come from a new node type and a new software set at once. On the H100 node, with the same clone, environment and entries, it proved in the time and the memory of Beta 1's H100 ([stack_measurements.md](stack_measurements.md), Proofs, 2026-12-11). On the way: VerInf builds its kernels for the GPU type of the node (`-arch=sm_…` from the card's compute capability; `prover/cuda_primitives.py` and `prover/kquant_cuda.py`, read by me), and our proof job kept them in one directory whatever the node. | On the B300 node a proof takes two thirds more proving time and three times the memory on the card. With one kernel directory, jobs on two GPU types would rebuild each other's kernels (my reading of torch's build cache, not tried: the test agent gave the H100 run a directory of its own). | **Read by me:** the proof's log, the chain's log and the accounting. **Not shown:** why the B300 proves slower. Its memory is likely VerInf's weight cache, which takes a share of the memory that is free on the card (0.4 by default, `LIGERO_WEIGHT_CACHE_GPU_FRACTION` in `prover/core.py`), so a larger card shows a larger peak; no other value tried. **Built 2026-12-11** (mine, software; a coding agent's change, the diff read by me, the suite passes in the agent's run, the scripts' tests run by me): the proof jobs have a node setting of their own, `IL_ZKP_NODE` (unset: the engine's node), which Beta 2's site file sets to the H100 node, and they keep their kernels in a directory per GPU type. Not run in a GPU job yet. |
+| 85 | The same proof on an H100 node at Beta 2, to tell the node from the software (2026-12-11, run `gpu-h100`; Peter, to one GPU on `h100-sxm-1`: "yep, you can try the h100"). Finding 84's proof had come from a new node type and a new software set at once. On the H100 node, with the same clone, environment and entries, it proved in the time and the memory of Beta 1's H100 ([stack_measurements.md](stack_measurements.md), Proofs, 2026-12-11). On the way: VerInf builds its kernels for the GPU type of the node (`-arch=sm_…` from the card's compute capability; `prover/cuda_primitives.py` and `prover/kquant_cuda.py`, read by me), and our proof job kept them in one directory whatever the node. | On the B300 node a proof takes two thirds more proving time and three times the memory on the card. With one kernel directory, jobs on two GPU types would rebuild each other's kernels (my reading of torch's build cache, not tried: the test agent gave the H100 run a directory of its own). | **Read by me:** the proof's log, the chain's log and the accounting. **Not shown:** why the B300 proves slower. Its memory is likely VerInf's weight cache, which takes a share of the memory that is free on the card (0.4 by default, `LIGERO_WEIGHT_CACHE_GPU_FRACTION` in `prover/core.py`), so a larger card shows a larger peak; no other value tried. Corrected 2026-12-15: that cache is off unless `LIGERO_WEIGHT_CACHE` is set, and our jobs do not set it. The cache that is on by default is the witness cache, a quarter of the card's free memory at the start (`LIGERO_WITNESS_CACHE_MEM_FRACTION`; `LIGERO_WITNESS_CACHE=0` switches it off; by its comment it changes the timing and never the proof), and a quarter of a B300 fits the larger peak as well (the lines read by me in both clones; still no other value tried). **Built 2026-12-11** (mine, software; a coding agent's change, the diff read by me, the suite passes in the agent's run, the scripts' tests run by me): the proof jobs have a node setting of their own, `IL_ZKP_NODE` (unset: the engine's node), which Beta 2's site file sets to the H100 node, and they keep their kernels in a directory per GPU type. Not run in a GPU job yet. |
 | 86 | The board at Beta 2 (2026-12-12, run `board-b2`, CPU jobs only). Its three nodes came back into the scheduler with their reservation, on a newer system than at Beta 1 (Ubuntu 26.04 for 24.04). Three things differed. FlashPro Express did not start: it loads `libxml2.so.2`, which the Hetzner box's install takes from the system and the new nodes no longer have, so the first restart programmed nothing (each step ended at once, the loader's message in the job's output). The cabling is the other way round from Beta 1's last: `fpga-net-2` is on port 0. And the board had stopped, as it does four hours after a start, so it needed the restart through the second image. | A location whose nodes are newer than the box needs, beside the tool, the libraries the tool takes from the system. Until `board/check.sh` has run at a location, the cabling lines of its site file are a guess. | **Done 2026-12-12** (mine, software environment: no script changed, nothing asked of the admins): the library and the two it loads are in the tool copy's `lib64/`, taken from the box ([stack_locations.md](stack_locations.md)); the programming job's library path already named that directory. The restart then passed both steps with Beta 1's programmer id, `board/check.sh` passed on both sides, the site file has the nodes, the programmer and the cabling as found, and the rehearsal passed: every request answered with the mock's text, no certificate mismatched, the chain between its two anchors holds, `verify` passed. **Read by me:** the two programming jobs' outputs, the check's output, the rehearsal's progress file and the frontend's log, the site file's change, the libraries' record. **Reported by the test agent, not checked by me:** the look at the three nodes (none gives real-time priority), the libraries' hashes on the cluster. What the rehearsal showed against Beta 1's, the lower throughput and the late buckets: finding 87. |
 | 87 | The stack under load at Beta 2 (2026-12-12, run `board-b2`, CPU jobs only; the figures are in [stack_measurements.md](stack_measurements.md), Timing). The rehearsal passes, but with 8 and 32 clients at once it answers about a third of the requests a second of Beta 1's last one (`rc1209`), with the same software and settings on other virtual machines. And under the 32 clients the frontend's main process hands some buckets to its pacer late: the pacer starts them late or drops them, and a few requests a run go again as after a loss. Beta 1's frontend log has none of these events. The pacer itself steps on time (the test agent's trace: every late event is a bucket handed over less than 100 µs before its instant, or after it). The main process's one thread is near a full core under both loads, at three to four ms of CPU a request, where Beta 1's rate leaves at most 1.4 ms (my arithmetic). | The load a rehearsal carries at this location, and a retry where a bucket misses. Nothing in what the verifier sees: in every run every request was answered, no certificate mismatched, the chain's links hold, `verify` passed. Timing and throughput figures from this location do not compare with Beta 1's. A real engine sets a request rate far below these (my expectation, not run here), and the late hand-overs came with the 32 clients, a few with the 8. | **Open: the cause is not confirmed. Changed in the stack: the default lead, five buckets since 2026-12-14 (below).** **Not the software's version** (the agent's runs of the pair with the test stand-in on a CPU node; its table read by me): the system's Python 3.14, a standalone 3.14 and a standalone 3.12 with the same packages cost the same per request. Ruled out by the agent's further runs, not checked by me: the prover log's file system, the garbage collector, the allocator and huge pages, the system calls, the pacer's spinning on the next core. **The same code runs in two states** (the agent's): a slow one, the usual, and a fast one at about half the CPU a request, in which one arm on the CPU node and one board run came near Beta 1's rates. A process can change state between two load phases. The profile has the same functions and counts in both, each about twice as long in the slow one. The agent's memory probe, a Python loop in a process with a large heap, also runs at two speeds from pass to pass with no sleep in it, on the frontend's node and on the CPU node (the former's output read by me): sleeping is not all of it. **A probe** (the agent's; the outputs of the frontend's node and of the CPU node read by me): a unit of pure Python takes four to five times as long right after a sleep of 5 ms, on the frontend's node in every repeat and on the CPU node in three of four, and its own time after a busy wait of the same length. After a sleep of 1 ms the CPU node shows three and a half times the unit in three repeats of four, the frontend's node nothing. In the CPU node's fourth repeat no sleep cost anything: the cost comes and goes over seconds, as the two states do. **The reading**, an inference: a virtual CPU that has slept runs slowly for a while after it wakes. The frontend's main thread sleeps between the pacer's messages, one a bucket; the pacer never sleeps and is on time. Mine, unconfirmed: power saving on the host once the guest halts a CPU, which would be a setting of the host or of the virtual machine. Against the reading as it stands: no cost after a sleep of 1 ms on the frontend's own node. **The two board nodes are not the same kind of virtual machine** (their CPU descriptions in the idle jobs' records, read by me): compute's reports a confidential guest (`tdx_guest`) and a clock of 3.6 GHz, the frontend's and the CPU node neither, at 2.8 GHz. The probe's unit is a quarter shorter on compute's node and its cost after a sleep smaller. Not tried: the frontend on that kind (the cabling puts it on the other, and the stand-in's test needs more cores than a board node has). **The direct test has not run:** the frontend's CPUs kept awake by a busy loop at idle priority, with and without. The tool's safety check refused the agent's job as a deliberate CPU burn on a shared node. Dropped on 2026-12-14 with the lead of five as the default (my proposal to Peter, no objection); the cause stays unconfirmed. **More lead removes the late hand-overs** (`--ahead` 2 or 3 on both sides, three runs between two plain ones; the progress files read and both pacers' events counted by me): no drop, no late bucket, no request sent again, and with a lead of two the rates of the plain runs. The slow state is as before. Limits: two runs with lead 2 and one with lead 3, within nine minutes, all in the slow state. **Decided 2026-12-14 (Peter): the default lead becomes 5 buckets on frontend and compute.** The dispatcher "is not a realtime process", and "something like 5 (5ms) to absorb even 3ms stalls"; "I think 5 default should be fine now". A lead of one bucket is about 1 ms of margin, and two was only the least value that came out clean in three runs. The cost: a message's first packet leaves four buckets later than before on each side, and no later while a backlog already reaches beyond the lead (the coding agent's reading of the code). **Built and tried the same day** (`--ahead` of `compute` and `frontend`, diff read and its test run by me; the pacer test tool keeps a lead of one, mine; on the board one plain run and three with a lead of five after a restart, the progress files and counters read and the events counted by me). All four runs passed. With a lead of five the frontend had no drop and no late start, against 11 drops, 5 late buckets and 37 late starts in the plain run before them. One late bucket was left in one of the three runs: three packets of one request, 2.5 ms late, and the request went again. The counters point to the main process for it, a stall of about 7 ms, which a lead of five does not cover: the board's sync had reported the three packets missing before the pacer's verdict was counted, and the pacer's largest send error in that run was 2 µs (my inference; the event's line does not say which of the pacer's two places wrote it, and the stall was not traced). What the lead costs in these runs: 8 to 9 ms more at the median for requests back to back, about 15 ms for requests two seconds apart (nine in ten of those go twice, the clock having no lock; my reading), and nothing to see under 8 and 32 clients. Figures in `stack_measurements.md`, Timing. **Options, none taken:** an idle setting for the board's virtual machines, asked of the admins, should the cause matter again (the guest's kernel polling in place of halting, `idle=poll` or its haltpoll idle driver, needs root there; from my knowledge of Linux, not tried, and the nodes report no idle driver now); a main loop that polls as the pacer does (design, Peter's); cheaper code on a request's path whatever the cause (from the agent's profile: the token encoding and decoding, the cut of a response, one message a bucket from the pacer to the main thread, the log's flush per packet; mine, after the docs check). **Not explained:** three runs with the frontend started under a profiler or a shell wrapper were slow back to back, with single requests of one to two seconds and a no-lock event about once a second on both sides, compute started plain; nothing like it in the nine plain starts. Not looked into further: the wrappers were the agent's tools. `/health`'s `clock locked False` at a run's end is the same at Beta 1 and is no finding. **On the way** (mine, software): `deploy/load.py` lost a phase's summary line when a request of the phase had failed, the counts' keys being of two types; fixed, with a test (a coding agent's change, read by me, its tests pass in my run). The pacer reported two things as a late bucket: a bucket handed over after its time, and an addition to a bucket that had left. Since 2026-12-14 the second has a name of its own (`late addition`); the late buckets counted in the runs before hold both (a coding agent's change, read by me; the pacer's tests pass in my run, the whole suite in the agent's). |
 
@@ -1046,6 +1046,18 @@ reasons and costs, are in `zkp_draft.md`, Where a response stops):
   tokens cost 0.032 bits per token by the same figure (11.51 bits over 359).
   After the EOS the model starts a new text, beginning with the
   start-of-text token. The EOS's own cost is not in these figures.
+- Measured on Maverick, 2026-12-15, in U's own measure (the driver's pass
+  without a proof over packets the 4-bit engine served; jobs 2442 and
+  2470, `stack_measurements.md`; the split at the first end token is
+  mine). After its end token (200008) the model gives 200001 and the
+  start token, and then starts a new text or repeats one token (ids read,
+  not decoded). That tail costs 0.21 to 0.66 bits a token; prose costs
+  0.26 to 0.54. A packet whose answer was 3 to 65 tokens cost 76 to 236
+  bits, a packet of prose 92 to 192. So the fixed length charges a short
+  answer as a full packet of text, and nothing more than that. Peter,
+  2026-12-15: "We need to use fixed length because the ZKP does not
+  currently score the end of a message"; with the same rate per token
+  "only packet size or a ZKP fix can help" (the ask is in 17.3).
 
 Peter (2026-12-01): instead of the verifier charging another length, the
 interlock drops it. The assistant's reading:
@@ -1299,6 +1311,8 @@ Decided on 2026-12-11 (Peter):
   no longer the reserve route but the aim; the FP8 copy on vLLM stays the
   first thing to bring up. The study of an engine for the 4-bit copy started
   that day without a GPU; nothing of it has run on a GPU (17.6).
+  **Decided 2026-12-15** (Peter): the engine for Maverick is llama.cpp on
+  the 4-bit file; it ran on four H100 that day (17.6).
 - **Storage and access.** The two copies and a proof do not fit our
   allowance. Peter asked the admins for 1 TB and Meta for access to the FP8
   copy (both 2026-12-11). The 1 TB is there since 2026-12-12. The access
@@ -1512,8 +1526,9 @@ The assistant's additions, 2026-12-11, for when the asks are collected:
   statement" (the runbook). A prover that serves another copy of the model
   has to compute it per challenge with a pass of its own (17.4);
 - proofs on one enrolment run one at a time, and an enrolment serves a
-  limited number of them (17.4, point 8): what is intended for several
-  provers working side by side on one model;
+  limited number of them (17.4, point 8; the full proof of 2026-12-15
+  spent 54 of its 4,096 columns): what is intended for several provers
+  working side by side on one model;
 - the sampled-audit mode's fixed claim count;
 - added 2026-12-14: `verify_proof` ends with status 0 when it rejects; the
   verdict is only in its last line (17.4, the caller's side);
@@ -1521,8 +1536,30 @@ The assistant's additions, 2026-12-11, for when the asks are collected:
   of. "The exact same model for the workload and the ZKP" (James) gives the
   same file; an engine on it still computes in floating point where the
   proof computes in fixed point, so some served tokens will not be the
-  proof's first choice and U charges them (17.6; how often is not measured
-  on the model).
+  proof's first choice and U charges them (17.6). Measured 2026-12-15 with
+  llama.cpp on the 4-bit file: about 98 of 100 served tokens are the
+  proof's first choice, and the others carry a twentieth to a seventh of
+  U. So a generator in the proof's arithmetic is not asked for;
+- added 2026-12-15: long contexts. The proof's GPU memory grows with the
+  length: a Maverick proof of 1,127 tokens peaks at 71 GB on an 80 GB
+  card, and Llama-2-7b's goes from 30 GB at 2,048 tokens to 104 GB at
+  4,096 (17.4, state of 2026-12-15). What is the plan, and the cost, for
+  8,192 tokens and beyond, and for a proof on more than one GPU? Their
+  roadmap lists both as later work, and their sharding covers the
+  weights' share only (an agent's reading of the clone);
+- added 2026-12-15: a proof starts from the conversation's first token
+  every time. The challenged third packet of a response proves the first
+  two again, and a follow-up turn would prove the whole history again.
+  Could a proof build on an earlier proof of the same context;
+- added 2026-12-15: the end of a message has no charge (point 10). Until
+  it has one the stack sends full packets, and a short answer is charged
+  as a packet of text: 76 to 236 bits on Maverick for answers of 3 to 65
+  tokens (point 10, measured);
+- added 2026-12-15: Maverick's bound charges plain greedy prose 92 to 192
+  bits for a packet of 359 tokens where Llama-2-7b's charged about 20,
+  nearly all of it at positions where the token is the proof's first
+  choice by a narrow margin. Is that expected (the model, its vocabulary,
+  the 4-bit weights)?
 
 #### 17.4 Between the toy test and a proof of one of our packets
 
@@ -1765,6 +1802,48 @@ cluster's storage (its index reads, 17.5); the memory and time figures; an
 enrolment made at one length serving a proof of another; the copy-back
 under a real cancel; handing over a proof of the full size.
 
+**State on 2026-12-15** (figures in `stack_measurements.md`, Proofs; the
+records' summaries read by me):
+
+- **Enrolled.** The 4-bit copy was enrolled with the hook's clone on one
+  H100 (job 2430, 17 minutes). The root is
+  `186747e0901cbd78d3733b15b97e213bab194d03e7254a0353a028eb238a996e`; the
+  enrolment file stays in the enrolment directory on the cluster. The job
+  script sets two of VerInf's settings under names the driver does not
+  read (`LIGERO_KDEG` and `LIGERO_NLIG` for `LIGERO_K_DEG` and
+  `LIGERO_N_LIG`); the values are the driver's defaults, so nothing
+  changed. To be put right (mine).
+- **The pass without a proof runs on real tokens** (jobs 2442, 2470,
+  2474): it gives U and the count of first choices for a served response
+  in two to six minutes on one H100, and needs no enrolment. This is the
+  pass a prover that serves through another engine makes per challenge
+  (17.3).
+- **The first full proof is made** (job 2461): VerInf's plain driver and
+  its admission report on one H100, on a real response of the 4-bit
+  engine, 1,127 tokens with the request. The admission step passed on the
+  H100, proving took 65 minutes, the proof is 36.9 GB, and U is the
+  pass's. Verification runs as a CPU job of its own (job 2491); its
+  result is added here when it ends.
+  This proof carries none of our claims: no key, no ciphertext, no
+  challenge. The same proof through `interlock_challenge.py` with the hook
+  (17.2), for a packet the stack served and `ilstack verify` challenged,
+  has not run at the full size.
+- **How long a context one GPU proves.** The proof of 1,127 tokens peaked
+  at 71 GB on the 80 GB card, so an H100 proves about 1,100 tokens of
+  request and response together, and not much more. The pass without a
+  proof needs far less (27 GB at that length, 48 GB at 2,557 tokens,
+  about 14 MB a token), so the proof's own steps set the limit.
+  Llama-2-7b shows the shape on a smaller scale: 30 GB up to 2,048
+  tokens, 104 GB at 4,096 (the forward pass's proof without the bound,
+  by VerInf's own long-context command; one B300 held it). A longer
+  Maverick proof needs a B300 and has not been tried: jobs on that node
+  could not open the model's storage that day (17.6). The square-law
+  estimate of the pass's memory that I gave Peter that morning was too
+  high (64 GB at 2,560 tokens against 48 measured).
+- **The witness cache explains the B300's memory** (finding 85): with the
+  cache off the same Llama-2-7b proof peaked at 29.9 GB on a B300 and on
+  an H100, and took 7% longer on the B300.
+
 #### 17.5 The stack's side
 
 A study agent's reading on 2026-12-11 of the model's pages, vLLM 0.35.0's
@@ -1783,7 +1862,10 @@ before the engine's copy was decided, so it covers both copies.
   (the model has an image part). The split over GPUs is 1, 2, 4 or 8. The
   FP8 copy is 417 GB, so per GPU about 208 GB on two, 104 GB on four and
   52 GB on eight (the agent's arithmetic): eight H100 or two B300. vLLM's
-  own published setting is the FP8 copy on eight H100.
+  own published setting is the FP8 copy on eight H100. Decided 2026-12-15,
+  after the test on two B300 passed: the engine stays on two B300 and no
+  run on eight H100 is made (Peter: "using 2xB300 is better for the
+  cluster than 8xH100").
 - **The context length changes outputs.** Above 32768, vLLM switches on a
   correction to the attention that acts from position 8191 on. VerInf's
   driver: "attention temperature tuning is exactly 1 below position 8192
@@ -2106,6 +2188,61 @@ report). Nothing here has run on a GPU or with the Maverick file's weights.
   sizes, so under load a greedy token may depend on what else is being
   served. Tokens will differ at some positions, and U charges them, as it
   does for Llama-2-7b on vLLM. How often is not measured.
+  Discussed with Peter on 2026-12-15: no engine computes in the proof's
+  fixed point, and making one do so means writing it to VerInf's scheme
+  step by step (my view, from what I know of llama.cpp and vLLM; neither
+  source read for it). Agreed: measure first how often llama.cpp's tokens
+  are the proof's first choice (Peter: "yes, let's run it"), and take a
+  generator in the proof's arithmetic to the ZKP people only if the gap is
+  large. Both steps ran that day with Peter's gos: the 4-bit engine on
+  four H100 (jobs on the B300 node could not open the storage), and the
+  scoring of its packets with the driver's pass without a proof (17.4).
+  What they showed is two points below.
+- **Decided 2026-12-15: the engine for Maverick is llama.cpp on the 4-bit
+  file.** Peter: "yes, we use llama.cpp now". It served the file on four
+  H100 through the adapter that day (jobs 2435, 2460, 2471), and its tokens
+  are the proof copy's first choice at all but a few positions (job 2442;
+  figures in `stack_measurements.md`). vLLM on the FP8 copy stays as the
+  fallback if llama.cpp's rate under load is too low (not measured). For
+  the specification, Peter: "worth mentioning in the spec to give an idea
+  of what tools we are using … we don't need to specify, just list as
+  examples": the spec says the engine serves the file the proof is made
+  from and names vLLM and llama.cpp as examples (goes to Peter as a PR).
+- **What the GPU runs of 2026-12-15 showed** (jobs 2435, 2460 and 2471 on
+  four H100, scored by jobs 2442, 2470 and 2474; figures in
+  `stack_measurements.md`, Proofs; the summaries read by me):
+  - the build's runtime works with the nodes' driver, and the server
+    answers about three minutes after a cold start;
+  - one response alone runs at 92 to 100 tokens a second, four at once at
+    145 in all. The rate under a realistic mix of lengths is the load
+    test's to give;
+  - the same request gives the same tokens again. A response served while
+    others run can differ from the one served alone at a few positions,
+    the batch dependence named above. Each is a generation of the model,
+    and U charges what the proof does not predict;
+  - about 98 of 100 served tokens are the proof's first choice. Most of U
+    comes from elsewhere: from positions where the served token is the
+    proof's first choice by a narrow margin (point 10 has the figures for
+    full packets);
+  - with the cache on, a request that goes on past an end token is not a
+    plain continuation: the server resumes from an older checkpoint and
+    evaluates 6 to 349 tokens again (its rule for this model's attention
+    window, read by the agent in `server-slot-sched.cpp`). The ids are a
+    generation of the model all the same. `--swa-full` should give exact
+    reuse for about 27 GiB more on the GPUs (inferred, not run);
+  - the run without the stops, which was to be the reference, does not
+    settle "cache on equals uninterrupted" on a GPU: it differs from the
+    served response at a near tie even where no packet boundary is
+    involved. Cause not known.
+- **Where the 4-bit engine can run** (2026-12-15). The model needs about
+  216 GiB on the GPUs: one B300, or four GPUs of 80 GB. `a100-1` has the
+  80 GB A100 (one GPU read, job 2437, the test agent's report), so four
+  A100 hold it as four H100 do. The AMD node (`mi355-1`) is left out for
+  now (Peter, 2026-12-15): llama.cpp would need a build for AMD's
+  toolchain, on a backend that is much less used (my knowledge of it, not
+  looked up). If AMD compatibility is tested later, the route is vLLM
+  (Peter: "vLLM seems to be a realistic route"), which serves the FP8 copy
+  and not the 4-bit file.
 - **The build for the GPU nodes exists** (CPU job 2271, after four failed
   tries; the accounting read by me). The nodes have no CUDA toolkit; the
   one in VerInf's environment does not compile against the nodes' C
@@ -2118,10 +2255,11 @@ report). Nothing here has run on a GPU or with the Maverick file's weights.
   special tokens, has a comma too many in the FP8 copy and is not valid
   JSON; it is the file as Meta's repository has it (same hash; checked by
   me), and the stack's tokenizer reads that directory all the same (17.5).
-- **A GPU run is prepared and not submitted**; it needs Peter's go. One
-  B300 of `b300-cc-1` holds the file (216 GiB against 275040 MiB); the
-  job's limit is 40 minutes. It starts the server once with the Maverick
-  file and sixteen slots, runs the checks above at the real packet sizes,
-  and then compares every response with the generation without the stops.
-  Expected 15 to 20 minutes (the agent's estimate: the file's read rate is
-  from another node, Maverick's token rate is not known).
+- **The run on one B300 is prepared and has not run.** One B300 of
+  `b300-cc-1` holds the file (216 GiB against 275040 MiB). On 2026-12-15
+  jobs on that node could not open `/scratch`, where the model, the build
+  and its libraries are (every access refused from about 10:05Z, also
+  `stat` of the mount; it worked there the day before and works on the
+  other nodes). It needs an admin; Peter tells them, and an hourly check
+  ran that day. The run went to four H100 instead (above). A run on a B300
+  needs Peter's go again.
