@@ -318,7 +318,9 @@ specification since 2026-12-16 (PR 55). A prototype of the tunnel is in the work
 README). It has run against the tests' stand-in for the interlock with a
 real ssh and sshd on one machine, and on the board with a byte server in
 place of ssh: the image on the board passes the tunnel's packets both
-ways (`stack_measurements.md`, The node's other traffic).
+ways, and on 2026-12-16 with real ssh from the frontend's node to the
+compute node's own sshd through the board (Peter's sessions)
+(`stack_measurements.md`, The node's other traffic).
 
 - **An SSH connection through the interlock** carries everything that is
   not inference. Its bytes ride in our packets; the interlock does not
@@ -368,7 +370,12 @@ ways (`stack_measurements.md`, The node's other traffic).
   PR 55: "wait for 1 second at least for more data (unless the packet is
   full) before sending it. With the schedule, it'll only forward one packet
   every second"). A packet takes the bytes that are waiting; a full one
-  leaves at once. Being built as a setting of compute, a second by default.
+  leaves at once. Built as a setting of compute, a second by default, and
+  kept at that after Peter's own sessions through the board ("it is
+  usable"; `stack_measurements.md`, The node's other traffic). The wait is
+  paid on every reply: it saves packets where the node writes at its own
+  pace, as in a typed session, and none in an exchange of single replies
+  such as the login.
 - **The prototype, where it goes beyond what is decided above** (my
   choices and the coding agent's, 2026-12-15; Peter's to overrule):
   - Compute repeats its re-send request when nothing comes: a few times
