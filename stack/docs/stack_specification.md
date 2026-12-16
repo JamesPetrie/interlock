@@ -38,8 +38,8 @@ as raw ethernet frames to the interlock's port, and the
 interlock forwards what it accepts out of its other port.
 
 **The node's other traffic.** The interlock is the compute node's only
-network path, so the one thing besides inference that the node needs crosses
-it too: an SSH connection between the two nodes, carried in packets of the
+network path, so what the node needs besides inference crosses it too: a
+connection between the two nodes (e.g. SSH), carried in packets of the
 same format. No proof explains such a packet, so one that leaves
 the node is charged its whole payload when it is challenged. The connection
 costs nothing while it is silent and is dear to use.
@@ -90,8 +90,8 @@ a new chain under a new pair key.
 
 ### The tunnel
 
-The frontend holds the outer end of the SSH connection (§2): a local port
-that an SSH client uses as its transport. Bytes for the node go out through
+The frontend holds the outer end of that connection (§2): a local port
+that a client uses as its transport. Bytes for the node go out through
 the dispatcher as tunnel packets, beside the requests.
 
 ### Not in the frontend
@@ -159,8 +159,8 @@ requests.
 
 ### The tunnel
 
-Compute holds the node's end of the SSH connection (§2) and joins it to the
-node's own SSH server. Every packet it sends is charged, so it sends as few
+Compute holds the node's end of that connection (§2) and joins it to a
+service on the node. Every packet it sends is charged, so it sends as few
 as the connection needs.
 
 Nothing limits yet how often a tunnel packet may leave. That is temporary:
