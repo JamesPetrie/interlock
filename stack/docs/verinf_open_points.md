@@ -1838,6 +1838,59 @@ records' summaries read by me):
   challenge. The same proof through `interlock_challenge.py` with the hook
   (17.2), for a packet the stack served and `ilstack verify` challenged,
   has not run at the full size.
+- **The first proof of a packet the stack served** (2026-12-16, run
+  `2026-12-16/mav-exchange`, one command on the login node, 17.6). Peter's
+  go was for one run with the scripts as they were: "let's first run as
+  is, so we can confirm it works, and then we can try to tweak".
+  - **The exchange through the board.** The llama.cpp engine on four H100
+    (job 2896) was up five minutes after it was submitted and was
+    cancelled right after the request, so the four GPUs were held five
+    minutes. One chat request, 50 tokens with the template, was answered
+    in 7.6 s with 718 tokens: one packet in, two out. 315 certificates
+    between the two anchors, every link holds.
+  - **The proof** (job 2899, one H100). `ilstack verify` challenged the
+    response's first packet, so the proof covers the request and 359
+    tokens of response, 409 together. U = 144.4 bits, 0.40 bits a token.
+    The job took 2 h 57 min. By the run agent's reading of its log: the
+    witness pass 3.5 min, the admission report 4 min (passed, 4,756 of
+    the 14,400 s), proving 45 min, then VerInf's own check of the proof
+    inside the job 2 h 04 min, which accepted it with the key and the
+    output bound. Peak 59 GB on the GPU. The proof is 30.7 GB.
+  - So the hook's Maverick path (17.2) works at the full size with our
+    claims: the key commitment, the ciphertext and the challenge.
+  - **Two of the job's three hours held the GPU for a check that uses
+    none.** The driver always checks its proof with its own clone's
+    verifier inside the job, and the job copied the proof out only after
+    that (found before the run by the hook agent; Peter chose to run as
+    it was first). The proof job now takes the proof once the driver has
+    published it and ends the driver (`ZKP_SELF_CHECK`, 0 by default; 1
+    keeps the driver's check): built the same afternoon, tried against
+    stand-ins only, not on a GPU. On this run it would have had the whole
+    proof at minute 54 and saved 123 of the job's 177 GPU minutes (the
+    hook agent's reading of the job's log: the proof file was complete
+    before the driver announced its check). The tools it uses behave as
+    the script expects on the H100 node (two CPU jobs of seconds, 2980
+    and 2984). Not tried: ending the real driver in the middle of its
+    check. The stack's own check of the proof is a CPU job either way.
+    For the asks (17.3): a switch in the driver for leaving its own check
+    out.
+  - **The job's memory went past its limit and was not stopped**: 232 GiB
+    at the peak against the 200 GB asked for, as in job 2461. Taken to be
+    the model file's mapped pages, which the limit does not count as the
+    job's own; not confirmed.
+  - **The board went silent during the proof** (the evaluation core's
+    four hours, about 18:27Z). The frontend's API kept answering, which
+    is all `verify` needs once the exchange is certified.
+  - **The stack's own check** (CPU job 2979, 32 cores of the H100 node)
+    took the 30.7 GB proof through the frontend's API in under five
+    minutes and accepted it after 2 h 07 min, as long as the driver's
+    check in the proof job. `verify` ended with "1/1 verified; 1 of 1
+    packets proven": proof accepted, U 144.426 bits over 359 tokens,
+    charge 214.426 bits with the header's type and reference fields.
+  - **From the challenge to the verdict: 5 h 10 min**, with the GPU held
+    for three of them. Without the driver's own check it would be about
+    three hours, the GPU held for one.
+  - One run, and the position was named, not drawn.
 - **How long a context one GPU proves.** The proof of 1,127 tokens peaked
   at 71 GB on the 80 GB card, so an H100 proves about 1,100 tokens of
   request and response together, and not much more. The pass without a
@@ -2289,8 +2342,10 @@ report). Nothing here has run on a GPU or with the Maverick file's weights.
   `stat` of the mount; it worked there the day before and works on the
   other nodes). It needs an admin; Peter tells them. An hourly check
   that day was refused every time, twelve rounds from 10:19Z to 21:26Z.
-  The run went to four H100 instead (above). A run on a B300
-  needs Peter's go again.
+  The run went to four H100 instead (above). The node reads `/scratch`
+  again since 2026-12-16 (CPU job 2914 at 17:03Z, after another group's
+  reservation of the node ended: the model's files listed and read). A
+  run on a B300 needs Peter's go again.
 - **The deploy scripts start this engine since 2026-12-15** (the study
   agent's work, read by me): `eng.sbatch` with `ENGINE=llamacpp` starts
   llama-server on the site's GGUF file and the engine against it,
@@ -2306,20 +2361,27 @@ report). Nothing here has run on a GPU or with the Maverick file's weights.
   behind the engine, a small model in place of Maverick and no proof.
   Passed. The board nodes see the scratch storage, and compute on the
   board reaches an engine on the H100 node. The Maverick run is then one
-  command on the login node, not run, a GPU run that needs Peter's go
-  (four H100, the engine and the proof one after the other):
+  command on the login node, a GPU run that needs Peter's go (four H100
+  for the engine, then one for the proof). As it ran on 2026-12-16
+  (17.4):
 
-      IL_SITE=vcf-beta2 ANCHOR_LOG=<the board session's log> ENGINE=llamacpp \
+      IL_SITE=vcf-beta2 IL_VERINF=<the hook's clone> \
+        ANCHOR_LOG=<the board session's log> ENGINE=llamacpp \
         MAX_NEW_TOKENS=718 PACKET_TOKENS=359 ENDPOINT=chat PROMPT='<prompt>' \
-        CPU_JOB_NODE=rtx-cc-1 ZKP_DRIVER=maverick MODEL_HASH=<the proof side's> \
+        CPU_JOB_NODE=rtx-cc-1 ZKP_DRIVER=maverick ZKP_TL=240 \
+        ZKP_VERIFY_NODE=h100-sxm-1 ZKP_VERIFY_TL=240 \
+        MODEL_HASH=<the proof side's> \
         bash ~/ilstack/stack/deploy/exchange.sh
 
-  The agent's line, its proof side not checked by me: the proof scripts'
-  Maverick mode has run against stand-ins only (17.4). The CPU jobs are
-  named a node because the main partition includes the B300 node, whose
-  jobs are refused the scratch, where the proofs are kept. Request and
-  response have to stay within what one H100 proves, about 1,100 tokens
-  together (17.4): two packets of response leave about 380 for the
-  request.
+  `IL_VERINF` has to be set: the site's default clone has no Maverick
+  path, and the proof job would refuse only after the engine part had
+  run. The jobs on CPUs are named a node because the main partition
+  includes the B300 node, whose jobs were refused the scratch, where the
+  proofs are kept. `MODEL_HASH` is recorded and not checked: what binds
+  the model is the enrolled root. The two time limits were for the
+  driver's check inside the proof job; without it (17.4) the defaults
+  do. Request and response have to stay within what one H100 proves,
+  about 1,100 tokens together (17.4): two packets of response leave
+  about 380 for the request.
 - **A server option against the re-evaluation** (`--swa-full`): tried on
   a CPU with a small model only (above); on Maverick it takes a GPU run.

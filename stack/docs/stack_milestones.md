@@ -207,6 +207,19 @@ no failure at 4, 8 and 16 clients (`stack_measurements.md`, Proofs). Still
 ahead: the same load through the board, and a proof with our claims for a
 packet the stack served.
 
+Status 2026-12-16: `ilstack verify` ended in an accepted zero-knowledge
+proof for a challenged packet of Maverick served through the board. One
+chat request, the llama.cpp engine on four H100, the challenge on the
+response's first packet, the proof with our claims by the hook's driver on
+one H100, and the stack's own check on CPUs (`verinf_open_points.md`,
+17.4; `stack_measurements.md`, Proofs). One run with Peter's go, the
+position named. From the challenge to the verdict it took five hours. For
+two of the proof job's three the GPU was held by a check of the driver's
+own that uses none; the job now leaves that check out, which is not yet
+tried on a GPU. Still ahead: a drawn challenge, the load through the
+board, and a reference run on vLLM to note the difference (Peter,
+2026-12-16).
+
 ## Not built yet
 
 ### Timing
