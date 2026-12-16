@@ -223,6 +223,14 @@ packet the stack served.
   slot (one bit per slot in its unused REFERENCE field). Every loss would
   then be one the sync reports, and suspects and the audit's search would
   go. Needs a gateware change.
+- **Keeping the frontend's node awake.** On the board's VMs the frontend
+  runs the same load about three times as fast when one core of its node
+  is kept busy by a loop at the lowest priority (`stack_measurements.md`,
+  Timing, 2026-12-16): the cores go idle between bursts and wake slowly,
+  as far as the runs show. A loop on every core is worse, since it makes
+  the pacer late. Not built into the stack: either the frontend keeps one
+  spare core busy itself, or the admins keep those VMs' cores awake
+  (`isolation_asks_draft.md`). For Peter which.
 - **A probe to keep the lock.** After an idle gap a sender has no landed
   packet to lock to. Either side could keep the lock with a header-only
   frame whose PLD_LEN declares a payload it does not carry. The interlock

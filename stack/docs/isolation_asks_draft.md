@@ -66,8 +66,9 @@ The node meant here is the GPU node that will run the model.
   takes its clock from the interlock.
 - On the board's VMs, is a core given back to the host when its process
   goes idle, and how long does waking it take? Our frontend process there
-  runs at well under half its speed when its load comes in bursts
-  (`stack_measurements.md`, The node's other traffic). Can those VMs keep
+  runs at about a third of its speed when its load comes in bursts, and
+  at full speed once one core of the node is kept busy
+  (`stack_measurements.md`, Timing, 2026-12-16). Can those VMs keep
   their cores awake (the host's idle and frequency settings), or should
   our process keep itself awake?
 
