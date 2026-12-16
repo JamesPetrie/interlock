@@ -18,7 +18,7 @@ compute node as packets in the interlock's format; the compute node runs the mod
 |---|---|---|---|
 | Hetzner box | public ingress | reverse proxy (Caddy or nginx) for TLS, sshd as tunnel endpoint | none, config only |
 | frontend node | prover frontend | FastAPI + uvicorn (HTTP), HuggingFace tokenizers (chat template, encode/decode), request encryption, response decryption | dispatcher and release step, log |
-| compute node | prover compute | vLLM engine with tensor parallelism, model weights, request decryption, response encryption | dispatcher and release step, log |
+| compute node | prover compute | the engine (e.g. vLLM), model weights, request decryption, response encryption | dispatcher and release step, log |
 | FPGA board | interlock | none | gateware (`gateware/`) |
 
 Note: we also use the Hetzner box as the remote verifier.
@@ -81,12 +81,6 @@ The frontend learns of a drop from the sync feedback, which names the first
 slot accepted in each bucket, or by timeout, and sends the request again as
 a new chain under a new pair key.
 
-### Not in the frontend
-
-Skipped: load balancing, model routing, prompt caching, moderation,
-multi-tenant quotas. Delegated outside the codebase: TLS termination and
-public exposure (§2).
-
 ### Later
 
 - **Context reuse.** The first version resends the full conversation every
@@ -109,8 +103,8 @@ public exposure (§2).
 One process on the compute node: the engine, with the same pipeline
 in front of it as on the frontend. Requests arrive from the wire and flow left
 to right, responses right to left through the same stages. The token ids that
-come out of crypto are exactly what the tokenizer would have handed vLLM in a
-normal stack; the interlock path is inserted into that line.
+come out of crypto are exactly what the tokenizer would have handed the engine
+in a normal stack; the interlock path is inserted into that line.
 
 ![Compute pipeline, both directions: the dispatcher turns packets into messages and back; crypto decrypts requests and encrypts responses; vLLM consumes and produces token ids.](../../docs/fig-compute-pipeline.svg)
 
@@ -118,7 +112,7 @@ normal stack; the interlock path is inserted into that line.
 
 | Stage | Standard or custom | Does |
 |---|---|---|
-| **vLLM** | standard | The engine: model loading, tensor parallelism across the GPUs, continuous batching across concurrent requests, KV cache and prefix caching. Takes token-id prompts, returns token ids that go back down the same chain. No HTTP server and no tokenizer on this node. The call into it and the reply out of it are a few lines of plumbing, as on the frontend. |
+| **Engine** | standard (e.g. vLLM) | The engine: model loading, the model spread across the GPUs, batching across concurrent requests, KV cache and prefix caching. Takes token-id prompts, returns token ids that go back down the same chain. The call into it and the reply out of it are a few lines of plumbing, as on the frontend. |
 | **Crypto** | standard cipher | Finds a request's pair key by the commitment in its header, reassembles and decrypts the request, and encrypts the response under the same key. |
 | **Dispatcher** | custom | Stamps response packets with outbound IDs, in a bucket later than the request they reference, and sends them in their bucket, tracking the interlock's clock from the sync feedback on this port. |
 | **Release** | custom (process) | The pacer process: puts each built bucket on the wire at the instant the dispatcher picked, frames in order. It also reads the link and passes on what arrives. |
@@ -126,7 +120,7 @@ normal stack; the interlock path is inserted into that line.
 
 ### Models
 
-vLLM with tensor parallelism across the 8 GPUs is the standard way to serve
+An open-source engine (like vLLM) across multiple GPUs is the standard way to serve
 open-weight models; the same code path serves a tiny model for bring-up and a
 frontier-class one for the real testing. Any open-weight model whose weights fit in the node's GPU
 memory is in reach, but a proof needs a model the ZK prover also supports. Weights are pulled once to the shared home.
@@ -135,11 +129,6 @@ memory is in reach, but a proof needs a model the ZK prover also supports. Weigh
 
 The interlock drops non-compliant response packets the same way as
 requests.
-
-### Not on compute
-
-No HTTP server, no tokenizer, no text, no API keys, no route to the internet.
-The node sees only encrypted token messages and runs the engine.
 
 ### Later
 
