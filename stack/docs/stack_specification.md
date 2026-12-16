@@ -32,10 +32,18 @@ the compute node, which has the GPUs.
 
 
 **The link.** Everything that crosses between the two nodes is a packet in
-the interlock's format: a public header (ID, reference, key commitment) and
-an encrypted payload of token ids. No text ever crosses. The packets go out
+the interlock's format: a public header and a payload, which for inference
+is encrypted token ids. The packets go out
 as raw ethernet frames to the interlock's port, and the
 interlock forwards what it accepts out of its other port.
+
+**The node's other traffic.** The interlock is the compute node's only
+network path, so what the node needs besides inference crosses it too. In
+this prototype that is an SSH connection between the two nodes, chosen for
+simplicity, carried in packets of the same format. No proof explains such a
+packet, so one that leaves
+the node is charged its whole payload when it is challenged. The connection
+costs nothing while it is silent and is dear to use.
 
 **Interlock.** The FPGA board: it applies the validity rules, hashes the
 traffic and emits one certificate per certificate interval, and it sends the
@@ -81,6 +89,12 @@ The frontend learns of a drop from the sync feedback, which names the first
 slot accepted in each bucket, or by timeout, and sends the request again as
 a new chain under a new pair key.
 
+### The tunnel
+
+The frontend holds the outer end of the SSH connection (§2): a local port
+that an SSH client uses as its transport. Bytes for the node go out through
+the dispatcher as tunnel packets, beside the requests.
+
 ### Later
 
 - **Context reuse.** The first version resends the full conversation every
@@ -97,6 +111,14 @@ a new chain under a new pair key.
 - **Streaming responses.** Compute can emit a response as several messages as
   tokens are produced, each a whole number of tokens chained by reference, and
   the frontend forwards each as a server-sent event.
+- **Scheduling.** The frontend sends plaintext schedule packets that assign
+  upcoming outbound slots, in a slot kept for them in each inbound bucket.
+  An outstanding request is given slots for its response, each with the
+  probability that the response will be ready, and what was not ready is
+  scheduled again. The tunnel is given slots at a low fixed rate. The
+  verifier predicts a slot from the schedule: a slot is charged by how
+  likely the schedule said it was to be filled, and a response's reference
+  is the scheduled one and costs next to nothing.
 
 ## 4. The compute node
 
@@ -130,6 +152,16 @@ memory is in reach, but a proof needs a model the ZK prover also supports. Weigh
 The interlock drops non-compliant response packets the same way as
 requests.
 
+### The tunnel
+
+Compute holds the node's end of the SSH connection (§2) and joins it to the
+node's own SSH server. Every packet it sends is charged, so it sends as few
+as the connection needs.
+
+Nothing limits yet how often a tunnel packet may leave. That is temporary:
+once responses are scheduled (Later), a tunnel packet leaves only in a slot
+the schedule gives the tunnel.
+
 ### Later
 
 - **Context store.** Keyed by the ID of the transaction's last packet: the
@@ -141,3 +173,6 @@ requests.
   encrypted payload so the frontend resends in full.
 - **Streaming.** Emit the response as several messages as tokens are
   produced, each a whole number of tokens, so the frontend can stream.
+- **Scheduling.** Compute queues finished response packets and fills each
+  scheduled slot if its packet is ready, leaving it empty otherwise. A
+  tunnel packet leaves only in a slot scheduled for the tunnel.
