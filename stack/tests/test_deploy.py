@@ -954,8 +954,9 @@ def test_zkp_prove_llama7b_mode_is_as_before(zkp):
 
 def test_zkp_prove_maverick_mode(zkp):
     """ZKP_DRIVER=maverick: the entry's arguments with --maverick and 54 opened columns, no bound scale; the job one
-    of the Maverick jobs (one name, --dependency=singleton), its comment the call's directory, upstream's resources,
-    ZKP_DRIVER passed on; the settings override the defaults."""
+    of the Maverick jobs (one name, --dependency=singleton), its comment the call's directory, upstream's cores and
+    memory, 100 min (300 with ZKP_SELF_CHECK=1, the driver's own check in the job), ZKP_DRIVER passed on; the settings
+    override the defaults."""
     work, gpu = str(zkp.work), ["--partition=gpu-part", "--nodelist=gpu-0"]
     a, g, wc = " ".join(ZKP_MAV_ARGS), " --from-gguf $IL_MAVERICK_GGUF", " --weight-commitment <node-local>/maverick.wcommit"
     assert zkp_dry(zkp, ZKP_DRIVER="maverick") == (
@@ -966,7 +967,7 @@ def test_zkp_prove_maverick_mode(zkp):
         f"  3. python ../analysis/interlock_challenge.py {a}{g}{wc} --expected-weight-root <$IL_MAVERICK_ENROL/root>"
         f" --public-sz <1.'s Sz> --admission-report <node-local>/admission.json --proof-out <node-local>/proof.json\n"
         f"submit: {DEPLOY}/submit.sh {VERINF}/zkp-prove.sbatch --wait --parsable --job-name=ilstack-zkp-maverick"
-        f" --dependency=singleton --comment=zkp-NAME --output={work}/logs/zkp-NAME.out --time=300 --cpus-per-task=32"
+        f" --dependency=singleton --comment=zkp-NAME --output={work}/logs/zkp-NAME.out --time=100 --cpus-per-task=32"
         f" --mem=200G --export=ALL,ZKP_DIR={work}/zkp-NAME,ILK_APP={VERINF},ZKP_DRIVER=maverick\n")
     done = zkp.run(zkp.entry, zkp.proof, ZKP_DRIVER="maverick")
     assert done.returncode == 0, done.stderr
@@ -974,14 +975,19 @@ def test_zkp_prove_maverick_mode(zkp):
     name = given["export"]["ZKP_DIR"].rsplit("/", 1)[1]
     assert given["argv"] == gpu + [
         "--wait", "--parsable", "--job-name=ilstack-zkp-maverick", "--dependency=singleton", f"--comment={name}",
-        f"--output={work}/logs/{name}.out", "--time=300", "--cpus-per-task=32", "--mem=200G",
+        f"--output={work}/logs/{name}.out", "--time=100", "--cpus-per-task=32", "--mem=200G",
         f"--export=ALL,ZKP_DIR={work}/{name},ILK_APP={VERINF},ZKP_DRIVER=maverick",
         os.path.join(VERINF, "zkp-prove.sbatch")]
     assert given["args"] == ZKP_MAV_ARGS
     assert done.stderr == f"zkp-prove: job 4242 ({name}, with the packet), log {work}/logs/{name}.out\n"
     assert open(zkp.proof).read() == "a proof"
     os.unlink(zkp.proof)
-    zkp.run(zkp.entry, zkp.proof, ZKP_DRIVER="maverick", ZKP_T_QUERIES="80", ZKP_TL="500", ZKP_CPUS="8", ZKP_MEM="1T")
+    for self_check, limit in (("0", "100"), ("", "100"), ("1", "300")):
+        zkp.run(zkp.entry, zkp.proof, ZKP_DRIVER="maverick", ZKP_SELF_CHECK=self_check)
+        assert zkp.sbatch()["argv"][8] == "--time=" + limit
+        os.unlink(zkp.proof)
+    zkp.run(zkp.entry, zkp.proof, ZKP_DRIVER="maverick", ZKP_SELF_CHECK="1", ZKP_T_QUERIES="80", ZKP_TL="500",
+            ZKP_CPUS="8", ZKP_MEM="1T")
     given = zkp.sbatch()
     assert given["argv"][8:11] == ["--time=500", "--cpus-per-task=8", "--mem=1T"]
     assert given["argv"][11].endswith(",ZKP_DRIVER=maverick")
@@ -989,8 +995,8 @@ def test_zkp_prove_maverick_mode(zkp):
 
 
 def test_zkp_prove_refuses_before_submitting(zkp):
-    """Another driver, a bound scale with the Maverick driver, or a time, core count or memory sbatch would read
-    otherwise: one line, nothing submitted, no directory made; --dry-run alike."""
+    """Another driver, a bound scale with the Maverick driver, a ZKP_SELF_CHECK neither 0 nor 1, or a time, core count
+    or memory sbatch would read otherwise: one line, nothing submitted, no directory made; --dry-run alike."""
     mav = {"ZKP_DRIVER": "maverick"}
     mem = "is not a size for sbatch --mem (a whole number above zero, then K, M, G or T)"
     for extra, why in (({"ZKP_DRIVER": "llama2"}, "ZKP_DRIVER=llama2 is neither llama7b nor maverick"),
@@ -998,6 +1004,8 @@ def test_zkp_prove_refuses_before_submitting(zkp):
                        (dict(mav, ZKP_S_B="64"), "ZKP_S_B is set; the Maverick driver's bound scale is its own"),
                        (dict(mav, ZKP_S_B=""), "ZKP_S_B is set; the Maverick driver's bound scale is its own"),
                        (dict(mav, ZKP_TL="0"), "ZKP_TL=0 is not a whole number of minutes above zero"),
+                       (dict(mav, ZKP_SELF_CHECK="yes"), "ZKP_SELF_CHECK=yes is neither 0 (default) nor 1"),
+                       ({"ZKP_SELF_CHECK": "2"}, "ZKP_SELF_CHECK=2 is neither 0 (default) nor 1"),
                        (dict(mav, ZKP_CPUS="0"), "ZKP_CPUS=0 is not a whole number of cores above zero"),
                        ({"ZKP_CPUS": "4x"}, "ZKP_CPUS=4x is not a whole number of cores above zero"),
                        (dict(mav, ZKP_MEM="200GB"), f"ZKP_MEM=200GB {mem}"),
@@ -1038,7 +1046,7 @@ def test_zkp_prove_passes_further_sbatch_options(zkp):
     assert done.returncode == 0, done.stderr
     given = zkp.sbatch()
     name = given["export"]["ZKP_DIR"].rsplit("/", 1)[1]
-    assert given["argv"][8:] == ["--time=300", "--cpus-per-task=32", "--mem=200G", "--constraint=h100 sxm",
+    assert given["argv"][8:] == ["--time=100", "--cpus-per-task=32", "--mem=200G", "--constraint=h100 sxm",
                                  "--qos=long", "-x", "gpu-9",
                                  f"--export=ALL,ZKP_DIR={work}/{name},ILK_APP={VERINF},ZKP_DRIVER=maverick",
                                  os.path.join(VERINF, "zkp-prove.sbatch")]
@@ -1127,7 +1135,9 @@ ZKP_DEMO = """\
     """
 ZKP_CHALLENGE = """\
     # a stand-in for analysis/interlock_challenge.py: the admission report, or a proof; with the Maverick driver the
-    # proof books its opened columns in the enrolment first, as the driver's ledger save does (a new file renamed in)
+    # proof books its opened columns in the enrolment first, as the driver's ledger save does (a new file renamed in);
+    # publish*: the proof as VerInf's dump_proof publishes it (a .part linked into place), the U line, then the
+    # driver's own check (a child process, as verify_proof) of ZKP_TEST_CHECK_S seconds after its line, and its verdict
     if "--admission-out" in a:
         if fail == "2":
             sys.exit("NOT ADMISSIBLE")
@@ -1147,7 +1157,25 @@ ZKP_CHALLENGE = """\
             open(os.environ["ZKP_TEST_RUNS"] + ".held", "w").close()
             time.sleep(30)
             sys.exit(1)
-    with open(val("--proof-out"), "w") as f:
+    if fail == "early":
+        sys.exit("[challenge] prover error: RuntimeError: CUDA out of memory")
+    out = val("--proof-out")
+    if fail.startswith("publish"):
+        import subprocess
+        with open(out + ".part", "w") as f:
+            f.write("a proof")
+        os.link(out + ".part", out)
+        os.unlink(out + ".part")
+        print("[challenge] U = 10.0000 bits over 2 tokens = 5.0000 bits/token", flush=True)
+        check = subprocess.Popen(["sleep", os.environ.get("ZKP_TEST_CHECK_S", "60")])
+        with open(os.environ["ZKP_TEST_RUNS"] + ".pids", "w") as f:
+            f.write("%d %d" % (os.getpid(), check.pid))
+        print("[challenge] verifying with the independent Rust verifier ...", flush=True)
+        check.wait()
+        verdict = "REJECT" if fail == "publish-reject" else "ACCEPT"
+        print("[challenge] rust verifier: " + verdict, flush=True)
+        sys.exit(1 if verdict == "REJECT" else 0)
+    with open(out, "w") as f:
         f.write("a proof")
     print("CHALLENGE_RESULT verdict=PASS")
     """
@@ -1329,6 +1357,145 @@ def test_zkp_job_maverick_cancelled_in_the_proof(zkp_job):
     assert len(runs) == 3 and not os.path.exists(zkp_local(runs[0]))
     assert sorted(os.listdir(zkp_job.zdir)) == ["driver.args"] and sorted(os.listdir(zkp_job.enrol)) == [
         "maverick.wcommit", "root"]
+
+
+def ended(pid):
+    """The process is gone, or a zombie (ended, not reaped yet)."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] == "Z"
+    except FileNotFoundError:
+        return True
+
+
+ZKP_TAKEN = re.compile(r"^zkp-prove\.sbatch: proof taken once the driver had published it; the driver's own check of "
+                       r"it left out \(ZKP_SELF_CHECK=0\), its processes ended \(status \d+\)", re.M)
+ZKP_BY_ITSELF = "zkp-prove.sbatch: the driver ended by itself with the proof, its own check of it included " \
+                "(ZKP_SELF_CHECK={})"
+
+
+def zkp_pids(zkp_job):
+    """The publishing stand-in's pid and its check's."""
+    return tuple(map(int, open(zkp_job.held[:-len(".held")] + ".pids").read().split()))
+
+
+@pytest.mark.parametrize("driver", ["maverick", "llama7b"])
+def test_zkp_job_takes_the_proof_once_published(zkp_job, driver):
+    """The driver publishes the proof (a .part linked into place), prints its U line and the line before its own
+    check, then checks for a minute: the job takes the proof at that line, ends the driver and its check (their
+    process group), says so and exits 0 long before the check would have ended; the U line is in the output, the
+    check's verdict is not; no process of the driver is left; Maverick's enrolment comes back with the proof's opened
+    columns."""
+    mav = driver == "maverick"
+    if mav:
+        zkp_job.enrolled()
+    t0 = time.monotonic()
+    done = zkp_job.job("zkp-prove.sbatch", ZKP_MAV_ARGS if mav else ZKP_7B_ARGS, ZKP_DRIVER=driver,
+                       ZKP_TEST_FAIL="publish", ZKP_TEST_CHECK_S="60")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert time.monotonic() - t0 < 30
+    out = done.stdout + done.stderr
+    assert ZKP_TAKEN.search(done.stdout), out
+    assert "[challenge] U = 10.0000 bits over 2 tokens = 5.0000 bits/token" in out.splitlines()
+    assert "[challenge] rust verifier:" not in out
+    py, check = zkp_pids(zkp_job)
+    soon(lambda: ended(py) and ended(check), wait=10)
+    assert (zkp_job.zdir / "proof.json").read_text() == "a proof"
+    runs = zkp_job.runs()
+    assert not os.path.exists(zkp_local(runs[-1]))
+    assert sorted(os.listdir(zkp_job.zdir)) == ["driver.args", "proof.json"]
+    if mav:
+        assert len(runs) == 3 and (zkp_job.enrol / "maverick.wcommit").read_text() == ZKP_SEED + " ledger:[opened]"
+        assert ("zkp-prove.sbatch: the enrolment, with this proof's opened columns, copied back to " + str(zkp_job.enrol)
+                in done.stdout.splitlines())
+    assert ZKP_SEED not in out
+
+
+@pytest.mark.parametrize("driver", ["maverick", "llama7b"])
+def test_zkp_job_keeps_the_drivers_own_check_on_request(zkp_job, driver):
+    """ZKP_SELF_CHECK=1: the driver's own check runs to its end, as before the setting: its ACCEPT, the proof and a
+    line that says the driver ended by itself; its REJECT, no proof."""
+    mav = driver == "maverick"
+    if mav:
+        zkp_job.enrolled()
+    args, last = (ZKP_MAV_ARGS, "step 3 (proof) failed: no proof") if mav else (ZKP_7B_ARGS, "the proof failed: no proof")
+    t0 = time.monotonic()
+    done = zkp_job.job("zkp-prove.sbatch", args, ZKP_DRIVER=driver, ZKP_SELF_CHECK="1", ZKP_TEST_FAIL="publish",
+                       ZKP_TEST_CHECK_S="3")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert time.monotonic() - t0 >= 3
+    out = done.stdout + done.stderr
+    assert ZKP_BY_ITSELF.format(1) in done.stdout.splitlines() and not ZKP_TAKEN.search(out)
+    assert "[challenge] rust verifier: ACCEPT" in out.splitlines()
+    assert (zkp_job.zdir / "proof.json").read_text() == "a proof"
+    (zkp_job.zdir / "proof.json").unlink()
+    zkp_job.runs()
+    done = zkp_job.job("zkp-prove.sbatch", args, ZKP_DRIVER=driver, ZKP_SELF_CHECK="1", ZKP_TEST_FAIL="publish-reject",
+                       ZKP_TEST_CHECK_S="1")
+    assert done.returncode == 1
+    assert done.stderr.splitlines()[-1] == "zkp-prove.sbatch: " + last
+    assert "zkp-prove.sbatch: the driver ended with status 1, no proof" in done.stderr.splitlines()
+    assert "[challenge] rust verifier: REJECT" in done.stdout.splitlines()
+    assert sorted(os.listdir(zkp_job.zdir)) == ["driver.args"]
+    assert not os.path.exists(zkp_local(zkp_job.runs()[-1]))
+
+
+@pytest.mark.parametrize("driver", ["maverick", "llama7b"])
+def test_zkp_job_driver_ending_before_it_publishes(zkp_job, driver):
+    """A driver that fails before it has published a proof: no proof, exit status 1, a line with the driver's status
+    and the job's own last line; a driver that ends by itself with its proof and no line before a check (the
+    stand-in's plain run): the proof, and a line that says it ended by itself."""
+    mav = driver == "maverick"
+    if mav:
+        zkp_job.enrolled()
+    args, last = (ZKP_MAV_ARGS, "step 3 (proof) failed: no proof") if mav else (ZKP_7B_ARGS, "the proof failed: no proof")
+    done = zkp_job.job("zkp-prove.sbatch", args, ZKP_DRIVER=driver, ZKP_TEST_FAIL="early")
+    assert done.returncode == 1
+    assert done.stderr.splitlines()[-1] == "zkp-prove.sbatch: " + last
+    assert "zkp-prove.sbatch: the driver ended with status 1, no proof" in done.stderr.splitlines()
+    assert "[challenge] prover error: RuntimeError: CUDA out of memory" in done.stdout.splitlines()
+    assert sorted(os.listdir(zkp_job.zdir)) == ["driver.args"]
+    assert not os.path.exists(zkp_local(zkp_job.runs()[-1]))
+    done = zkp_job.job("zkp-prove.sbatch", args, ZKP_DRIVER=driver)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert ZKP_BY_ITSELF.format(0) in done.stdout.splitlines()
+    assert (zkp_job.zdir / "proof.json").read_text() == "a proof"
+
+
+def test_zkp_job_cancelled_in_the_drivers_own_check(zkp_job):
+    """TERM to the job's processes (scancel, the time limit) while the driver checks its proof (ZKP_SELF_CHECK=1): the
+    driver and its check end too, though in a process group of their own; the enrolment comes back; no proof."""
+    zkp_job.enrolled()
+    p = zkp_job.job("zkp-prove.sbatch", ZKP_MAV_ARGS, hold=True, ZKP_DRIVER="maverick", ZKP_SELF_CHECK="1",
+                    ZKP_TEST_FAIL="publish", ZKP_TEST_CHECK_S="60")
+    pids = zkp_job.held[:-len(".held")] + ".pids"
+    try:
+        soon(lambda: os.path.exists(pids) and len(open(pids).read().split()) == 2, wait=30)
+        py, check = zkp_pids(zkp_job)
+        assert not ended(py) and not ended(check)
+        os.killpg(p.pid, signal.SIGTERM)
+        out, _ = p.communicate(timeout=30)
+    finally:
+        if p.poll() is None:
+            os.killpg(p.pid, signal.SIGKILL)
+    assert p.returncode == 143
+    soon(lambda: ended(py) and ended(check), wait=10)
+    assert (zkp_job.enrol / "maverick.wcommit").read_text() == ZKP_SEED + " ledger:[opened]"
+    assert ("zkp-prove.sbatch: the enrolment, with this proof's opened columns, copied back to " + str(zkp_job.enrol)
+            in out.splitlines())
+    assert sorted(os.listdir(zkp_job.zdir)) == ["driver.args"]
+    assert not os.path.exists(zkp_local(zkp_job.runs()[-1]))
+
+
+def test_zkp_job_refuses_a_self_check_setting_neither_0_nor_1(zkp_job):
+    """ZKP_SELF_CHECK neither unset, empty, 0 nor 1: one line, nothing run, for both drivers."""
+    zkp_job.enrolled()
+    for driver, args in (("maverick", ZKP_MAV_ARGS), ("llama7b", ZKP_7B_ARGS)):
+        for value in ("yes", "2", "00"):
+            done = zkp_job.job("zkp-prove.sbatch", args, ZKP_DRIVER=driver, ZKP_SELF_CHECK=value)
+            assert (done.returncode, done.stdout, done.stderr) == (
+                1, "", f"zkp-prove.sbatch: no proof: ZKP_SELF_CHECK={value} is neither 0 (default) nor 1\n")
+            assert zkp_job.runs() == [] and os.listdir(zkp_job.zdir) == ["driver.args"]
 
 
 def test_zkp_job_maverick_refuses_without_its_settings(zkp_job):

@@ -1396,19 +1396,25 @@ def test_exchange_sh_challenges_positions_drawn_around_requests_at_once(tmp_path
 # --- exchange.sh with Maverick's proofs (ZKP_DRIVER maverick) ------------------------------------------------------
 
 @pytest.mark.parametrize("given, tl, zkp_tl, zkp_timeout, verify_wait, check_tl, prover_timeout", [
-    ({}, 507, 300, 18000, 28800, 180, 18000),
-    ({"PACKET": "2"}, 987, 300, 36000, 57600, 180, 18000),
+    ({}, 307, 100, 10800, 16800, 180, 6000),                      # ZKP_TIMEOUT: a check job's time limit
+    ({"ZKP_SELF_CHECK": "0"}, 307, 100, 10800, 16800, 180, 6000),
+    ({"PACKET": "2"}, 587, 100, 12000, 33600, 180, 6000),
+    ({"PACKET": "2", "PROVER_WORKERS": "2"}, 587, 100, 12000, 33600, 180, 12000),
+    # ZKP_SELF_CHECK=1 (the driver's own check in the proof job): ZKP_TL 300 by default
+    ({"ZKP_SELF_CHECK": "1"}, 507, 300, 18000, 28800, 180, 18000),
+    ({"ZKP_SELF_CHECK": "1", "PACKET": "2"}, 987, 300, 36000, 57600, 180, 18000),
     # one at a time whatever PROVER_WORKERS: as many rounds as proofs; the frontend's wait holds the jobs whose
     # commands start together
-    ({"PACKET": "2", "PROVER_WORKERS": "2"}, 987, 300, 36000, 57600, 180, 36000),
-    ({"PACKET": "2", "ZKP_JOBS": "2"}, 807, 300, 36000, 46800, 180, 18000),
+    ({"ZKP_SELF_CHECK": "1", "PACKET": "2", "PROVER_WORKERS": "2"}, 987, 300, 36000, 57600, 180, 36000),
+    ({"ZKP_SELF_CHECK": "1", "PACKET": "2", "ZKP_JOBS": "2"}, 807, 300, 36000, 46800, 180, 18000),
     ({"ZKP_TL": "240", "ZKP_VERIFY_TL": "120"}, 387, 240, 14400, 21600, 120, 14400),
-    ({"VERIFY_N": "8"}, 992, 300, 36000, 57600, 180, 18000),
+    ({"ZKP_SELF_CHECK": "1", "VERIFY_N": "8"}, 992, 300, 36000, 57600, 180, 18000),
 ])
 def test_exchange_sh_sets_maverick_times(tmp_path, given, tl, zkp_tl, zkp_timeout, verify_wait, check_tl,
                                          prover_timeout):
-    """ZKP_DRIVER maverick: ZKP_TL 300 and ZKP_VERIFY_TL 180 by default (zkp-prove.py's and zkp-verify-job.sh's), the
-    proof jobs one after the other, PROVER_TIMEOUT for the frontend's wait, the frontend keeping 2 proofs."""
+    """ZKP_DRIVER maverick: ZKP_TL 100 (300 with ZKP_SELF_CHECK=1) and ZKP_VERIFY_TL 180 by default (zkp-prove.py's
+    and zkp-verify-job.sh's), the proof jobs one after the other, PROVER_TIMEOUT for the frontend's wait, the frontend
+    keeping 2 proofs."""
     last, settings = exchange_settings(tmp_path, ZKP_DRIVER="maverick", **given)
     assert last == "FAILED at mac key: keygen exit 1: ", last
     assert len(settings) == 1
@@ -1420,21 +1426,26 @@ def test_exchange_sh_sets_maverick_times(tmp_path, given, tl, zkp_tl, zkp_timeou
 
 @pytest.mark.parametrize("given, refusal", [
     ({"ZKP_DRIVER": "gguf"}, "ZKP_DRIVER=gguf: llama7b or maverick, please"),
-    ({"ZKP_DRIVER": "maverick", "PROVER_TIMEOUT": "17999"},
+    ({"ZKP_DRIVER": "maverick", "PROVER_TIMEOUT": "5999"},
+     "PROVER_TIMEOUT (5999 s) is shorter than the time limits of the proof jobs whose commands start together, "
+     "Maverick's one after the other (1 x ZKP_TL, 100 min)"),
+    ({"ZKP_DRIVER": "maverick", "ZKP_SELF_CHECK": "1", "PROVER_TIMEOUT": "17999"},
      "PROVER_TIMEOUT (17999 s) is shorter than the time limits of the proof jobs whose commands start together, "
      "Maverick's one after the other (1 x ZKP_TL, 300 min)"),
-    ({"ZKP_DRIVER": "maverick", "PACKET": "2", "PROVER_WORKERS": "2", "PROVER_TIMEOUT": "35999"},
+    ({"ZKP_DRIVER": "maverick", "ZKP_SELF_CHECK": "yes"}, "ZKP_SELF_CHECK=yes: 0 or 1, please"),
+    ({"ZKP_SELF_CHECK": "2"}, "ZKP_SELF_CHECK=2: 0 or 1, please"),
+    ({"ZKP_DRIVER": "maverick", "ZKP_SELF_CHECK": "1", "PACKET": "2", "PROVER_WORKERS": "2", "PROVER_TIMEOUT": "35999"},
      "PROVER_TIMEOUT (35999 s) is shorter than the time limits of the proof jobs whose commands start together, "
      "Maverick's one after the other (2 x ZKP_TL, 600 min)"),
-    ({"ZKP_DRIVER": "maverick", "PACKET": "2", "PROVER_WORKERS": "2", "ZKP_TIMEOUT": "35999"},
+    ({"ZKP_DRIVER": "maverick", "ZKP_SELF_CHECK": "1", "PACKET": "2", "PROVER_WORKERS": "2", "ZKP_TIMEOUT": "35999"},
      "ZKP_TIMEOUT (35999 s) is shorter than the time limits of the 2 proof job(s), one after the other (Maverick's, "
      "whatever PROVER_WORKERS) (2 x ZKP_TL, 600 min)"),
-    ({"ZKP_DRIVER": "maverick", "PACKET": "2", "VERIFY_WAIT": "57599"},
+    ({"ZKP_DRIVER": "maverick", "ZKP_SELF_CHECK": "1", "PACKET": "2", "VERIFY_WAIT": "57599"},
      "VERIFY_WAIT (57599 s) is shorter than the time limits of the 2 proof job(s) and then of their check jobs, the "
      "proofs one after the other (Maverick's, whatever PROVER_WORKERS), the checks in rounds of ZKP_JOBS (1) one after "
      "the other (2 x ZKP_TL + 2 x ZKP_VERIFY_TL, 960 min)"),
-    ({"ZKP_DRIVER": "maverick", "TL": "506"}, "WAIT + 2 * ANCHOR_WAIT + COMPUTE_WAIT + ENG_WAIT + REQ_TIMEOUT + "
-                                              "VERIFY_WAIT do not fit in the pair's time limit TL (506 min)"),
+    ({"ZKP_DRIVER": "maverick", "TL": "306"}, "WAIT + 2 * ANCHOR_WAIT + COMPUTE_WAIT + ENG_WAIT + REQ_TIMEOUT + "
+                                              "VERIFY_WAIT do not fit in the pair's time limit TL (306 min)"),
     ({"PROVER_TIMEOUT": "2399", "PROVER_WORKERS": "2"},
      "PROVER_TIMEOUT (2399 s) is shorter than a proof job's time limit (ZKP_TL, 40 min)"),
     ({"PROVER_KEEP": "0"}, "PROVER_KEEP=0: a whole number above zero, please"),
@@ -1589,14 +1600,14 @@ def test_exchange_sh_finds_and_cancels_this_runs_maverick_proof_jobs_only(tmp_pa
         "7001", "7002", "7101"]
     assert not [line for line in progress if "7102" in line]
     (job,) = cpu_jobs(tmp_path)
-    assert job[:5] == ("exchange-test-verify", "2", "8G", "960", "cpu")                  # VERIFY_WAIT 57600 s
+    assert job[:5] == ("exchange-test-verify", "2", "8G", "560", "cpu")                  # VERIFY_WAIT 33600 s
     cmd = job[5]
     assert [cmd[cmd.index(o) + 1] for o in ("-n", "--proof-dir", "--zkp-timeout", "--zkp-jobs")] == [
-        "2", f"{big}/vproofs", "36000", "1"]
+        "2", f"{big}/vproofs", "12000", "1"]
     assert json.loads((tmp_path / "run" / "verify.env").read_text()) == {
         "ZKP_DRIVER": "maverick", "ZKP_WORK": str(work), "ZKP_VERIFY_TL": "180", "ZKP_VERIFY_NAME": "zkp-check-test",
         "IL_MAVERICK_WORK": str(big)}
     assert (tmp_path / "run" / "start.env").read_text().splitlines() == [
         f"IL_MAVERICK_WORK={big}", f"PROOF_DIR={big}/proofs", "PROVER_CMD=" + str(tmp_path / "stack" / "deploy" /
                                                                                    "verinf" / "zkp-prove.py"),
-        "PROVER_KEEP=2", "PROVER_TIMEOUT=18000", "PROVER_WORKERS=1", "ZKP_DRIVER=maverick", f"ZKP_WORK={work}"]
+        "PROVER_KEEP=2", "PROVER_TIMEOUT=6000", "PROVER_WORKERS=1", "ZKP_DRIVER=maverick", f"ZKP_WORK={work}"]

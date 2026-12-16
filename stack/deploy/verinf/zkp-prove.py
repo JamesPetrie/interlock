@@ -41,8 +41,14 @@ Settings (maverick's default after the slash):
                  admission report and a proof with)
   ZKP_S_B        the bound's scale (default 64, as job 7907 / refused when set:
                  the Maverick driver's scale is its own)
-  ZKP_TL         the job's time limit in minutes (default 40 / 300; sbatch
-                 --time, which overrides the job script's own line)
+  ZKP_TL         the job's time limit in minutes (default 40 / 100, 300
+                 with ZKP_SELF_CHECK=1; sbatch --time, which overrides the
+                 job script's own line)
+  ZKP_SELF_CHECK 1: the driver's own check of the proof (its clone's
+                 verify_proof, in the job, with the GPU held) runs to its end;
+                 0 (default): the job takes the proof as soon as the driver
+                 has published it and ends the driver (zkp-prove.sbatch); any
+                 other value is refused before anything is submitted
   ZKP_CPUS       the job's cores (default 16, the job file's line / 32; when
                  set, sbatch --cpus-per-task)
   ZKP_MEM        the job's memory (default 96G, the job file's line / 200G;
@@ -52,9 +58,12 @@ Settings (maverick's default after the slash):
                  --exclude=gpu-3 --qos=long); one that this command sets
                  itself (--job-name, --time, --mem, ...) is refused
 The maverick defaults are upstream's figures for the full model (2026-08-06,
-one A100 80 GB, analysis/routed-projected-status.md), untried here: the
-witness pass, admission report, proof and the check in the job about 4 h 10
-min; the prover's 70 GB of host memory and 65 GB on the GPU (no setting: the
+one A100 80 GB, analysis/routed-projected-status.md): the witness pass,
+admission report, proof and the check in the job about 4 h 10 min. Here
+(2026-12-15, one H100, 1,127 tokens, the plain driver) the witness pass,
+admission report and proof took 75 min, the same check (a CPU job of its
+own, 30 threads) 3 h 10 min, hence 100 min without it and 300 with it; the
+prover's 70 GB of host memory and 65 GB on the GPU (no setting: the
 site's node for proofs must have that much), and the 64 GB the driver reserves
 for the proof file on the node's /tmp, which counts as job memory where /tmp
 is memory (the in-job check's own memory at that size is not among the
@@ -84,7 +93,8 @@ SUBMIT = os.path.join(os.path.dirname(HERE), "submit.sh")
 DRIVER = "../analysis/interlock_challenge.py"       # run from the VerInf clone's prover/ directory
 NONCE = bytes(8).hex()          # the driver requires one and hands it to ilk_crypto.derive only, which does not use it
 MAVERICK_JOB = "ilstack-zkp-maverick"       # the name every Maverick job carries (zkp-enrol.sbatch's too): one at a time
-MAVERICK = {"ZKP_T_QUERIES": "54", "ZKP_TL": "300", "ZKP_CPUS": "32", "ZKP_MEM": "200G"}   # upstream's figures, untried
+MAVERICK = {"ZKP_T_QUERIES": "54", "ZKP_TL": "100", "ZKP_CPUS": "32", "ZKP_MEM": "200G"}   # see the settings above
+MAVERICK_SELF_TL = "300"                    # Maverick's ZKP_TL default with ZKP_SELF_CHECK=1 (the driver's check in the job)
 # A call's own Maverick job, found by its comment (the call's directory name, "$1") and cancelled
 CANCEL_OWN = ('for id in $(squeue --me -h -t PD,CF,R,S -o "%i %k" 2>/dev/null | '
               'awk -v c="$1" \'{ i = $1; sub(/^[^ ]* /, "") } $0 == c { print i }\'); do scancel "$id" 2>/dev/null; done')
@@ -215,7 +225,11 @@ def main(argv):
     if os.path.lexists(proof_out):
         print("zkp-prove: no proof: %s exists already" % proof_out, file=sys.stderr)
         return 1
-    limit = os.environ.get("ZKP_TL", MAVERICK["ZKP_TL"] if mav else "40")
+    self_check = os.environ.get("ZKP_SELF_CHECK") or "0"
+    if self_check not in ("0", "1"):
+        print("zkp-prove: no proof: ZKP_SELF_CHECK=%s is neither 0 (default) nor 1" % self_check, file=sys.stderr)
+        return 1
+    limit = os.environ.get("ZKP_TL", (MAVERICK_SELF_TL if self_check == "1" else MAVERICK["ZKP_TL"]) if mav else "40")
     if not (limit.isascii() and limit.isdigit() and int(limit) > 0):    # Slurm takes 0 for no limit at all
         print("zkp-prove: no proof: ZKP_TL=%s is not a whole number of minutes above zero" % limit, file=sys.stderr)
         return 1

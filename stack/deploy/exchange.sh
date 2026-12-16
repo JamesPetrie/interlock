@@ -79,7 +79,10 @@
 #   ZKP_DRIVER    zkp-prove.py's and zkp-verify.py's model: llama7b (default) or maverick (Llama 4 Maverick: the proof
 #                 jobs one at a time, whatever PROVER_WORKERS, the defaults marked Maverick below, and with the site's
 #                 IL_MAVERICK_WORK the proofs made, kept and fetched there); passed on
-#   ZKP_TL        each proof job's time limit in minutes (default 40; Maverick 300), passed on to zkp-prove.py
+#   ZKP_TL        each proof job's time limit in minutes (default 40; Maverick 100, 300 with ZKP_SELF_CHECK=1),
+#                 passed on to zkp-prove.py
+#   ZKP_SELF_CHECK  zkp-prove.sbatch's: 1, the driver's own check of each proof runs in the proof job to its end; 0
+#                 (default), the job takes the proof once the driver has published it; passed on
 #   ZKP_TIMEOUT   verify's --zkp-timeout: seconds to wait for the proofs, and for each check (default 3600, or more
 #                 as below)
 #   VERIFY_WAIT   seconds the verify with the proof may take, its job's time in the queue, proof jobs and checks
@@ -447,11 +450,13 @@ for w in "${ENGINE_ARG[@]}"; do
   case "$w" in [A-Za-z_]*=*) ;; *) fail "ENGINE_ARGS: $w is not KEY=VALUE" ;; esac
 done
 export ZKP_DRIVER="${ZKP_DRIVER:-llama7b}"
+case "${ZKP_SELF_CHECK:-0}" in 0|1) ;; *) fail "ZKP_SELF_CHECK=$ZKP_SELF_CHECK: 0 or 1, please" ;; esac
 # The defaults of ZKP_TL and ZKP_VERIFY_TL are zkp-prove.py's and zkp-verify-job.sh's; BIG: the site's place for
 # large proofs, if it has one (Maverick's only); ULINE: how a proof log's U line starts (the driver's).
 case "$ZKP_DRIVER" in
   llama7b) DEF_ZKP_TL=40 DEF_CHECK_TL=15 ;;
-  maverick) MAV=1 BIG="${IL_MAVERICK_WORK:-}" DEF_ZKP_TL=300 DEF_CHECK_TL=180 ULINE='[challenge] U = ' ;;
+  maverick) MAV=1 BIG="${IL_MAVERICK_WORK:-}" DEF_ZKP_TL=100 DEF_CHECK_TL=180 ULINE='[challenge] U = '
+            [ "${ZKP_SELF_CHECK:-0}" = 0 ] || DEF_ZKP_TL=300 ;;
   *) fail "ZKP_DRIVER=$ZKP_DRIVER: llama7b or maverick, please" ;;
 esac
 export WAIT="${WAIT:-300}" ZKP_TL="${ZKP_TL:-$DEF_ZKP_TL}"
