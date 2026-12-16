@@ -312,8 +312,8 @@ packet the stack served.
 ### The node's other traffic
 
 For the real experiment all traffic of the node that runs the model goes
-through the interlock (Peter, 2026-12-15). The design is proposed for the
-specification in PR 55. A prototype of the tunnel is in the working tree
+through the interlock (Peter, 2026-12-15). The design is in the
+specification since 2026-12-16 (PR 55). A prototype of the tunnel is in the working tree
 (`ilstack/tunnel.py`, off unless asked for; its use is in the stack's
 README). It has run against the tests' stand-in for the interlock with a
 real ssh and sshd on one machine, and on the board with a byte server in
@@ -364,6 +364,11 @@ ways (`stack_measurements.md`, The node's other traffic).
   nothing referenced, no proof is asked for it, and it is charged the
   most a payload can carry. The position in the stream is
   a counter in the payload, since a repeated packet gets a new ID.
+- **Compute batches the connection's bytes** (Peter, 2026-12-16, review of
+  PR 55: "wait for 1 second at least for more data (unless the packet is
+  full) before sending it. With the schedule, it'll only forward one packet
+  every second"). A packet takes the bytes that are waiting; a full one
+  leaves at once. Being built as a setting of compute, a second by default.
 - **The prototype, where it goes beyond what is decided above** (my
   choices and the coding agent's, 2026-12-15; Peter's to overrule):
   - Compute repeats its re-send request when nothing comes: a few times
@@ -421,7 +426,9 @@ ways (`stack_measurements.md`, The node's other traffic).
   TCP on it; how to reach the node when the board or compute is down,
   since such a path bypasses the interlock and is charged while it is
   connected.
-- **Open, from the prototype's review** (2026-12-15, for Peter): the first
+- **From the prototype's review, no action** (Peter, 2026-12-16: "the
+  sync packet is for timing feedback not for loss detection, if losses are
+  a problem we need a proper solution, so no action for now"). The first
   slot is also the safest slot for a response. A response packet behind an
   accepted tunnel packet in the same bucket loses the sync's view of its
   own loss, and is then repaired only by the frontend's timeout (the

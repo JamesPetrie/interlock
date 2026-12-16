@@ -19,8 +19,12 @@ What a packet carries (`Segment`, big-endian, 24 bytes ahead of the data):
 KIND, FLAGS, the data's length, the stream's number (`conn`), SEQ, ACK, END,
 BOUND. One mechanism serves both directions:
 
-- A stream's bytes go as numbered chunks (SEQ). The receiver hands them on
-  in order, holds those that come early and drops repeats.
+- A stream's bytes go as numbered chunks (SEQ). A chunk goes once it is
+  full, at the stream's end, and else `gather` after the first of its bytes
+  came: on the frontend GATHER, on compute, where every packet is charged,
+  COMPUTE_GATHER by default, so that a reply's bytes go in few packets at
+  the cost of that wait. The receiver hands them on in order, holds those
+  that come early and drops repeats.
 - No packet confirms anything: ACK, the chunks received in order from the
   other side, rides along on every packet, and lets the sender let go of
   what it keeps for resending. The frontend's packets also carry BOUND: the
@@ -100,6 +104,8 @@ _HEAD = struct.Struct(">BBHIIIII")   # KIND, FLAGS, length, conn, SEQ, ACK, END,
 HEADER = _HEAD.size
 
 GATHER = 0.002                  # s: bytes that come within this of the first are sent as one chunk
+COMPUTE_GATHER = 1.0            # s: compute's by default (--tunnel-gather-ms): a chunk that is not full waits this
+                                # long for more bytes, each packet being charged
 MARKS = (0.25, 0.5, 2.0)        # s after the frontend's last new chunk: its markers (past an ssh round trip's wait)
 ASKS = 4                        # re-send requests for one gap; one more wait past the last, then the stream closes
 ASK_EVERY = 1.0                 # s: the least wait between two of them, doubled after each
@@ -280,7 +286,8 @@ class Stream:
         self.seen = seen                    # the frontend's BOUND (`Endpoint.seen`)
         # sending
         self.pending = bytearray()
-        self.pending_since: float | None = None
+        self.pending_since: float | None = None # when the first byte still waiting came
+        self.arrivals: deque[list] = deque()    # [bytes, when] of each write still (partly) waiting, oldest first
         self.eof = False
         self.open_cut = not opener          # the opener's chunk 0 carries OPEN
         self.fin_cut = False
@@ -329,6 +336,18 @@ class Stream:
             if not self.pending:
                 self.pending_since = now
             self.pending += data
+            self.arrivals.append([len(data), now])
+
+    def _taken(self, n: int) -> None:
+        """`n` bytes left `pending` in a chunk: what waits now waits from
+        when its own first byte came, not the chunk's before it."""
+        while n and self.arrivals:
+            if self.arrivals[0][0] <= n:
+                n -= self.arrivals.popleft()[0]
+            else:
+                self.arrivals[0][0] -= n
+                n = 0
+        self.pending_since = self.arrivals[0][1] if self.arrivals else None
 
     def end(self, now: float) -> None:
         self.eof = True
@@ -345,6 +364,8 @@ class Stream:
         self.kept.clear()
         self.kept_bytes = 0
         self.pending.clear()
+        self.arrivals.clear()
+        self.pending_since = None
         self.held.clear()
         self.marks_at.clear()
         self.cert_bound = None
@@ -659,11 +680,10 @@ class Stream:
                 return out + self.due(now, None if limit is None else limit - len(out))
             data = bytes(self.pending[:self.capacity])
             del self.pending[:self.capacity]
+            self._taken(len(data))
             flags = CHUNK | (0 if self.open_cut else OPEN) | (FIN if self.eof and not self.pending else 0)
             self.open_cut = True
             self.fin_cut = bool(flags & FIN)
-            if not self.pending:
-                self.pending_since = None
             c = _Chunk(self.next_seq, flags, data)
             self.next_seq += 1
             self.kept[c.seq] = c
@@ -1291,9 +1311,10 @@ class ComputeTunnel(Tunnel):
     name = "tunnel (compute)"
 
     def __init__(self, dispatcher: Dispatcher, params: P.Params, target: tuple[str, int], size: int,
-                 gap_wait: float, rate: float | None = None, max_delay: float = CLOCK_MAX_DELAY):
+                 gap_wait: float, rate: float | None = None, max_delay: float = CLOCK_MAX_DELAY,
+                 gather: float = COMPUTE_GATHER):
         super().__init__(dispatcher, params, P.OUTBOUND,
-                         Settings(gap_wait, own_losses=own_bound(params.bucket_ms, max_delay),
+                         Settings(gap_wait, gather=gather, own_losses=own_bound(params.bucket_ms, max_delay),
                                   lost_at_once=clock_search(params.bucket_ms, max_delay),
                                   lost_wait=params.bucket_ms / 1000), size=size, rate=rate)
         self.target = target

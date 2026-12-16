@@ -490,7 +490,7 @@ async def compute(a) -> None:
         from .tunnel import ComputeTunnel
         tunnel = ComputeTunnel(dispatcher, params, _hostport(a.tunnel_target), fmt.packet_tokens * UNIT or params.s_max,
                                _tunnel_gap(a, params, frontend=False), rate=a.tunnel_rate,
-                               max_delay=a.max_delay_ms / 1000)
+                               max_delay=a.max_delay_ms / 1000, gather=a.tunnel_gather_ms / 1000)
     node = ComputeNode(params, dispatcher, pair, engine, fmt, tunnel=tunnel)
     stop = _Stop("compute", node.dispatcher.pacer_gone)
 
@@ -517,8 +517,8 @@ async def compute(a) -> None:
             log.info("compute: %s engine, interlock at %s, %s, temperature %s top_p %s seed %s", a.engine, a.interlock,
                      fmt, a.temperature, a.top_p, a.seed)
         if tunnel is not None:
-            log.info("compute: tunnel to %s, re-send requests after a gap of %g ms", a.tunnel_target,
-                     tunnel.endpoint.settings.gap_wait * 1000)
+            log.info("compute: tunnel to %s, re-send requests after a gap of %g ms, bytes gathered for up to %g ms",
+                     a.tunnel_target, tunnel.endpoint.settings.gap_wait * 1000, tunnel.endpoint.settings.gather * 1000)
         while not stop.asked.is_set():
             try:
                 await asyncio.wait_for(stop.asked.wait(), STATS_PERIOD)
@@ -1592,6 +1592,9 @@ def main(argv=None) -> None:
                    "connection through it is one to --tunnel-target (default: no tunnel)")
     c.add_argument("--tunnel-target", default="127.0.0.1:22", help="with --tunnel: where its connections go, host:port "
                    "(default the node's sshd)")
+    c.add_argument("--tunnel-gather-ms", type=float, default=1000.0, help="with --tunnel: how long the target's bytes "
+                   "wait for more before they go in a packet that is not full (a full one goes at once, and so does "
+                   "the stream's end): each packet is charged, and the wait is the cost, on every reply (default 1000)")
     _add_tunnel(c)
 
     e = sub.add_parser("engine", help="the engine alone, for a compute node on another machine (compute --engine remote)")
@@ -1751,6 +1754,8 @@ def main(argv=None) -> None:
         _complete_taps(a, "interlock", "listen", "stub", "iface")
         if getattr(a, "target", None) is not None:
             _check_target(a.target)
+        if not getattr(a, "tunnel_gather_ms", 0) >= 0:
+            raise SystemExit(f"--tunnel-gather-ms {a.tunnel_gather_ms:g}: a wait, 0 or more")
         if a.cmd == "keygen":
             keygen(a)
         elif a.cmd == "anchor":

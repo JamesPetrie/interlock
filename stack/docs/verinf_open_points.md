@@ -2232,10 +2232,12 @@ report). Nothing here has run on a GPU or with the Maverick file's weights.
     28 and 21 a client: a step of generation takes 2, 3.5 and 4.7 times
     as long with 4, 8 and 16 sequences in it as with one. The agent's
     guess, not profiled: every sequence brings in its own experts, and the
-    layer split runs the four GPUs one after the other. Whether that rate is enough, or vLLM on the
-    FP8 copy has to be measured against it, is for Peter (vLLM gave 54 to
-    55 tokens a second for one request on two B300 and was not run under
-    load);
+    layer split runs the four GPUs one after the other. Decided by Peter
+    on 2026-12-16: "we should stick to llama.cpp, but we can do reference
+    runs on vLLM and note the difference". The reference run on the FP8
+    copy needs two B300, so it waits for that node's scratch, and for his
+    go (vLLM gave 54 to 55 tokens a second for one request on two B300
+    and was not run under load);
   - the same request gives the same tokens again. A response served while
     others run can differ from the one served alone at a few positions,
     the batch dependence named above. Each is a generation of the model,

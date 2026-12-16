@@ -24,9 +24,10 @@ from interlock_standin import RealTicker, SoftwareInterlock
 from ilstack import packet as P
 from ilstack.dispatcher import Bucket, BucketBuilder, Dispatcher, Sent, _Job
 from ilstack.log import MemoryLog
-from ilstack.tunnel import (ANY, ASK, CERT_ASKS, CHUNK, FIN, HEADER, LAST_SEQ, LOSSES, LOST_WAIT,
-                            LOST_WAIT_MAX, MARK, MARKS, OPEN, RST, RST_AGAIN, RST_ANSWERS, TRIP, ComputeTunnel, Endpoint,
-                            FrontendTunnel, Segment, Settings, Stream, TunnelStats, _ranges, clock_search, own_bound)
+from ilstack.tunnel import (ANY, ASK, CERT_ASKS, CHUNK, COMPUTE_GATHER, FIN, GATHER, HEADER, LAST_SEQ, LOSSES,
+                            LOST_WAIT, LOST_WAIT_MAX, MARK, MARKS, OPEN, RST, RST_AGAIN, RST_ANSWERS, TRIP, ComputeTunnel,
+                            Endpoint, FrontendTunnel, Segment, Settings, Stream, TunnelStats, _ranges, clock_search,
+                            own_bound)
 from ilstack.wire import TcpServerWire
 
 DT = 0.001                      # the simulation's bucket
@@ -483,14 +484,16 @@ def sink(into: bytearray):
 
 
 @contextlib.asynccontextmanager
-async def tunneled(handler, params=FAST, gap_fe=0.3, gap_co=0.6, trip=TRIP, rate=None, unix=None, **kw):
+async def tunneled(handler, params=FAST, gap_fe=0.3, gap_co=0.6, trip=TRIP, rate=None, unix=None, gather=GATHER,
+                   **kw):
     """A stack with the tunnel, to a target server running `handler`; `.port` the frontend's tunnel (TCP), or
-    with `unix` its Unix socket there."""
+    with `unix` its Unix socket there. Compute gathers bytes for `gather` (the frontend's wait unless a test says
+    otherwise: quick replies)."""
     target = await asyncio.start_server(handler, "127.0.0.1", 0)
     s = Stack(params, **kw)
     s.fe.tunnel = FrontendTunnel(s.fe.dispatcher, params, gap_fe, rate=rate, trip=trip)
     s.co.tunnel = ComputeTunnel(s.co.dispatcher, params, ("127.0.0.1", target.sockets[0].getsockname()[1]),
-                                params.s_max, gap_co)
+                                params.s_max, gap_co, gather=gather)
     s.target = target
     try:
         async with s:
@@ -708,6 +711,83 @@ def test_a_second_connection_is_refused_while_one_sends_and_a_dead_target_resets
     run(main(), timeout=40)
 
 
+# --- compute's gather wait ---------------------------------------------------------------
+
+def test_computes_partial_chunk_waits_for_more_bytes_and_a_full_one_does_not():
+    """Compute's gather wait (COMPUTE_GATHER by default): a chunk that is not
+    full goes `gather` after its first byte came, with the bytes that came
+    meanwhile; a full one goes at once, and the rest waits from when its own
+    first byte came, not the full chunk's; the stream's end goes at once."""
+    assert COMPUTE_GATHER == 1.0 and GATHER == 0.002
+    st = Stream(1, CAP, Settings(1.5, gather=COMPUTE_GATHER), TunnelStats(), opener=False)
+    st.write(b"a" * 10, 0.0)
+    assert st.due(0.5) == [] and st.wake(0.5) == 1.0
+    st.write(b"b" * 10, 0.6)                                    # comes during the wait: joins the chunk
+    assert st.due(0.99) == []
+    (seg, _), = st.due(1.0)
+    assert (seg.flags, seg.seq, seg.data) == (CHUNK, 0, b"a" * 10 + b"b" * 10) and st.wake(1.0) is None
+    st.write(b"c" * (CAP - 5), 2.0)
+    st.write(b"d" * 10, 2.7)                                    # fills a chunk: it goes at once
+    (seg, _), = st.due(2.7)
+    assert seg.data == b"c" * (CAP - 5) + b"d" * 5 and st.backlog() == 5
+    assert st.due(3.0) == [] and st.wake(3.0) == pytest.approx(3.7)    # the rest: from 2.7, its first byte's time
+    (seg, _), = st.due(3.7)
+    assert seg.data == b"d" * 5
+    st.write(b"e" * 3, 5.0)
+    st.end(5.0)                                                 # the end: at once
+    (seg, _), = st.due(5.0)
+    assert (seg.flags, seg.data) == (CHUNK | FIN, b"eee")
+
+
+def test_bytes_gathering_on_compute_hold_back_no_resend_request_or_rst():
+    """While bytes wait to fill a chunk, what goes anyway goes as before: a
+    chunk lost on compute's own leg again at once, a re-send request once the
+    gap wait has passed, an RST at once; the waiting bytes go in one chunk at
+    their time, and no packet goes for them before."""
+    st = Stream(1, CAP, Settings(0.05, gather=COMPUTE_GATHER, own_losses=OWN, lost_at_once=SEARCH), TunnelStats(),
+                opener=False)
+    st.write(b"x" * CAP, 0.0)
+    (seg, tag), = st.due(0.0)
+    st.write(b"y" * 7, 0.1)
+    st.lost(tag, False, 0.2)                                    # its packet not taken: again at once, alone
+    assert [(s.flags, s.seq, s.data) for s, _ in st.due(0.2)] == [(CHUNK, 0, b"x" * CAP)] and st.backlog() == 7
+    st.receive(Segment(CHUNK, 1, 1, data=b"q"), 0.3)            # the frontend's chunk 1 before its chunk 0: a gap
+    assert st.due(0.34) == [] and [s.flags for s, _ in st.due(0.35)] == [ASK] and st.backlog() == 7
+    assert st.wake(0.35) == pytest.approx(1.1)
+    (seg, _), = st.due(1.1)
+    assert (seg.seq, seg.data) == (1, b"y" * 7)
+    st.write(b"z", 1.2)
+    st.abort("a test's")
+    assert [s.flags for s, _ in st.due(1.2)] == [RST]
+
+
+def test_compute_gathers_a_replys_bytes_into_one_packet_through_the_stack():
+    """Through the stack and the stand-in, with compute's wait at half a
+    second: the target's two writes, 0.1 s apart, come back in one outbound
+    packet, no sooner than the wait."""
+    async def main():
+        async with tunneled(echo, gather=0.5) as s:
+            reader, writer = await asyncio.open_connection("127.0.0.1", s.port)
+            out0 = s.il.counters[P.OUTBOUND].accepted
+            t0 = time.monotonic()
+            writer.write(b"ab")
+            await asyncio.sleep(0.1)
+            writer.write(b"cd")
+            assert await asyncio.wait_for(reader.readexactly(4), 10) == b"abcd"
+            took = time.monotonic() - t0
+            await asyncio.sleep(0.3)
+            assert s.il.counters[P.OUTBOUND].accepted - out0 == 1 and took >= 0.5
+            assert s.co.tunnel.stats.chunks == 1 and s.co.tunnel.stats.packets == 1
+            writer.close()
+    run(main(), timeout=30)
+
+
+def test_computes_gather_wait_is_not_negative():
+    from ilstack import cli
+    with pytest.raises(SystemExit, match=r"^--tunnel-gather-ms -1: a wait, 0 or more$"):
+        cli.main(["compute", "--interlock", "127.0.0.1:1", "--tunnel", "--tunnel-gather-ms", "-1"])
+
+
 # --- real nodes end to end ---------------------------------------------------------------
 
 def test_the_tunnel_between_real_nodes(tmp_path):
@@ -789,6 +869,7 @@ def test_the_tunnel_between_real_nodes(tmp_path):
     assert out["back"] == up and out["pipe"] == 0 and out["mode"] == 0o600
     assert out["reset"] == 1 and "the stream ended in RST" in out["reset_err"]
     assert out["fe_code"] == 0 and out["co_code"] == 0, out["fe"] + out["co"]
+    assert "re-send requests after a gap of 10000 ms, bytes gathered for up to 1000 ms" in out["co"]
     line = [x for x in out["co"].splitlines() if " tunnel {" in x][-1]
     stats = ast.literal_eval(line.split(" tunnel ", 1)[1])
     assert stats["asks"] == 0 and stats["ended"] == 1 and stats["reset"] == 1

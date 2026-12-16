@@ -18,7 +18,7 @@ compute node as packets in the interlock's format; the compute node runs the mod
 |---|---|---|---|
 | Hetzner box | public ingress | reverse proxy (Caddy or nginx) for TLS, sshd as tunnel endpoint | none, config only |
 | frontend node | prover frontend | FastAPI + uvicorn (HTTP), HuggingFace tokenizers (chat template, encode/decode), request encryption, response decryption | dispatcher and release step, log |
-| compute node | prover compute | vLLM engine with tensor parallelism, model weights, request decryption, response encryption | dispatcher and release step, log |
+| compute node | prover compute | the engine (e.g. vLLM), model weights, request decryption, response encryption | dispatcher and release step, log |
 | FPGA board | interlock | none | gateware (`gateware/`) |
 
 Note: we also use the Hetzner box as the remote verifier.
@@ -32,10 +32,18 @@ the compute node, which has the GPUs.
 
 
 **The link.** Everything that crosses between the two nodes is a packet in
-the interlock's format: a public header (ID, reference, key commitment) and
-an encrypted payload of token ids. No text ever crosses. The packets go out
+the interlock's format: a public header and a payload, which for inference
+is encrypted token ids. The packets go out
 as raw ethernet frames to the interlock's port, and the
 interlock forwards what it accepts out of its other port.
+
+**The node's other traffic.** The interlock is the compute node's only
+network path, so what the node needs besides inference crosses it too. In
+this prototype that is an SSH connection between the two nodes, chosen for
+simplicity, carried in packets of the same format. No proof explains such a
+packet, so one that leaves
+the node is charged its whole payload when it is challenged. The connection
+costs nothing while it is silent and is dear to use.
 
 **Interlock.** The FPGA board: it applies the validity rules, hashes the
 traffic and emits one certificate per certificate interval, and it sends the
@@ -81,11 +89,11 @@ The frontend learns of a drop from the sync feedback, which names the first
 slot accepted in each bucket, or by timeout, and sends the request again as
 a new chain under a new pair key.
 
-### Not in the frontend
+### The tunnel
 
-Skipped: load balancing, model routing, prompt caching, moderation,
-multi-tenant quotas. Delegated outside the codebase: TLS termination and
-public exposure (§2).
+The frontend holds the outer end of the SSH connection (§2): a local port
+that an SSH client uses as its transport. Bytes for the node go out through
+the dispatcher as tunnel packets, beside the requests.
 
 ### Later
 
@@ -103,14 +111,22 @@ public exposure (§2).
 - **Streaming responses.** Compute can emit a response as several messages as
   tokens are produced, each a whole number of tokens chained by reference, and
   the frontend forwards each as a server-sent event.
+- **Scheduling.** The frontend sends plaintext schedule packets that assign
+  upcoming outbound slots, in a slot kept for them in each inbound bucket.
+  An outstanding request is given slots for its response, each with the
+  probability that the response will be ready, and what was not ready is
+  scheduled again. The tunnel is given slots at a low fixed rate. The
+  verifier predicts a slot from the schedule: a slot is charged by how
+  likely the schedule said it was to be filled, and a response's reference
+  is the scheduled one and costs next to nothing.
 
 ## 4. The compute node
 
 One process on the compute node: the engine, with the same pipeline
 in front of it as on the frontend. Requests arrive from the wire and flow left
 to right, responses right to left through the same stages. The token ids that
-come out of crypto are exactly what the tokenizer would have handed vLLM in a
-normal stack; the interlock path is inserted into that line.
+come out of crypto are exactly what the tokenizer would have handed the engine
+in a normal stack; the interlock path is inserted into that line.
 
 ![Compute pipeline, both directions: the dispatcher turns packets into messages and back; crypto decrypts requests and encrypts responses; vLLM consumes and produces token ids.](../../docs/fig-compute-pipeline.svg)
 
@@ -118,7 +134,7 @@ normal stack; the interlock path is inserted into that line.
 
 | Stage | Standard or custom | Does |
 |---|---|---|
-| **vLLM** | standard | The engine: model loading, tensor parallelism across the GPUs, continuous batching across concurrent requests, KV cache and prefix caching. Takes token-id prompts, returns token ids that go back down the same chain. No HTTP server and no tokenizer on this node. The call into it and the reply out of it are a few lines of plumbing, as on the frontend. |
+| **Engine** | standard (e.g. vLLM) | The engine: model loading, the model spread across the GPUs, batching across concurrent requests, KV cache and prefix caching. Takes token-id prompts, returns token ids that go back down the same chain. The call into it and the reply out of it are a few lines of plumbing, as on the frontend. |
 | **Crypto** | standard cipher | Finds a request's pair key by the commitment in its header, reassembles and decrypts the request, and encrypts the response under the same key. |
 | **Dispatcher** | custom | Stamps response packets with outbound IDs, in a bucket later than the request they reference, and sends them in their bucket, tracking the interlock's clock from the sync feedback on this port. |
 | **Release** | custom (process) | The pacer process: puts each built bucket on the wire at the instant the dispatcher picked, frames in order. It also reads the link and passes on what arrives. |
@@ -126,7 +142,7 @@ normal stack; the interlock path is inserted into that line.
 
 ### Models
 
-vLLM with tensor parallelism across the 8 GPUs is the standard way to serve
+An open-source engine (like vLLM) across multiple GPUs is the standard way to serve
 open-weight models; the same code path serves a tiny model for bring-up and a
 frontier-class one for the real testing. Any open-weight model whose weights fit in the node's GPU
 memory is in reach, but a proof needs a model the ZK prover also supports. Weights are pulled once to the shared home.
@@ -136,10 +152,15 @@ memory is in reach, but a proof needs a model the ZK prover also supports. Weigh
 The interlock drops non-compliant response packets the same way as
 requests.
 
-### Not on compute
+### The tunnel
 
-No HTTP server, no tokenizer, no text, no API keys, no route to the internet.
-The node sees only encrypted token messages and runs the engine.
+Compute holds the node's end of the SSH connection (§2) and joins it to the
+node's own SSH server. Every packet it sends is charged, so it sends as few
+as the connection needs.
+
+Nothing limits yet how often a tunnel packet may leave. That is temporary:
+once responses are scheduled (Later), a tunnel packet leaves only in a slot
+the schedule gives the tunnel.
 
 ### Later
 
@@ -152,3 +173,6 @@ The node sees only encrypted token messages and runs the engine.
   encrypted payload so the frontend resends in full.
 - **Streaming.** Emit the response as several messages as tokens are
   produced, each a whole number of tokens, so the frontend can stream.
+- **Scheduling.** Compute queues finished response packets and fills each
+  scheduled slot if its packet is ready, leaving it empty otherwise. A
+  tunnel packet leaves only in a slot scheduled for the tunnel.

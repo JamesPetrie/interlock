@@ -512,6 +512,12 @@ ssh -o ProxyCommand='ilstack tunnel-connect <run directory>/tunnel.sock' <user>@
   An idle connection sends nothing in either direction as long as ssh's
   keepalives stay off, as they are by default (`ServerAliveInterval`, the
   server's `ClientAliveInterval`).
+- Compute holds what the node sends for up to a second for more before a
+  packet that is not full goes (`--tunnel-gather-ms`, default 1000; a full
+  packet and the connection's end go at once). A command line typed into a
+  shell then costs about 4 charged packets instead of 14, but every reply
+  comes up to a second later, and a login, nine replies in turn, takes
+  about 8 s instead of 0.3 s.
 - One connection at a time. ssh's own multiplexing (`ControlMaster`) puts
   several sessions on it.
 - The socket is for the frontend's user only, and `tunnel-connect` is the
