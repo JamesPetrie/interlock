@@ -81,12 +81,6 @@ The frontend learns of a drop from the sync feedback, which names the first
 slot accepted in each bucket, or by timeout, and sends the request again as
 a new chain under a new pair key.
 
-### Not in the frontend
-
-Skipped: load balancing, model routing, prompt caching, moderation,
-multi-tenant quotas. Delegated outside the codebase: TLS termination and
-public exposure (§2).
-
 ### Later
 
 - **Context reuse.** The first version resends the full conversation every
