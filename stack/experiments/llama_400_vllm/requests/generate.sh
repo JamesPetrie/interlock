@@ -1,29 +1,25 @@
 #!/bin/bash
-# How requests.jsonl.gz was made (2026-12-17); the same file drives the H100 and the A100 runs.
+# How the ShareGPT request list of the vLLM throughput runs was made (2026-12-17); the same list drives both nodes.
+# The list itself and the conversation text are not in this repository: regenerate them from the pinned file.
 #
-# Inputs:
-#   STACK     the interlock stack (ilstack), for HfTokenizer.chat (Meta's Llama 4 chat template) and .tok/.decode
-#   TOK       Meta's Llama 4 Maverick tokenizer files (tokenizer.json sha256 172c9eb4beafc72601690da3ccfcede5c2e6806a8d5ec1fca33e22acea8023a4;
-#             equal to those in RedHatAI/Llama-4-Maverick-17B-128E-Instruct-quantized.w4a16 at 68499af)
-#   BOOKS     the five Project Gutenberg plain-text files of books.tsv (sha256 there)
-# Step 1 (2026-12-15): gen_requests.py with its defaults (seed 1, packet 359, totals 400..1100) made the load list of
-#   the llama.cpp runs; its two "baseline" requests are taken over unchanged.
-# Step 2 (2026-12-17): gen_pool.py, seed 2, 50,000 pool requests (same shapes as step 1), the baseline rows of step 1
-#   first. 135 s on 4 CPU cores. Its printout:
-#     50002 requests (2 baseline + 50000 pool): pass 0 (texts used once) 2016, pass 1 (texts reused from random words)
-#     47984; first 16 ids all distinct: True (1881 made again); fully distinct: True
-#     request length off the wanted by -2..1 (exact: 44361); two-packet 16706/50000; total 439..1100, mean 831;
-#     request mean 352
-#   pool.jsonl: 109,168,090 bytes, md5 4bf84a80aae648e29416a757982aee2a,
-#   sha256 3782f0a67163b3f4ae4971eafed58123fe9a9089fc122dda8500b71387c3c034; requests.jsonl.gz = gzip -9 -n of it.
-#
-# A line: {"set": "baseline"|"pool", "j": index in its set, "total": request + response tokens, "response": tokens to
-#   generate (359 or 718: one or two packets), "request_len": len(ids), "book": "pg<id>", "para"/"where": where the
-#   text starts ("para N" = paragraph N, "word N" = word N of the book's paragraphs joined), "ask": which of the four
-#   instructions ends it, "text_pass": 0 = text used once, 1 = text reused from a random word, "ids": the request's
-#   token ids, chat-formatted, BOS first}
+# Source: ShareGPT_V3_unfiltered_cleaned_split.json of the dataset anon8231489123/ShareGPT_Vicuna_unfiltered on Hugging
+#   Face (the file vLLM's benchmark documentation names), revision 192ab2185289094fc556ec8ce5ce1e8e587154ca,
+#   672,837,942 bytes, sha256 35f0e213ce091ed9b9af2a1f0755e9d39f9ccec34ab281cd4ca60d70f6479ba4; fetched anonymously.
+# Tokenizer: Meta's Llama 4 Maverick tokenizer files (tokenizer.json sha256
+#   172c9eb4beafc72601690da3ccfcede5c2e6806a8d5ec1fca33e22acea8023a4); STACK: the interlock stack (HfTokenizer.chat).
+# Arguments: T_MAX 2048, packet 359, seed 0, maximum request T_MAX - 359 = 1689 (the defaults).
+# Result: requests-sharegpt-t2048.jsonl, 61,092,499 bytes,
+#   sha256 df223db2e67f91121b0847e996dcb9b6153ef7ca94c0933d1255d57c8bc27162: 2 baseline + 54,786 requests in order.
+#   Of 94,145 entries: 92,886 with two or more turns (vLLM's filter); dropped: 34,099 not human-then-model in turns
+#   0-1, 1,945 shorter than 4 tokens (vLLM's rule), 2,054 requests above 1,689 tokens; 353 responses capped at T_MAX.
+#   As in vLLM's sample, 10,741 rows repeat an earlier row's first turn exactly (the first at pool index 358);
+#   --distinct drops them.
 set -euo pipefail
-STACK=${STACK:?} TOK=${TOK:?} BOOKS=${BOOKS:?}
-python -I gen_requests.py "$STACK" "$TOK" "$BOOKS" requests-2026-12-15.jsonl
-python -I gen_pool.py "$STACK" "$TOK" "$BOOKS" requests-2026-12-15.jsonl pool.jsonl --count 50000 --seed 2
-gzip -9 -n -c pool.jsonl > requests.jsonl.gz
+STACK=${STACK:?} TOK=${TOK:?}
+REV=192ab2185289094fc556ec8ce5ce1e8e587154ca
+F=ShareGPT_V3_unfiltered_cleaned_split.json
+curl -sS --fail --no-netrc -L -o "$F" \
+  "https://huggingface.co/datasets/anon8231489123/ShareGPT_Vicuna_unfiltered/resolve/$REV/$F"
+echo "35f0e213ce091ed9b9af2a1f0755e9d39f9ccec34ab281cd4ca60d70f6479ba4  $F" | sha256sum -c
+python -I gen_sharegpt.py "$STACK" "$TOK" "$F" requests-sharegpt-t2048.jsonl --t-max 2048 --packet 359 --seed 0
+echo "df223db2e67f91121b0847e996dcb9b6153ef7ca94c0933d1255d57c8bc27162  requests-sharegpt-t2048.jsonl" | sha256sum -c
