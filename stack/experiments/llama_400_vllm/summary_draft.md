@@ -10,4 +10,4 @@ Model and engine configuration.
 - Total: request and response together are at most 4,096 tokens.
 - Requests: ShareGPT; `requests/generate.sh` writes the list.
 - Load: a fixed number of parallel requests. When one is answered, the next
-  of the list is sent.
+  of the list is sent. `job/vllm-ladder.sbatch` runs it.

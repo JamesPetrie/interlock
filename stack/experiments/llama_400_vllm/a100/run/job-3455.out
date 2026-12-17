@@ -1,0 +1,119 @@
+node a100-1 start 2026-12-17T13:07:37Z gpus 0,1,2,3 (4); out /scratch/<user>/mav-eng/load/out/vllm-ladder-a100-1-3455
+0, NVIDIA A100-SXM4-80GB, 0 MiB, 81920 MiB, 580.196.07, 8.0, 400.00 W, 1410 MHz, 1593 MHz
+1, NVIDIA A100-SXM4-80GB, 0 MiB, 81920 MiB, 580.196.07, 8.0, 400.00 W, 1410 MHz, 1593 MHz
+2, NVIDIA A100-SXM4-80GB, 0 MiB, 81920 MiB, 580.196.07, 8.0, 400.00 W, 1410 MHz, 1593 MHz
+3, NVIDIA A100-SXM4-80GB, 0 MiB, 81920 MiB, 580.196.07, 8.0, 400.00 W, 1410 MHz, 1593 MHz
+== nvidia-smi topo -m
+	[4mGPU0	GPU1	GPU2	GPU3	CPU Affinity	NUMA Affinity	GPU NUMA ID[0m
+GPU0	 X 	NV12	NV12	NV12	64-79,192-207	1		N/A
+GPU1	NV12	 X 	NV12	NV12	64-79,192-207	1		N/A
+GPU2	NV12	NV12	 X 	NV12	64-79,192-207	1		N/A
+GPU3	NV12	NV12	NV12	 X 	64-79,192-207	1		N/A
+
+Legend:
+
+  X    = Self
+  SYS  = Connection traversing PCIe as well as the SMP interconnect between NUMA nodes (e.g., QPI/UPI)
+  NODE = Connection traversing PCIe as well as the interconnect between PCIe Host Bridges within a NUMA node
+  PHB  = Connection traversing PCIe as well as a PCIe Host Bridge (typically the CPU)
+  PXB  = Connection traversing multiple PCIe bridges (without traversing the PCIe Host Bridge)
+  PIX  = Connection traversing at most a single PCIe bridge
+  NV#  = Connection traversing a bonded set of # NVLinks
+== nvidia-smi nvlink -s
+GPU 0: NVIDIA A100-SXM4-80GB (UUID: GPU-<uuid>)
+	 Link 0: 25 GB/s
+	 Link 1: 25 GB/s
+	 Link 2: 25 GB/s
+	 Link 3: 25 GB/s
+	 Link 4: 25 GB/s
+	 Link 5: 25 GB/s
+	 Link 6: 25 GB/s
+	 Link 7: 25 GB/s
+	 Link 8: 25 GB/s
+	 Link 9: 25 GB/s
+	 Link 10: 25 GB/s
+	 Link 11: 25 GB/s
+GPU 1: NVIDIA A100-SXM4-80GB (UUID: GPU-<uuid>)
+	 Link 0: 25 GB/s
+	 Link 1: 25 GB/s
+	 Link 2: 25 GB/s
+	 Link 3: 25 GB/s
+	 Link 4: 25 GB/s
+	 Link 5: 25 GB/s
+	 Link 6: 25 GB/s
+	 Link 7: 25 GB/s
+	 Link 8: 25 GB/s
+	 Link 9: 25 GB/s
+	 Link 10: 25 GB/s
+	 Link 11: 25 GB/s
+GPU 2: NVIDIA A100-SXM4-80GB (UUID: GPU-<uuid>)
+	 Link 0: 25 GB/s
+	 Link 1: 25 GB/s
+	 Link 2: 25 GB/s
+	 Link 3: 25 GB/s
+	 Link 4: 25 GB/s
+	 Link 5: 25 GB/s
+	 Link 6: 25 GB/s
+	 Link 7: 25 GB/s
+	 Link 8: 25 GB/s
+	 Link 9: 25 GB/s
+	 Link 10: 25 GB/s
+	 Link 11: 25 GB/s
+GPU 3: NVIDIA A100-SXM4-80GB (UUID: GPU-<uuid>)
+	 Link 0: 25 GB/s
+	 Link 1: 25 GB/s
+	 Link 2: 25 GB/s
+	 Link 3: 25 GB/s
+	 Link 4: 25 GB/s
+	 Link 5: 25 GB/s
+	 Link 6: 25 GB/s
+	 Link 7: 25 GB/s
+	 Link 8: 25 GB/s
+	 Link 9: 25 GB/s
+	 Link 10: 25 GB/s
+	 Link 11: 25 GB/s
+vllm 0.35.0 torch 2.14.0+cu130
+b3794e64f5f0d9bc3c4f22a308662e8ecf538d16a15d905913be4f60289b8cfa  requests-sharegpt-vllm-t4096.jsonl
+77e660e0f7d7bd30a4ab1f17ad408cb69e57297808a180b5b3ddefd5ef18a732  load_vllm_ladder.py
+load_vllm_ladder exit 0 at 13:43:08
+engine up after 201 s (job time 201 s)
+KV cache 2056192 tokens: holds about 4469 requests at 460 tokens each
+stages (parallel requests) 4,16,64,256,512 seconds 360.0 drain 120.0 requests in the list 84511
+BASELINE request 22 + response 359: first token 0.206 s, first packet 5.32 s, end 5.32 s, 67.5 tok/s, first end None
+BASELINE request 24 + response 718: first token 0.018 s, first packet 5.09 s, end 10.16 s, 70.7 tok/s, first end None
+STAGE stage0, 4 parallel requests: 206 responses, no failures, 369 s; 254.1 tok/s (63.52 per parallel request), steady window 256.5 tok/s (64.12 per parallel request); first token median 0.062 p95 0.116 max 0.148 s; first packet median 5.593 p95 5.701 max 5.74 s; end median 5.621 p95 11.276 max 16.805 s
+STAGE stage1, 16 parallel requests: 843 responses, no failures, 368 s; 971.8 tok/s (60.74 per parallel request), steady window 982.2 tok/s (61.39 per parallel request); first token median 0.139 p95 0.253 max 0.322 s; first packet median 5.865 p95 6.013 max 6.082 s; end median 5.89 p95 11.766 max 17.792 s
+STAGE stage2, 64 parallel requests: 2180 responses, no failures, 378 s; 2491.8 tok/s (38.93 per parallel request), steady window 2551.8 tok/s (39.87 per parallel request); first token median 0.326 p95 0.659 max 0.923 s; first packet median 9.005 p95 9.273 max 9.42 s; end median 9.042 p95 18.019 max 27.437 s
+STAGE stage3, 256 parallel requests: 4081 responses, no failures, 384 s; 4594.5 tok/s (17.95 per parallel request), steady window 4711.1 tok/s (18.4 per parallel request); first token median 1.022 p95 1.966 max 3.462 s; first packet median 19.651 p95 20.121 max 21.126 s; end median 19.724 p95 39.125 max 58.943 s
+STAGE stage4, 512 parallel requests: 5237 responses, no failures, 392 s; 5719.5 tok/s (11.17 per parallel request), steady window 5912.4 tok/s (11.55 per parallel request); first token median 1.335 p95 3.664 max 7.669 s; first packet median 31.523 p95 33.65 max 37.437 s; end median 31.617 p95 62.561 max 97.932 s
+RESULT {"p4": {"responses": 206, "gen_tok_per_s": 254.1, "gen_tok_per_s_per_parallel_request": 63.52, "window_tok_per_s": 256.5, "window_tok_per_s_per_parallel_request": 64.12, "failures": {}}, "p16": {"responses": 843, "gen_tok_per_s": 971.8, "gen_tok_per_s_per_parallel_request": 60.74, "window_tok_per_s": 982.2, "window_tok_per_s_per_parallel_request": 61.39, "failures": {}}, "p64": {"responses": 2180, "gen_tok_per_s": 2491.8, "gen_tok_per_s_per_parallel_request": 38.93, "window_tok_per_s": 2551.8, "window_tok_per_s_per_parallel_request": 39.87, "failures": {}}, "p256": {"responses": 4081, "gen_tok_per_s": 4594.5, "gen_tok_per_s_per_parallel_request": 17.95, "window_tok_per_s": 4711.1, "window_tok_per_s_per_parallel_request": 18.4, "failures": {}}, "p512": {"responses": 5237, "gen_tok_per_s": 5719.5, "gen_tok_per_s_per_parallel_request": 11.17, "window_tok_per_s": 5912.4, "window_tok_per_s_per_parallel_request": 11.55, "failures": {}}}
+(EngineCore pid=1253373) INFO 12-17 13:11:04 [core.py:445] init engine (profile, create kv cache, warmup model) took 58.00 s (compilation: 20.79 s)
+(EngineCore pid=1253373) INFO 12-17 13:11:04 [kv_cache_utils.py:1218] GPU KV cache size: 514,048 tokens, Maximum concurrency for 8,192 tokens per request: 62.75x
+(Worker pid=1253387) INFO 12-17 13:08:03 [cuda_communicator.py:386] Using ['CUSTOM', 'PYNCCL'] all-reduce backends (in dispatch order) for group 'tp:0' out of potential backends: ['FLASHINFER_PCIE_IPC', 'FLASHINFER', 'NCCL_SYMM_MEM', 'QUICK_REDUCE', 'AITER_CUSTOM', 'CUSTOM', 'SYMM_MEM', 'PYNCCL'].
+(Worker pid=1253387) INFO 12-17 13:08:04 [cuda_communicator.py:386] Using ['PYNCCL'] all-reduce backends (in dispatch order) for group 'ep:0' out of potential backends: ['FLASHINFER_PCIE_IPC', 'FLASHINFER', 'NCCL_SYMM_MEM', 'QUICK_REDUCE', 'AITER_CUSTOM', 'CUSTOM', 'SYMM_MEM', 'PYNCCL'].
+(Worker_TP0 pid=1253387) INFO 12-17 13:08:05 [compressed_tensors_moe.py:139] Using CompressedTensorsWNA16MoEMethod
+(Worker_TP0 pid=1253387) INFO 12-17 13:10:03 [default_loader.py:572] Loading weights took 117.53 seconds
+(Worker_TP0 pid=1253387) INFO 12-17 13:10:04 [model_runner.py:461] Model loading took 50.19 GiB memory and 119.593711 seconds
+(Worker_TP0 pid=1253387) INFO 12-17 13:10:04 [utils.py:415]   linear    |    96 | MarlinLinearKernel             | language_model.model.layers.[0-46 (24)].feed_forward.{gate_up_proj,down_proj}, language_model.model.layers.[1-47 (24)].feed_forward.shared_expert.{gate_up_proj,down_proj}
+(Worker_TP0 pid=1253387) INFO 12-17 13:10:04 [utils.py:415]   moe       |    24 | MarlinExperts [w=int4, a=none] | language_model.model.layers.[1-47 (24)].feed_forward.experts.routed_experts
+(Worker_TP0 pid=1253387) INFO 12-17 13:10:41 [gpu_worker.py:866] Available KV cache memory: 27.68 GiB
+(Worker_TP0 pid=1253387) INFO 12-17 13:11:00 [gpu_worker.py:1237] Free memory on device (77.62/79.25 GiB) on startup. Desired GPU memory utilization is (1.0, 79.25 GiB). Actual usage is 50.9 GiB for consumed memory (weights + non-torch), 0.67 GiB for peak activation, and 0.78 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=28724973568` (26.75 GiB) to fit int
+(Worker_TP0 pid=1253387) INFO 12-17 13:11:00 [model_runner.py:1247] Graph capturing finished in 7 secs, took 0.78 GiB
+(Worker_TP0 pid=1253387) INFO 12-17 13:11:04 [extensible_kv_cache.py:546] Extended KV cache to 32128 blocks (23.53 GiB).
+(Worker_TP1 pid=1253389) INFO 12-17 13:10:05 [model_runner.py:461] Model loading took 50.19 GiB memory and 119.732909 seconds
+(Worker_TP1 pid=1253389) INFO 12-17 13:11:00 [gpu_worker.py:1237] Free memory on device (77.62/79.25 GiB) on startup. Desired GPU memory utilization is (1.0, 79.25 GiB). Actual usage is 50.9 GiB for consumed memory (weights + non-torch), 0.67 GiB for peak activation, and 0.78 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=28724973568` (26.75 GiB) to fit int
+(Worker_TP1 pid=1253389) INFO 12-17 13:11:00 [model_runner.py:1247] Graph capturing finished in 7 secs, took 0.78 GiB
+(Worker_TP1 pid=1253389) INFO 12-17 13:11:04 [extensible_kv_cache.py:546] Extended KV cache to 32128 blocks (23.53 GiB).
+(Worker_TP2 pid=1253391) INFO 12-17 13:10:06 [model_runner.py:461] Model loading took 50.19 GiB memory and 121.659819 seconds
+(Worker_TP2 pid=1253391) INFO 12-17 13:11:00 [gpu_worker.py:1237] Free memory on device (77.62/79.25 GiB) on startup. Desired GPU memory utilization is (1.0, 79.25 GiB). Actual usage is 50.9 GiB for consumed memory (weights + non-torch), 0.67 GiB for peak activation, and 0.78 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=28724973568` (26.75 GiB) to fit int
+(Worker_TP2 pid=1253391) INFO 12-17 13:11:00 [model_runner.py:1247] Graph capturing finished in 7 secs, took 0.78 GiB
+(Worker_TP2 pid=1253391) INFO 12-17 13:11:04 [extensible_kv_cache.py:546] Extended KV cache to 32128 blocks (23.53 GiB).
+(Worker_TP3 pid=1253393) INFO 12-17 13:10:05 [model_runner.py:461] Model loading took 50.19 GiB memory and 120.391049 seconds
+(Worker_TP3 pid=1253393) INFO 12-17 13:11:00 [gpu_worker.py:1237] Free memory on device (77.62/79.25 GiB) on startup. Desired GPU memory utilization is (1.0, 79.25 GiB). Actual usage is 50.9 GiB for consumed memory (weights + non-torch), 0.67 GiB for peak activation, and 0.78 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=28724973568` (26.75 GiB) to fit int
+(Worker_TP3 pid=1253393) INFO 12-17 13:11:00 [model_runner.py:1247] Graph capturing finished in 7 secs, took 0.78 GiB
+(Worker_TP3 pid=1253393) INFO 12-17 13:11:04 [extensible_kv_cache.py:546] Extended KV cache to 32128 blocks (23.53 GiB).
+0, 0 MiB, 81920 MiB
+1, 0 MiB, 81920 MiB
+2, 0 MiB, 81920 MiB
+3, 0 MiB, 81920 MiB
+end 2026-12-17T13:43:08Z

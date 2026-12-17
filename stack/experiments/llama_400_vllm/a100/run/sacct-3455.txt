@@ -1,0 +1,10 @@
+JobID                 JobName  Partition        NodeList                                                    AllocTRES      State               Start                 End    Elapsed ExitCode 
+------------ ---------------- ---------- --------------- ------------------------------------------------------------ ---------- ------------------- ------------------- ---------- -------- 
+3455            mge-vllm-a100       main          a100-1 billing=32,cpu=32,gres/gpu:a100=4,gres/gpu=4,mem=512G,node=1  COMPLETED 2026-12-17T13:07:37 2026-12-17T13:43:08   00:35:31      0:0 
+3455.batch              batch                     a100-1            cpu=32,gres/gpu:a100=4,gres/gpu=4,mem=512G,node=1  COMPLETED 2026-12-17T13:07:37 2026-12-17T13:43:08   00:35:31      0:0 
+3455.extern            extern                     a100-1 billing=32,cpu=32,gres/gpu:a100=4,gres/gpu=4,mem=512G,node=1  COMPLETED 2026-12-17T13:07:37 2026-12-17T13:43:08   00:35:31      0:0 
+3455.0                   bash                     a100-1             cpu=1,gres/gpu:a100=4,gres/gpu=4,mem=100M,node=1  COMPLETED 2026-12-17T13:08:06 2026-12-17T13:08:06   00:00:00      0:0 
+3455.1                   bash                     a100-1             cpu=1,gres/gpu:a100=4,gres/gpu=4,mem=100M,node=1  COMPLETED 2026-12-17T13:08:55 2026-12-17T13:08:55   00:00:00      0:0 
+3455.2                   bash                     a100-1             cpu=1,gres/gpu:a100=4,gres/gpu=4,mem=100M,node=1  COMPLETED 2026-12-17T13:09:44 2026-12-17T13:09:44   00:00:00      0:0 
+3455.3                   bash                     a100-1             cpu=1,gres/gpu:a100=4,gres/gpu=4,mem=100M,node=1  COMPLETED 2026-12-17T13:10:32 2026-12-17T13:10:33   00:00:01      0:0 
+3455.4                   bash                     a100-1             cpu=1,gres/gpu:a100=4,gres/gpu=4,mem=100M,node=1  COMPLETED 2026-12-17T13:11:22 2026-12-17T13:11:22   00:00:00      0:0 
