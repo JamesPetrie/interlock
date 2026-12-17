@@ -16,7 +16,9 @@
 #               Ubuntu 26.04's glibc headers (rsqrtf). A small .cu file is compiled first, so that such a clash shows
 #               in seconds. CMake is given the versioned libraries (the PyPI layout has no unversioned libcudart.so)
 #               and the linker the toolkit's library directory (-rpath-link): llama-server's last link needs it
-#   GPUs        SASS for sm_90 (H100) and sm_103 (B300), no PTX; the CPU code for any x86-64 (GGML_NATIVE off)
+#   GPUs        SASS for sm_90 (H100) and sm_103 (B300), no PTX, unless LLAMACPP_CUDA_ARCHITECTURES says otherwise
+#               (CMake's list, e.g. 120a-real for an RTX PRO 6000; llama.cpp makes 12X into 12Xa itself); the CPU code
+#               for any x86-64 (GGML_NATIVE off)
 # Under <dir>: src/llama.cpp (the clone; its build in build-cuda, bin/ there: llama-server and its libraries), tools/,
 # and log/ with the output of pip, nvcc, cmake and ninja. At run time llama-server needs the toolkit's lib directory on
 # its library path. The last two lines are the site's settings for this build. Any failure: exit status 1 and a last
@@ -34,12 +36,15 @@ CUDA_VERSION=13.2.2
 CUDA_PARTS=(nvidia-cuda-nvcc==13.2.86 nvidia-cuda-runtime==13.2.86 nvidia-cublas==13.4.1.3
             nvidia-cuda-cccl==13.2.86 nvidia-cuda-crt==13.2.86 nvidia-nvml-dev==13.2.86 nvidia-nvvm==13.2.86
             nvidia-cuda-nvrtc==13.2.86)
-CUDA_ARCHITECTURES="90-real;103-real"
+CUDA_ARCHITECTURES="${LLAMACPP_CUDA_ARCHITECTURES:-90-real;103-real}"     # the tested build's without the setting
 
 say() { echo "build.sh: $*"; }
 fail() { echo "build.sh: $*" >&2; exit 1; }
 if [ $# -ne 1 ] || [ -z "$1" ]; then fail "usage: build.sh <dir>"; fi
 DIR=$(realpath -m -- "$1")
+if ! [[ "$CUDA_ARCHITECTURES" =~ ^[0-9]+[af]?(-real|-virtual)?(\;[0-9]+[af]?(-real|-virtual)?)*$ ]]; then
+  fail "LLAMACPP_CUDA_ARCHITECTURES=$CUDA_ARCHITECTURES is no list of CUDA architectures (e.g. 90-real;103-real)"
+fi
 if [ -z "${SLURM_JOB_ID:-}" ]; then
   export CPU_JOB_CORES="${CPU_JOB_CORES:-10}" CPU_JOB_MEM="${CPU_JOB_MEM:-32G}" CPU_JOB_TL="${CPU_JOB_TL:-90}"
   export CPU_JOB_NAME="${CPU_JOB_NAME:-llamacpp-build}"
@@ -80,9 +85,14 @@ cat > "$DIR/tools/cutest/t.cu" <<'CU'
 __global__ void k(float *x) { x[threadIdx.x] = rsqrtf(x[threadIdx.x]) + __half2float(__float2half(1.0f)); }
 int main() { return 0; }
 CU
+GENCODE=()                      # the test's code for each architecture: SASS, or PTX for a -virtual one
+for A in ${CUDA_ARCHITECTURES//;/ }; do
+  N=${A%%-*}
+  if [[ "$A" == *-virtual ]]; then GENCODE+=(-gencode "arch=compute_$N,code=compute_$N")
+  else GENCODE+=(-gencode "arch=compute_$N,code=sm_$N"); fi
+done
 step nvcc-test.log "CUDA $CUDA_VERSION does not compile a small .cu file on this node" \
-  "$C/bin/nvcc" -gencode arch=compute_90,code=sm_90 -gencode arch=compute_103,code=sm_103 \
-  -o "$DIR/tools/cutest/t" "$DIR/tools/cutest/t.cu"
+  "$C/bin/nvcc" "${GENCODE[@]}" -o "$DIR/tools/cutest/t" "$DIR/tools/cutest/t.cu"
 say "CUDA: $("$C/bin/nvcc" --version | tail -n 1)"
 
 # the source, at the commit and as it was cloned

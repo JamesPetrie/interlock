@@ -11,6 +11,9 @@
 # INGRESS=user@host opens the reverse tunnel that puts the HTTP port on the ingress box; without it the API is
 # at http://<this node>:8000 on the cluster network (from the login node).
 # The pacer process takes a core of its own.
+# IL_KEEP_AWAKE=1 (the site's setting) runs one busy loop at the lowest priority beside the frontend for the life of
+# the job, so that the node's cores do not go idle: an idle core of these VMs wakes slowly and the frontend answers
+# late. Test setup only; 0 or unset, none. The job's output says which.
 # The time limit stays well inside the board's lifetime: its evaluation IP stops about 4 h after the board
 # starts (is programmed), whenever the job starts.
 #SBATCH --job-name=ilstack-fe
@@ -27,6 +30,16 @@ if [ "$TAP_SIDE" != client ]; then
   echo "fe.sbatch: $(hostname -s) is not at the board's client side ($TAP_CLIENT_NODE, tap.sh)" >&2; exit 1
 fi
 cd "$IL_RUN" || exit 1
+# the keep-awake loop, before the real-time grant so that it never inherits one; unpinned (any of the job's cores); it
+# ends once the frontend's process (this pid: the exec below keeps it) is gone, and with the job's processes when the
+# job is cancelled
+case "${IL_KEEP_AWAKE:-0}" in
+  0) echo "fe.sbatch: keep-awake loop off" ;;
+  1) nice -n 19 bash -c 'while kill -0 "$1" 2>/dev/null; do for ((i = 0; i < 100000; i++)); do :; done; done' \
+       fe-keep-awake "$$" < /dev/null > /dev/null 2>&1 &
+     echo "fe.sbatch: keep-awake loop on: one busy loop at nice 19 (pid $!) until the frontend (pid $$) ends" ;;
+  *) echo "fe.sbatch: IL_KEEP_AWAKE=$IL_KEEP_AWAKE: 1 (one busy loop beside the frontend) or 0, please" >&2; exit 1 ;;
+esac
 if [ -n "${IL_RTPRIO:-}" ]; then        # the site's command for real-time priority
   $IL_RTPRIO >/dev/null || echo "$IL_RTPRIO failed: running without real-time priority" >&2
 fi

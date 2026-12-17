@@ -77,3 +77,8 @@ ENGINE_AT=b300-cc-1:8100
 # the timing sender and stub); empty: none at this location (neither the GPU node nor the board's nodes have
 # rtprio-grant, and their jobs get no real-time priority: ulimit -r 0, chrt refused, no sudo).
 IL_RTPRIO=
+
+# The frontend's job keeps the board's client node awake (fe.sbatch): 1, one busy loop at the lowest priority beside
+# the frontend for the life of the job; 0, none (a site without the line: none). Test setup only: an idle core of
+# these VMs wakes slowly (stack_measurements.md).
+IL_KEEP_AWAKE=1

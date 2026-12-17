@@ -1313,6 +1313,17 @@ Decided on 2026-12-11 (Peter):
   that day without a GPU; nothing of it has run on a GPU (17.6).
   **Decided 2026-12-15** (Peter): the engine for Maverick is llama.cpp on
   the 4-bit file; it ran on four H100 that day (17.6).
+  **Direction 2026-12-17** (Peter): throughput is measured on vLLM ("I
+  think we should use vLLM to get realistic throughput then"), on a 4-bit
+  copy made for vLLM
+  (`RedHatAI/Llama-4-Maverick-17B-128E-Instruct-quantized.w4a16`); the FP8
+  copy was deleted. The session through the board with drawn challenges
+  runs vLLM too ("So we decided to use vLLM for realistic throughput").
+  That copy is not the file the proof is made from, so what its tokens
+  cost in U, and whether they stay inside the proof's range, is measured
+  first (17.6). An engine in the proof's integer arithmetic is not
+  pursued (Peter, passing on James: "we should not worry about integer
+  runs for now").
 - **Storage and access.** The two copies and a proof do not fit our
   allowance. Peter asked the admins for 1 TB and Meta for access to the FP8
   copy (both 2026-12-11). The 1 TB is there since 2026-12-12. The access
@@ -1565,6 +1576,34 @@ The assistant's additions, 2026-12-11, for when the asks are collected:
   verified in 3 h 03 min on 30 CPU threads, nearly all of it the check of
   the linear columns (17.4). How is the verifier's time meant to come
   down (more cores, a GPU for the check, fewer opened columns)?
+- added 2026-12-17: the admission gate is sized for proofs of about 1,000
+  tokens on the cards they measured. Its kernel stages are priced as the
+  card's rate times a fixed workload, whatever the length, and the total
+  has no switch. On a B300 the "linear" kernel takes three times as long
+  an item as on an H100, so the gate refuses every proof there, at any
+  length (17.4). At 4,096 tokens the proof took about one and a half
+  times what the gate had priced. What is intended for longer proofs and
+  for other cards?
+- added 2026-12-17: besides the gate, three fixed sizes stand in the way
+  of long proofs: the proof file's reservation of 64 GB (a proof of 4,096
+  tokens is 93 GB), the model's exactness up to 8,192 positions (the hook
+  agent's reading of the source), and GPU memory (a B300 proves 4,096
+  tokens and runs out at 6,144; 17.4). **A gap to flag:** there is no
+  supported way to prove much beyond 1,000 tokens. For our length test we
+  lifted the caps and the reservation in a copy of the clone (two files,
+  six lines: an over-cap stage is printed instead of refused; Peter's
+  approval for that test only; nothing pushed);
+- added 2026-12-17: the paper's error figures are stated for 1,000 tokens
+  and weaken about linearly with the length (the hook agent's reading:
+  about 1 in 250 million there, about 1 in 30 million at 8,192). Peter:
+  "a 1 in 30M chance of accidental match is more than fine". Worth
+  confirming the scaling with them;
+- added 2026-12-17: the range of the bound on Maverick. At every position
+  every logit has to lie within 256 logit units of the top one, or the
+  proof fails (the hook agent's reading of the source; our llama.cpp
+  responses stayed far inside). Peter: "the ZKP assumes the distance is
+  below some limit". Is this that limit, and what is a prover meant to do
+  with a response that crosses it (point 6 has Llama-2-7b's)?
 
 #### 17.4 Between the toy test and a proof of one of our packets
 
@@ -1906,6 +1945,42 @@ records' summaries read by me):
 - **The witness cache explains the B300's memory** (finding 85): with the
   cache off the same Llama-2-7b proof peaked at 29.9 GB on a B300 and on
   an H100, and took 7% longer on the B300.
+- **The early release ran on a GPU** (2026-12-17, run
+  `2026-12-17/rtx-exchange`, job 3353; `stack_measurements.md`, Proofs).
+  In a Llama-2-7b exchange through the board the proof job took the proof
+  once the driver had published it, ended the driver and left with no GPU
+  memory in use, ten minutes after its start; the stack's check accepted
+  the proof. With Maverick's driver it has not run in the stack's proof
+  job: the length tests below used a job script of their own.
+- **How long a context one B300 proves** (2026-12-17; figures in
+  `stack_measurements.md`, Proofs). Peter: "before decide what to
+  benchmark, we should know what we can proove". The tokens are the
+  proved file's own output: long real responses made for this by
+  llama.cpp on four H100 (job 3399). A proof assumes the served tokens
+  are close to the model's (Peter: "the ZKP assumes the distance is below
+  some limit"), so a capacity test with other text could fail for that
+  reason alone.
+  - *As it is* (Peter: "first just try to run as is and let's see where
+    it stops"; jobs 3400 to 3402, the plain driver, VerInf's settings).
+    No proof at any length. At 2,048 and at 4,096 tokens the admission
+    report refused: its "linear" stage is over its cap on this card at
+    any length, and at 4,096 the proving sweeps are over theirs too. At
+    8,192 the pass before the proof ran out of GPU memory in the
+    attention's softmax. What this says about the gate is in 17.3.
+  - *With the caps lifted* (Peter's go for this test; the copy of the
+    clone described in 17.3, the stack's clone untouched; jobs 3407 to
+    3409). 2,048 tokens: proof made, the job 2 h 03 min. 4,096 tokens:
+    proof made, the job 4 h 05 min, the GPU nearly full. 6,144 tokens:
+    out of GPU memory six minutes into the first proving sweep. The two
+    proofs' checks were still running as CPU jobs when this was written
+    (3458 and 3472): until they accept, "made" is all that is shown.
+  - So a B300 proves about 4,096 tokens of request and response
+    together, and the load's requests are held to that (Peter: "we'll
+    probably have 4K tokens at most").
+  - U of the long responses: 0.36 and 0.37 bits a token at 2,048 and
+    4,096 with 705 of 718 served tokens the proof's first choice, in
+    line with the short contexts of 2026-12-15; 0.66 at 6,144 (another
+    text, 689 of 718).
 
 #### 17.5 The stack's side
 
@@ -2346,6 +2421,12 @@ report). Nothing here has run on a GPU or with the Maverick file's weights.
   again since 2026-12-16 (CPU job 2914 at 17:03Z, after another group's
   reservation of the node ended: the model's files listed and read). A
   run on a B300 needs Peter's go again.
+  It ran on 2026-12-17 with his go (job 3347, the load test of 2026-12-15
+  on one B300; `stack_measurements.md`, Proofs): alone a response runs
+  near the four H100's rate, under load at a fifth to a sixth of it and
+  unsteadily, cause not known. A job on that node whose Slurm output file
+  is on `/scratch` fails at launch (job 3345); with the output in the
+  home it runs (Peter: "let's just workaround it").
 - **The deploy scripts start this engine since 2026-12-15** (the study
   agent's work, read by me): `eng.sbatch` with `ENGINE=llamacpp` starts
   llama-server on the site's GGUF file and the engine against it,
@@ -2385,3 +2466,42 @@ report). Nothing here has run on a GPU or with the Maverick file's weights.
   about 380 for the request.
 - **A server option against the re-evaluation** (`--swa-full`): tried on
   a CPU with a small model only (above); on Maverick it takes a GPU run.
+- **vLLM for throughput** (2026-12-17). llama.cpp's rate under load is far
+  below what the cards can give (above), so the throughput figures come
+  from vLLM (Peter: "I think we should use vLLM to get realistic
+  throughput then"; the aim he named: a workload bound by the cards'
+  compute, not by their memory). vLLM does not read the proof's file, so
+  it serves a 4-bit copy made for it (Red Hat's w4a16 copy, fetched and
+  checked that day; the FP8 copy deleted on Peter's word). Runs that are
+  to be reported have their pages, job files and logs under
+  `stack/experiments/` (Peter's layout: model and engine, then node).
+  - *Four A100* (job 3455; `stack/experiments/llama_400_vllm/a100/`): the
+    ladder ran at the first try. The total rate flattens past 256
+    parallel requests, with the cards at their power limit and memory to
+    spare.
+  - *Four H100* (job 3454): the engine did not start. On H100-class cards
+    vLLM 0.35 picks another 4-bit kernel for the experts, and that kernel
+    refuses Llama 4's routing (the engine agent's reading of the
+    traceback; an engine setting that should select the A100's kernel is
+    untried). Not rerun (Peter: "I think we can just stick to the A100s
+    for now").
+  - *The requests.* ShareGPT read as vLLM's own benchmark reads it, for
+    figures that compare with others', and a replay of real multi-turn
+    chats (WildChat) for realism (Peter: "I care about realism here";
+    "if we have ShareGPT, we can use that for now, in parallel you can
+    build the other as well"). Request and response together stay within
+    4,096 tokens. The replay is built and has not run on GPUs.
+- **The session through the board runs vLLM** (Peter, 2026-12-17: "Would
+  be great to see a full session and challenges to estimate unexplained
+  information"; "So we decided to use vLLM for realistic throughput").
+  vLLM's copy is not the proved file, so a short test comes first: a few
+  of its responses scored against the proved file, and two of them
+  proved (Peter: "the experiment should cover both U and the proof";
+  started that evening on H100s, not finished when this was written). In
+  the session each challenged packet gets its U from the proof's first
+  pass, without a proof; that job did not exist for Maverick and is
+  being built.
+- **llama.cpp for other cards** (2026-12-17): `deploy/llamacpp/build.sh`
+  takes the cards to build for (`LLAMACPP_CUDA_ARCHITECTURES`). A build
+  for the RTX PRO 6000 served Llama-2-7b in an exchange through the board
+  (`stack_measurements.md`, Proofs).

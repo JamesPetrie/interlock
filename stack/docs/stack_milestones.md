@@ -220,6 +220,24 @@ tried on a GPU. Still ahead: a drawn challenge, the load through the
 board, and a reference run on vLLM to note the difference (Peter,
 2026-12-16).
 
+Status 2026-12-17: the proof job's early GPU release works on a GPU (a
+Llama-2-7b exchange through the board with llama.cpp on an RTX card,
+`1/1 verified; 1 of 1 packets proven`). On proof length (Peter: "before
+decide what to benchmark, we should know what we can proove"): VerInf as
+it is refuses every Maverick proof on a B300; with its caps lifted for
+the test a B300 made proofs of 2,048 and 4,096 tokens of request and
+response together (their checks still running) and ran out of memory at
+6,144, so the load stays within 4,096 (`verinf_open_points.md`, 17.4 and
+17.3). On throughput: llama.cpp on one B300 is far slower under load
+than on four H100, and the throughput figures now come from vLLM on a
+4-bit copy made for it (Peter); its first ladder ran on four A100
+(`stack/experiments/llama_400_vllm/`). Still ahead, in Peter's order of
+that evening: a short test of what vLLM's tokens cost against the proved
+file (U and two proofs, started), then the realistic chat load up to
+4,096 tokens, and a full session through the board with vLLM and drawn
+challenges, each challenged packet scored for its unexplained
+information without a proof.
+
 ## Not built yet
 
 ### Timing
@@ -241,9 +259,10 @@ board, and a reference run on vLLM to note the difference (Peter,
   is kept busy by a loop at the lowest priority (`stack_measurements.md`,
   Timing, 2026-12-16): the cores go idle between bursts and wake slowly,
   as far as the runs show. A loop on every core is worse, since it makes
-  the pacer late. Not built into the stack: either the frontend keeps one
-  spare core busy itself, or the admins keep those VMs' cores awake
-  (`isolation_asks_draft.md`). For Peter which.
+  the pacer late. Decided (Peter, 2026-12-17): for our testing the
+  frontend's job starts one such loop beside the frontend; the stack
+  itself does not. The lasting fix is the admins keeping those VMs' cores
+  awake (`isolation_asks_draft.md`).
 - **A probe to keep the lock.** After an idle gap a sender has no landed
   packet to lock to. Either side could keep the lock with a header-only
   frame whose PLD_LEN declares a payload it does not carry. The interlock

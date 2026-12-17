@@ -7,7 +7,9 @@ zkp-enrol.sbatch, against stand-ins for sbatch, squeue, scancel and VerInf's two
 llama.cpp's llama-server started and stopped by deploy/llama-server.sh, and the engine's load test (deploy/engine-load:
 books.sh, requests.py, engine-load.sbatch with drive.py, check-served.py and table.py), against stand-ins for
 llama-server, the stack's command, squeue and curl. llamacpp/build.sh (its pins and steps, in a job or through
-cpu-job.sh) against stand-ins for the tools it calls, and llamacpp/tokenizer.sh's fetch.sbatch submission."""
+cpu-job.sh) against stand-ins for the tools it calls, and llamacpp/tokenizer.sh's fetch.sbatch submission.
+fe.sbatch's keep-awake loop (IL_KEEP_AWAKE, the site's default) against a stand-in frontend, and start.sh passing the
+setting to the frontend's job, against stand-ins for Slurm, curl and the stack's command."""
 import fcntl
 import hashlib
 import itertools
@@ -2153,7 +2155,7 @@ def build(tmp_path):
         (bin_ / name).chmod(0o755)
     (tmp_path / "site.sh").write_text("# a site for the test\nIL_CPU_PARTITION=cpu-part\n")
     env = {k: v for k, v in os.environ.items()
-           if k != "LD_LIBRARY_PATH" and not k.startswith(("SLURM_", "CPU_JOB_", "IL_", "FAKE_", "CUDA_"))}
+           if k != "LD_LIBRARY_PATH" and not k.startswith(("SLURM_", "CPU_JOB_", "IL_", "FAKE_", "CUDA_", "LLAMACPP_"))}
     env.update(PATH=f"{bin_}{os.pathsep}{os.environ['PATH']}", FAKE_BUILD_REC=str(rec), IL_SITE=str(tmp_path / "site.sh"),
                TMPDIR=str(tmp_path))
     seen = [0]
@@ -2219,6 +2221,32 @@ def test_llamacpp_build_pins_and_order(build):
     assert done.returncode == 0, done.stdout + done.stderr
     assert [x["tool"] for x in build.calls()] == ["pip", "nvcc", "nvcc", "git", "git", "cmake", "cmake", "ldd",
                                                   "llama-server"]
+
+
+def test_llamacpp_build_architectures_setting(build):
+    """LLAMACPP_CUDA_ARCHITECTURES replaces the tested build's SASS targets, in the test compile (SASS for a -real one,
+    PTX for a -virtual one) and in cmake's list, and is said in the first line; a value that is no CMake list of
+    architectures stops it before any tool."""
+    d = build.tmp / "w"
+    done = build.run(d, LLAMACPP_CUDA_ARCHITECTURES="120a-real")
+    assert done.returncode == 0, done.stdout + done.stderr
+    calls = build.calls()
+    nvcc = [x["argv"] for x in calls if x["tool"] == "nvcc" and x["argv"][0] == "-gencode"]
+    assert nvcc == [["-gencode", "arch=compute_120a,code=sm_120a", "-o", str(d / "tools" / "cutest" / "t"),
+                     str(d / "tools" / "cutest" / "t.cu")]]
+    configure = [x["argv"] for x in calls if x["tool"] == "cmake" and x["argv"][0] == "-S"][0]
+    assert "-DCMAKE_CUDA_ARCHITECTURES=120a-real" in configure
+    assert "-DCMAKE_CUDA_ARCHITECTURES=90-real;103-real" not in configure
+    assert " for 120a-real into " in done.stdout.splitlines()[0]
+    done = build.run(build.tmp / "v", LLAMACPP_CUDA_ARCHITECTURES="90-real;120-virtual")
+    assert done.returncode == 0, done.stdout + done.stderr
+    nvcc = [x["argv"] for x in build.calls() if x["tool"] == "nvcc" and x["argv"][0] == "-gencode"]
+    assert nvcc[0][:4] == ["-gencode", "arch=compute_90,code=sm_90", "-gencode", "arch=compute_120,code=compute_120"]
+    for bad in ("sm_120", "120a-real;", "90-real 103-real", "native"):
+        done = build.run(build.tmp / "x", LLAMACPP_CUDA_ARCHITECTURES=bad)
+        assert (done.returncode, done.stderr) == (1, f"build.sh: LLAMACPP_CUDA_ARCHITECTURES={bad} is no list of CUDA "
+                                                     "architectures (e.g. 90-real;103-real)\n")
+        assert build.calls() == [] and not (build.tmp / "x").exists()
 
 
 def test_llamacpp_build_stops_at_a_wrong_clone_or_a_failing_step(build):
@@ -2308,3 +2336,184 @@ def test_llamacpp_tokenizer_submits_fetch_with_the_pinned_files(tmp_path):
     assert json.loads(tok("/t", FETCH_CHECK_ONLY="1").stdout)["env"]["FETCH_CHECK_ONLY"] == "1"
     done = tok()
     assert (done.returncode, done.stdout, done.stderr) == (1, "", "tokenizer.sh: usage: tokenizer.sh <dir> [sbatch options]\n")
+
+
+# --- fe.sbatch: the keep-awake loop (IL_KEEP_AWAKE) ----------------------------------------------------------------
+
+FE_ILSTACK = """\
+    import json, os, signal, sys, time
+    # a stand-in for the stack's command as the frontend: its arguments and pid; FAKE_FE=exit:<n>:<s> ends with n
+    # after s seconds, else it runs until TERM (status 0)
+    with open(os.environ["FAKE_FE_REC"], "a") as f:
+        f.write(json.dumps({"argv": sys.argv[1:], "pid": os.getpid()}) + "\\n")
+    how = os.environ.get("FAKE_FE", "")
+    if how.startswith("exit:"):
+        _, n, s = how.split(":")
+        time.sleep(float(s))
+        sys.exit(int(n))
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+    time.sleep(60)
+    """
+
+
+@pytest.fixture
+def fe(tmp_path):
+    """fe.sbatch run here with bash on this host as the board's client side, against a stand-in frontend (the stack's
+    command in a virtualenv of its own) and a test site (IL_SITE overrides). job(hold, **env) runs it (hold: started
+    in a session of its own, as Slurm starts a job), recs() the frontend's records, loops(pid) the keep-awake loops of
+    the frontend with that pid: (pid, nice, cores) each."""
+    venv, run, keys = (tmp_path / d for d in ("venv", "run", "keys"))
+    for d in (venv / "bin", run, keys):
+        d.mkdir(parents=True)
+    (venv / "bin" / "ilstack").write_text(f"#!{sys.executable}\n" + textwrap.dedent(FE_ILSTACK))
+    (venv / "bin" / "ilstack").chmod(0o755)
+    (venv / "bin" / "activate").write_text(f'PATH="{venv / "bin"}:$PATH"\n')
+    (tmp_path / "site.sh").write_text(textwrap.dedent(SITE))
+    host = subprocess.run(["hostname", "-s"], capture_output=True, text=True, check=True).stdout.strip()
+    drop = {"EXTRA", "FE_EXTRA", "INGRESS", "LOG_ID", "TOKENIZER", "MODEL_NAME", "MAX_NEW_TOKENS", "PACKET_TOKENS",
+            "PROVER_CMD", "PROOF_DIR", "PROVER_WORKERS", "PROVER_TIMEOUT", "PROVER_KEEP"}
+    env = {k: v for k, v in os.environ.items()
+           if k not in drop and not k.startswith(("IL_", "TAP_", "FAKE_", "SLURM_"))}
+    env.update(IL_SITE=str(tmp_path / "site.sh"), IL_STACK=os.path.dirname(DEPLOY), IL_ENV=str(venv), IL_RUN=str(run),
+               IL_KEYS=str(keys), IL_RTPRIO="", TAP_CLIENT_NODE=host, SLURM_JOB_ID="4321", IL_SUBMITTED="fe.sbatch",
+               FAKE_FE_REC=str(tmp_path / "fe.jsonl"))
+
+    def job(hold=False, **extra):
+        e = {k: v for k, v in dict(env, **extra).items() if v is not None}
+        cmd = ["bash", os.path.join(DEPLOY, "fe.sbatch")]
+        if hold:
+            return subprocess.Popen(cmd, env=e, cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    start_new_session=True)
+        return subprocess.run(cmd, env=e, cwd=tmp_path, capture_output=True, text=True, timeout=60)
+
+    def recs():
+        f = tmp_path / "fe.jsonl"
+        return [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
+
+    def loops(frontend):
+        out = []
+        for d in os.listdir("/proc"):
+            if not d.isdigit():
+                continue
+            try:
+                argv = open(f"/proc/{d}/cmdline", "rb").read().split(b"\0")[:-1]
+                if b"fe-keep-awake" in argv and argv[-1] == str(frontend).encode():
+                    out.append((int(d), os.getpriority(os.PRIO_PROCESS, int(d)), os.sched_getaffinity(int(d))))
+            except OSError:                 # ended meanwhile
+                pass
+        return out
+
+    return types.SimpleNamespace(tmp=tmp_path, env=env, job=job, recs=recs, loops=loops)
+
+
+def test_fe_sbatch_keep_awake_one_loop_at_nice_19_beside_the_frontend(fe):
+    """IL_KEEP_AWAKE=1: one busy loop at nice 19 on any of the job's cores (those of the frontend), started without
+    holding the frontend up, which keeps the job's pid (the exec); one line in the job's output names both pids; the
+    loop ends when the frontend does."""
+    p = fe.job(hold=True, IL_KEEP_AWAKE="1")
+    soon(lambda: fe.recs() and fe.loops(p.pid))
+    [rec] = fe.recs()
+    assert rec["pid"] == p.pid and rec["argv"][0] == "frontend"
+    [(loop, nice, cores)] = fe.loops(p.pid)
+    assert nice == 19 and cores == os.sched_getaffinity(p.pid)
+    time.sleep(0.5)
+    assert [x[0] for x in fe.loops(p.pid)] == [loop]                            # one loop, and only one, all along
+    os.kill(p.pid, signal.SIGTERM)
+    out, err = p.communicate(timeout=30)
+    assert p.returncode == 0, err
+    assert out.splitlines() == [
+        f"fe.sbatch: keep-awake loop on: one busy loop at nice 19 (pid {loop}) until the frontend (pid {p.pid}) ends"]
+    soon(lambda: gone(loop))
+
+
+def test_fe_sbatch_keep_awake_off(fe):
+    """IL_KEEP_AWAKE=0, or not set at all: no loop, one line that says so; any other value: the job ends at once with
+    one line, the frontend not started."""
+    for extra in ({"IL_KEEP_AWAKE": "0"}, {}):
+        p = fe.job(hold=True, **extra)
+        soon(lambda: len(fe.recs()) == 1)
+        time.sleep(0.3)
+        assert fe.loops(p.pid) == []
+        os.kill(p.pid, signal.SIGTERM)
+        out, err = p.communicate(timeout=30)
+        assert (p.returncode, out) == (0, "fe.sbatch: keep-awake loop off\n"), err
+        (fe.tmp / "fe.jsonl").unlink()
+    for bad in ("yes", "2", " 1"):
+        done = fe.job(IL_KEEP_AWAKE=bad)
+        assert (done.returncode, done.stdout) == (1, "")
+        assert done.stderr == f"fe.sbatch: IL_KEEP_AWAKE={bad}: 1 (one busy loop beside the frontend) or 0, please\n"
+        assert fe.recs() == []
+
+
+@pytest.mark.parametrize("how", ["exits", "term", "kill", "cancelled"])
+def test_fe_sbatch_keep_awake_loop_ends_with_the_job(fe, how):
+    """The loop ends on every way the job's frontend ends: on its own, with an error status; stopped by TERM; killed;
+    the job cancelled (Slurm signals every process of the job: here the job's process group)."""
+    p = fe.job(hold=True, IL_KEEP_AWAKE="1", FAKE_FE="exit:3:1.5" if how == "exits" else None)
+    soon(lambda: fe.loops(p.pid))
+    [(loop, _, _)] = fe.loops(p.pid)
+    if how == "term":
+        os.kill(p.pid, signal.SIGTERM)
+    elif how == "kill":
+        os.kill(p.pid, signal.SIGKILL)
+    elif how == "cancelled":
+        os.killpg(p.pid, signal.SIGTERM)
+    p.communicate(timeout=30)
+    assert p.returncode == {"exits": 3, "term": 0, "kill": -9, "cancelled": 0}[how]
+    soon(lambda: gone(loop))
+
+
+def test_keep_awake_default_per_site(fe):
+    """The site's default: on at Beta 2 (its site file's line), off at every other site (no line); the caller's
+    setting wins over the site file's, as every site setting does."""
+    sites = os.path.join(DEPLOY, "sites")
+    lines = {f[:-3]: [line.strip() for line in open(os.path.join(sites, f)) if line.lstrip().startswith("IL_KEEP_AWAKE=")]
+             for f in os.listdir(sites) if f.endswith(".sh")}
+    assert lines.pop("vcf-beta2") == ["IL_KEEP_AWAKE=1"] and lines and all(v == [] for v in lines.values())
+    for site, extra, on in (("vcf-beta2", {}, True), ("vcf-beta2", {"IL_KEEP_AWAKE": "0"}, False),
+                            ("vcf-beta1", {}, False), ("vcf-beta1", {"IL_KEEP_AWAKE": "1"}, True)):
+        p = fe.job(hold=True, IL_SITE=site, **extra)
+        soon(lambda: len(fe.recs()) == 1)
+        time.sleep(0.3)
+        loops = [x[0] for x in fe.loops(p.pid)]
+        assert len(loops) == on
+        os.kill(p.pid, signal.SIGTERM)
+        out, _ = p.communicate(timeout=30)
+        assert out.startswith(f"fe.sbatch: keep-awake loop {'on' if on else 'off'}"), (site, extra, out)
+        soon(lambda: all(gone(x) for x in loops))
+        (fe.tmp / "fe.jsonl").unlink()
+
+
+def test_start_sh_passes_the_keep_awake_setting_to_the_frontends_job(tmp_path):
+    """start.sh (which rehearse.sh and exchange.sh run with their environment) submits the frontend's job with its
+    whole environment: the site's IL_KEEP_AWAKE, or the caller's over it, reaches the job; a site without it, none."""
+    bin_, venv = tmp_path / "bin", tmp_path / "venv"
+    for d in (bin_, venv / "bin"):
+        d.mkdir(parents=True)
+    standins = {
+        bin_ / "sbatch": "import json, os, sys\nwith open(os.environ['FAKE_REC'], 'a') as f:\n"
+                         "    f.write(json.dumps({'job': os.path.basename(sys.argv[-1]), 'argv': sys.argv[1:-1],\n"
+                         "                        'keep_awake': os.environ.get('IL_KEEP_AWAKE')}) + '\\n')\n"
+                         "print(11 if sys.argv[-1].endswith('co.sbatch') else 12)\n",
+        bin_ / "squeue": "",
+        bin_ / "curl": "print('{\"clock\": {}}')\n",
+        venv / "bin" / "ilstack": ""}
+    for where, body in standins.items():
+        where.write_text(f"#!{sys.executable}\n" + body)
+        where.chmod(0o755)
+    (venv / "bin" / "python").symlink_to(sys.executable)
+    (venv / "bin" / "activate").write_text(f'PATH="{venv / "bin"}:$PATH"\n')
+    (tmp_path / "site.sh").write_text(textwrap.dedent(SITE))
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("IL_", "TAP_", "FAKE_", "SLURM_"))}
+    env.update(PATH=f"{bin_}{os.pathsep}{os.environ['PATH']}", IL_STACK=os.path.dirname(DEPLOY), IL_ENV=str(venv),
+               IL_RUN=str(tmp_path / "run"), IL_KEYS=str(tmp_path / "keys"), FAKE_REC=str(tmp_path / "sbatch.jsonl"),
+               WAIT="4", USER=env.get("USER", "someone"))
+    for site, extra, want in (("vcf-beta2", {}, "1"), ("vcf-beta2", {"IL_KEEP_AWAKE": "0"}, "0"),
+                              (str(tmp_path / "site.sh"), {}, None)):
+        done = subprocess.run(["bash", os.path.join(DEPLOY, "start.sh")], env=dict(env, IL_SITE=site, **extra),
+                              cwd=tmp_path, capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stdout + done.stderr
+        subs = [json.loads(line) for line in (tmp_path / "sbatch.jsonl").read_text().splitlines()]
+        fe_sub = [s for s in subs if s["job"] == "fe.sbatch"]
+        assert len(fe_sub) == 1 and "--export=ALL" in fe_sub[0]["argv"] and fe_sub[0]["keep_awake"] == want
+        (tmp_path / "sbatch.jsonl").unlink()
