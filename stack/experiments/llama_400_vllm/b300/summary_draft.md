@@ -4,28 +4,30 @@ Status: generated
 
 The stack serves Llama 4 Maverick with llama.cpp, on the 4-bit copy the
 proof is made from (Peter, 2026-12-15). This run serves the same requests
-with the standard engine, vLLM on Meta's FP8 copy, to note the difference
-(Peter, 2026-12-16).
+with the standard engine, vLLM, to see how fast it runs (Peter, 2026-12-16
+and 2026-12-17).
+
+vLLM cannot read llama.cpp's file, so it gets a 4-bit copy made for it. The
+two copies were quantized by different recipes. For a speed figure that is
+taken to matter little.
 
 It has not run yet. This page is the plan; the results go into it
 afterwards.
 
 ## Question
 
-What changes when the engine is vLLM on the FP8 copy and not llama.cpp on
-the 4-bit copy?
-
-1. **Speed.** Tokens a second, for one request alone and for several at a
-   time.
-2. **Tokens.** How often the two engines pick a different token for the
-   same request.
+How many tokens a second does vLLM serve, for one request alone and for
+several at a time, against llama.cpp on the same requests?
 
 ## Setup
 
-- Node `b300-cc-1`, two B300 (269 GB each), one job of 45 minutes.
+- Node `b300-cc-1`, two B300 (269 GiB each), one job of 45 minutes.
 - vLLM 0.35.0 inside the stack's own engine class. The model is split over
-  the two GPUs. Meta's FP8 copy (388 GiB), a context of 8,192 tokens, text
-  only, greedy. Every other vLLM setting is its default: nothing is tuned.
+  the two GPUs.
+- The copy: Red Hat AI's
+  `Llama-4-Maverick-17B-128E-Instruct-quantized.w4a16`, with 4-bit weights.
+- A context of 8,192 tokens, text only, greedy. Every other vLLM setting is
+  its default: nothing is tuned.
 - The engine alone: no interlock, no frontend, no proof. The load driver
   calls the engine through the stack's engine class, as compute does.
 - A response has a fixed length, one packet (359 tokens) or two (718), as
@@ -47,56 +49,43 @@ H100 proves.
 2. Then 4, 8 and 16 clients, six minutes each. A client sends its next
    request when its last one is answered.
 
-The model took 14 minutes to load on 2026-12-14, which leaves room for the
-three stages. If the load takes longer, the stages are shortened equally.
+How long this copy takes to load is not known. If it leaves too little
+time, the three stages are shortened equally.
 
 ## What is measured
 
-Speed:
-
 - The time from the job's start until the engine is ready, and the GPU
   memory in use.
-- Alone: seconds to the first packet and to the end of the response, and
-  tokens a second.
+- Alone: seconds to the first token, to the first packet and to the end of
+  the response, and tokens a second.
 - At each number of clients: responses completed and failed; tokens a
-  second in total and for one client; seconds to the first packet and to
-  the end (median, 95th percentile, maximum).
-
-Tokens, over every request that both engines answered:
-
-- The share of responses whose first packet is the same in every token.
-- For the others, the position of the first different token (median and
-  range).
-
-Only the first difference is counted. After it the two texts go their own
-ways, so later positions say nothing about the engines.
+  second in total and for one client; seconds to the first token, to the
+  first packet and to the end (median, 95th percentile, maximum).
 
 ## Compared with
 
-llama.cpp on the 4-bit copy, with the same requests and stages.
+llama.cpp on its 4-bit copy, with the same requests and stages.
 
-| Tokens a second in total | llama.cpp, four H100 (2026-12-15) | llama.cpp, one B300 | vLLM, two B300 |
+| Tokens a second in total | llama.cpp, four H100 (2026-12-15) | llama.cpp, one B300 (2026-12-17) | vLLM, two B300 |
 |---|---|---|---|
-| Alone | 102 | | |
-| 4 clients | 202 | | |
-| 8 clients | 228 | | |
-| 16 clients | 336 | | |
+| Alone | 102 | 93 to 96 | |
+| 4 clients | 202 | 42 | |
+| 8 clients | 228 | 38 | |
+| 16 clients | 336 | 57 | |
 
-The one-B300 column comes from a run of the same day as this one.
+No response failed in either llama.cpp run. The one-B300 run was unsteady
+with several clients: as fast as the four H100 in short windows, far slower
+most of the time. The cause is not known.
 
 ## What it does not show
 
-- **The cause of a token difference.** The two sides differ in the copy
-  (FP8 against 4-bit) and in the engine. This run cannot tell the two
-  apart.
-- **Batch effects.** The same request may be computed in a different batch
-  in each run, and that alone can change a token now and then. Not
-  measured.
-- **The cost of a difference in the protocol.** The proof is of the 4-bit
-  copy, so a token served from the FP8 copy is charged where it differs.
-  That charge takes the proof side's pass over the served tokens, on a GPU,
-  and is not part of this run. The served tokens are kept, so it can be
-  worked out later.
+- **The engine apart from the hardware.** llama.cpp's steady figures are
+  from four H100, and its run on a B300 was unsteady. So a difference
+  between vLLM here and llama.cpp there is partly the node's.
+- **Tokens.** The two engines serve different 4-bit copies, so their
+  tokens are not compared.
+- **Meta's FP8 copy.** Not measured. vLLM's speed on it can differ from
+  its speed on the 4-bit copy.
 - **vLLM at its best.** Defaults only, one run, six minutes for each
   number of clients, and no more than 16 clients.
 - **The stack around the engine.** No interlock, no pacing, no proof.
