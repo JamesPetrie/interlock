@@ -1,0 +1,385 @@
+{
+ "levels": {
+  "p4": {
+   "parallel": 4,
+   "responses": 206,
+   "failures": {},
+   "wall_s": 368.8,
+   "list_ran_out": false,
+   "req_per_s": 0.559,
+   "gen_tok_per_s": 254.1,
+   "gen_tok_per_s_per_parallel_request": 63.52,
+   "window_s": [
+    276.2,
+    576.2
+   ],
+   "window_tok_per_s": 256.5,
+   "window_tok_per_s_per_parallel_request": 64.12,
+   "ended_early": 76,
+   "first_token_s": {
+    "median": 0.062,
+    "p95": 0.116,
+    "max": 0.148
+   },
+   "first_packet_s": {
+    "median": 5.593,
+    "p95": 5.701,
+    "max": 5.74
+   },
+   "s": {
+    "median": 5.621,
+    "p95": 11.276,
+    "max": 16.805
+   },
+   "by_packets": {
+    "1": {
+     "responses": 155,
+     "s_median": 5.593,
+     "tok_per_s_median": 64.18737707849097
+    },
+    "2": {
+     "responses": 43,
+     "s_median": 11.174,
+     "tok_per_s_median": 64.2275695500492
+    },
+    "3": {
+     "responses": 8,
+     "s_median": 16.741,
+     "tok_per_s_median": 64.37152590998745
+    }
+   },
+   "cut_in_flight": 0,
+   "t_start": 216.2,
+   "t_end": 585.0,
+   "list_used_after": 206
+  },
+  "p16": {
+   "parallel": 16,
+   "responses": 843,
+   "failures": {},
+   "wall_s": 367.9,
+   "list_ran_out": false,
+   "req_per_s": 2.291,
+   "gen_tok_per_s": 971.8,
+   "gen_tok_per_s_per_parallel_request": 60.74,
+   "window_s": [
+    645.0,
+    945.0
+   ],
+   "window_tok_per_s": 982.2,
+   "window_tok_per_s_per_parallel_request": 61.39,
+   "ended_early": 263,
+   "first_token_s": {
+    "median": 0.139,
+    "p95": 0.253,
+    "max": 0.322
+   },
+   "first_packet_s": {
+    "median": 5.865,
+    "p95": 6.013,
+    "max": 6.082
+   },
+   "s": {
+    "median": 5.89,
+    "p95": 11.766,
+    "max": 17.792
+   },
+   "by_packets": {
+    "1": {
+     "responses": 694,
+     "s_median": 5.86,
+     "tok_per_s_median": 61.252346016038224
+    },
+    "2": {
+     "responses": 129,
+     "s_median": 11.682,
+     "tok_per_s_median": 61.40425895835115
+    },
+    "3": {
+     "responses": 20,
+     "s_median": 17.481,
+     "tok_per_s_median": 61.49366221308667
+    }
+   },
+   "cut_in_flight": 0,
+   "t_start": 585.0,
+   "t_end": 952.9,
+   "list_used_after": 1049
+  },
+  "p64": {
+   "parallel": 64,
+   "responses": 2180,
+   "failures": {},
+   "wall_s": 378.1,
+   "list_ran_out": false,
+   "req_per_s": 5.766,
+   "gen_tok_per_s": 2491.8,
+   "gen_tok_per_s_per_parallel_request": 38.93,
+   "window_s": [
+    1013.0,
+    1313.0
+   ],
+   "window_tok_per_s": 2551.8,
+   "window_tok_per_s_per_parallel_request": 39.87,
+   "ended_early": 694,
+   "first_token_s": {
+    "median": 0.326,
+    "p95": 0.659,
+    "max": 0.923
+   },
+   "first_packet_s": {
+    "median": 9.005,
+    "p95": 9.273,
+    "max": 9.42
+   },
+   "s": {
+    "median": 9.042,
+    "p95": 18.019,
+    "max": 27.437
+   },
+   "by_packets": {
+    "1": {
+     "responses": 1752,
+     "s_median": 9.005,
+     "tok_per_s_median": 39.86674069961132
+    },
+    "2": {
+     "responses": 359,
+     "s_median": 17.844,
+     "tok_per_s_median": 40.20832166657333
+    },
+    "3": {
+     "responses": 62,
+     "s_median": 26.47,
+     "tok_per_s_median": 40.22859704168535
+    },
+    "4": {
+     "responses": 5,
+     "s_median": 9.153,
+     "tok_per_s_median": 40.373369320737744
+    },
+    "5": {
+     "responses": 1,
+     "s_median": 8.716,
+     "tok_per_s_median": 41.188618632400186
+    },
+    "6": {
+     "responses": 1,
+     "s_median": 8.839,
+     "tok_per_s_median": 40.615454236904625
+    }
+   },
+   "cut_in_flight": 0,
+   "t_start": 953.0,
+   "t_end": 1331.1,
+   "list_used_after": 3229
+  },
+  "p256": {
+   "parallel": 256,
+   "responses": 4081,
+   "failures": {},
+   "wall_s": 383.9,
+   "list_ran_out": false,
+   "req_per_s": 10.631,
+   "gen_tok_per_s": 4594.5,
+   "gen_tok_per_s_per_parallel_request": 17.95,
+   "window_s": [
+    1391.2,
+    1691.2
+   ],
+   "window_tok_per_s": 4711.1,
+   "window_tok_per_s_per_parallel_request": 18.4,
+   "ended_early": 1287,
+   "first_token_s": {
+    "median": 1.022,
+    "p95": 1.966,
+    "max": 3.462
+   },
+   "first_packet_s": {
+    "median": 19.651,
+    "p95": 20.121,
+    "max": 21.126
+   },
+   "s": {
+    "median": 19.724,
+    "p95": 39.125,
+    "max": 58.943
+   },
+   "by_packets": {
+    "1": {
+     "responses": 3288,
+     "s_median": 19.651,
+     "tok_per_s_median": 18.268790392346446
+    },
+    "2": {
+     "responses": 667,
+     "s_median": 38.774,
+     "tok_per_s_median": 18.506585560739232
+    },
+    "3": {
+     "responses": 120,
+     "s_median": 57.666,
+     "tok_per_s_median": 18.50420081439101
+    },
+    "4": {
+     "responses": 2,
+     "s_median": 19.526,
+     "tok_per_s_median": 18.385742087473112
+    },
+    "5": {
+     "responses": 1,
+     "s_median": 37.896,
+     "tok_per_s_median": 18.946590669199914
+    },
+    "6": {
+     "responses": 3,
+     "s_median": 38.89,
+     "tok_per_s_median": 18.46232964772435
+    }
+   },
+   "cut_in_flight": 0,
+   "t_start": 1331.2,
+   "t_end": 1715.1,
+   "list_used_after": 7310
+  },
+  "p512": {
+   "parallel": 512,
+   "responses": 5237,
+   "failures": {},
+   "wall_s": 392.4,
+   "list_ran_out": false,
+   "req_per_s": 13.345,
+   "gen_tok_per_s": 5719.5,
+   "gen_tok_per_s_per_parallel_request": 11.17,
+   "window_s": [
+    1775.3,
+    2075.3
+   ],
+   "window_tok_per_s": 5912.4,
+   "window_tok_per_s_per_parallel_request": 11.55,
+   "ended_early": 1695,
+   "first_token_s": {
+    "median": 1.335,
+    "p95": 3.664,
+    "max": 7.669
+   },
+   "first_packet_s": {
+    "median": 31.523,
+    "p95": 33.65,
+    "max": 37.437
+   },
+   "s": {
+    "median": 31.617,
+    "p95": 62.561,
+    "max": 97.932
+   },
+   "by_packets": {
+    "1": {
+     "responses": 4267,
+     "s_median": 31.526,
+     "tok_per_s_median": 11.387426251348094
+    },
+    "2": {
+     "responses": 798,
+     "s_median": 61.93,
+     "tok_per_s_median": 11.58251330859816
+    },
+    "3": {
+     "responses": 154,
+     "s_median": 91.748,
+     "tok_per_s_median": 11.610232528055366
+    },
+    "4": {
+     "responses": 12,
+     "s_median": 31.646,
+     "tok_per_s_median": 11.521181001283697
+    },
+    "5": {
+     "responses": 6,
+     "s_median": 40.447,
+     "tok_per_s_median": 11.5967309493814
+    }
+   },
+   "cut_in_flight": 0,
+   "t_start": 1715.3,
+   "t_end": 2107.7,
+   "list_used_after": 12547
+  }
+ },
+ "baseline": [
+  {
+   "set": "baseline",
+   "j": 0,
+   "label": "baseline:p1",
+   "request_len": 22,
+   "response": 359,
+   "start": 200.723,
+   "s": 5.32,
+   "tokens": 359,
+   "requests": 1,
+   "first_end": null,
+   "first_token_s": 0.206,
+   "first_packet_s": 5.32,
+   "got": 359
+  },
+  {
+   "set": "baseline",
+   "j": 1,
+   "label": "baseline:p1",
+   "request_len": 24,
+   "response": 718,
+   "start": 206.044,
+   "s": 10.16,
+   "tokens": 718,
+   "requests": 1,
+   "first_end": null,
+   "first_token_s": 0.018,
+   "first_packet_s": 5.09,
+   "got": 718
+  }
+ ],
+ "args": {
+  "stack": "/users/<user>/ilstack/stack",
+  "model": "/scratch/<user>/models/Llama-4-Maverick-17B-128E-Instruct-quantized.w4a16",
+  "tok": "/scratch/<user>/mav-eng/gguf-engine/meta-tok",
+  "requests": "/scratch/<user>/mav-eng/load/requests-sharegpt-vllm-t4096.jsonl",
+  "out": "/scratch/<user>/mav-eng/load/out/vllm-ladder-a100-1-3455",
+  "tp": 4,
+  "gpu_mem": 0,
+  "engine_arg": [
+   "max_model_len=8192",
+   "language_model_only=true",
+   "max_num_seqs=512",
+   "max_num_batched_tokens=8192"
+  ],
+  "levels": "4,16,64,256,512",
+  "seconds": 360.0,
+  "drain": 120.0,
+  "packet": 359,
+  "fit_until": 1797516307.0,
+  "min_stage": 60,
+  "live": 460.0,
+  "every": 5
+ },
+ "engine": {
+  "model": "/scratch/<user>/models/Llama-4-Maverick-17B-128E-Instruct-quantized.w4a16",
+  "tp": 4,
+  "gpu_mem": null,
+  "engine_args": [
+   "max_model_len=8192",
+   "language_model_only=true",
+   "max_num_seqs=512",
+   "max_num_batched_tokens=8192"
+  ],
+  "up_s": 200.7
+ },
+ "kv_cache_tokens": 2056192,
+ "levels_run": [
+  4,
+  16,
+  64,
+  256,
+  512
+ ],
+ "seconds": 360.0
+}

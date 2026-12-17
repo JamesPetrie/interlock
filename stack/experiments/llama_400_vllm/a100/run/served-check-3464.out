@@ -1,0 +1,8 @@
+run vllm-ladder-a100-1-3455
+served.txt: 12549 responses {'baseline:p1': 2, 'stage0:p4': 206, 'stage1:p16': 843, 'stage2:p64': 2180, 'stage3:p256': 4081, 'stage4:p512': 5237}; all consistent
+ 
+40897 engine.log
+2892489 load.json
+336194 samples.jsonl
+12630745 served.txt.gz
+4d5ad9a56505fe32d0448bb0a8d67d191a350cdb62fb4d15ce8375c366412d05  served.txt.gz
