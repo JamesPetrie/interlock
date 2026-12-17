@@ -18,7 +18,7 @@ arguments. The job removes the entry copy when the driver is done and this
 command removes the directory on its way out. If this command is killed (the
 stack kills it on its timeout), a watchdog cancels the job and removes the
 directory. Several calls may run at once, one job each. Job logs:
-$ZKP_WORK/logs.
+$ZKP_LOGS (default $ZKP_WORK/logs).
 
 The model, ZKP_DRIVER:
   llama7b (also unset or empty)  Llama-2-7b (the layout's IL_MODEL) with PR 17's
@@ -53,6 +53,10 @@ Settings (maverick's default after the slash):
                  set, sbatch --cpus-per-task)
   ZKP_MEM        the job's memory (default 96G, the job file's line / 200G;
                  when set, sbatch --mem)
+  ZKP_LOGS       the directory of the job logs (Slurm's output files;
+                 default $ZKP_WORK/logs, where exchange.sh reads them): for a
+                 node that cannot open an output file on IL_MAVERICK_WORK's
+                 storage at the job's start, a directory on the home
   ZKP_SBATCH     further sbatch options, split as a shell would (no
                  expansion), put before --export (default none; e.g.
                  --exclude=gpu-3 --qos=long); one that this command sets
@@ -251,7 +255,8 @@ def main(argv):
     big = os.environ.get("IL_MAVERICK_WORK") if mav else None          # the site's place for large proofs
     root = os.path.abspath(os.path.expanduser(os.environ.get(
         "ZKP_WORK", os.path.join(big, "zkp-work") if big else "~/zkp-work")))
-    logs = os.path.join(root, "logs")
+    logs = os.path.abspath(os.path.expanduser(os.environ.get("ZKP_LOGS") or os.path.join(root, "logs")))
+    os.makedirs(root, mode=0o700, exist_ok=True)
     os.makedirs(logs, mode=0o700, exist_ok=True)
     work = tempfile.mkdtemp(prefix="zkp-", dir=root)            # mode 0700
     name = os.path.basename(work)

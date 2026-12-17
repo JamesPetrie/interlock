@@ -1038,6 +1038,22 @@ def test_zkp_prove_puts_maverick_proofs_in_the_sites_place(zkp):
         os.unlink(zkp.proof)
 
 
+def test_zkp_prove_puts_the_job_log_in_zkp_logs(zkp):
+    """ZKP_LOGS set: the job's output file there (made if missing), the call's directory still in the site's place;
+    empty: as unset."""
+    big, home, logs = zkp.tmp / "big", zkp.tmp / "home", zkp.tmp / "home" / "zkp-logs"
+    for given_logs, where in ((str(logs), logs), ("", big / "zkp-work" / "logs")):
+        done = zkp.run(zkp.entry, zkp.proof, ZKP_DRIVER="maverick", ZKP_WORK=None, HOME=str(home),
+                       IL_MAVERICK_WORK=str(big), ZKP_LOGS=given_logs)
+        assert done.returncode == 0, done.stderr
+        given = zkp.sbatch()
+        name = given["export"]["ZKP_DIR"].rsplit("/", 1)[1]
+        assert given["export"]["ZKP_DIR"] == f"{big}/zkp-work/{name}"
+        assert f"--output={where}/{name}.out" in given["argv"]
+        assert done.stderr == f"zkp-prove: job 4242 ({name}, with the packet), log {where}/{name}.out\n"
+        os.unlink(zkp.proof)
+
+
 def test_zkp_prove_passes_further_sbatch_options(zkp):
     """ZKP_SBATCH: its words, split as a shell would, after the command's own options and before --export, for both
     drivers; one of the command's own options (long, with or without its value, or short), words that do not
