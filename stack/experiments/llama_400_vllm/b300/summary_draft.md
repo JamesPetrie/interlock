@@ -1,4 +1,4 @@
-# Llama 4 Maverick on vLLM, two B300: the reference run
+# Llama 4 Maverick on vLLM, one B300: the reference run
 
 Status: generated
 
@@ -21,11 +21,13 @@ several at a time, against llama.cpp on the same requests?
 
 ## Setup
 
-- Node `b300-cc-1`, two B300 (269 GiB each), one job of 45 minutes.
-- vLLM 0.35.0 inside the stack's own engine class. The model is split over
-  the two GPUs.
+- Node `b300-cc-1`, one B300 (269 GiB), one job of 45 minutes: the same
+  card count as llama.cpp's run on that node.
+- vLLM 0.35.0 inside the stack's own engine class.
 - The copy: Red Hat AI's
-  `Llama-4-Maverick-17B-128E-Instruct-quantized.w4a16`, with 4-bit weights.
+  `Llama-4-Maverick-17B-128E-Instruct-quantized.w4a16`, with 4-bit weights,
+  201 GiB. Whether it fits one card with vLLM's working memory shows at
+  the load.
 - A context of 8,192 tokens, text only, greedy. Every other vLLM setting is
   its default: nothing is tuned.
 - The engine alone: no interlock, no frontend, no proof. The load driver
@@ -66,7 +68,7 @@ time, the three stages are shortened equally.
 
 llama.cpp on its 4-bit copy, with the same requests and stages.
 
-| Tokens a second in total | llama.cpp, four H100 (2026-12-15) | llama.cpp, one B300 (2026-12-17) | vLLM, two B300 |
+| Tokens a second in total | llama.cpp, four H100 (2026-12-15) | llama.cpp, one B300 (2026-12-17) | vLLM, one B300 |
 |---|---|---|---|
 | Alone | 102 | 93 to 96 | |
 | 4 clients | 202 | 42 | |
