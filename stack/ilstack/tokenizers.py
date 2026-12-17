@@ -50,6 +50,10 @@ class Tokenizer:
     def eos_ids(self) -> frozenset[int]:
         raise NotImplementedError
 
+    def vocab_size(self) -> int:
+        """How many token ids there are, from 0."""
+        raise NotImplementedError
+
     def line_end_ids(self) -> frozenset[int]:
         """The tokens that end a response once it has text; none with a chat template."""
         return frozenset()
@@ -89,6 +93,9 @@ class MockTokenizer(Tokenizer):
     def eos_ids(self) -> frozenset[int]:
         return frozenset({self.EOS})
 
+    def vocab_size(self) -> int:
+        return self.EOS + 1
+
 
 class HfTokenizer(Tokenizer):
     def __init__(self, name: str):
@@ -122,6 +129,9 @@ class HfTokenizer(Tokenizer):
 
     def eos_ids(self) -> frozenset[int]:
         return self._eos
+
+    def vocab_size(self) -> int:
+        return len(self.tok)
 
     def line_end_ids(self) -> frozenset[int]:
         return self._line_end

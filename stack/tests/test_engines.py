@@ -279,6 +279,83 @@ def test_the_vllm_engine_takes_engine_arguments_from_the_command_line(monkeypatc
     for bad in ("max_model_len", "=1", "max-model-len=1"):
         with pytest.raises(SystemExit):                                   # argparse's usage error
             p.parse_args(["--engine-arg", bad])
+    # --gpu-mem vllm: no share given, vLLM's own setting; anything else that is no number is refused
+    own = cli._engine(p.parse_args(["--engine", "vllm", "--model", "m", "--gpu-mem", "vllm"]), FORMAT).engine
+    assert own == {"model": "m", "tensor_parallel_size": 1}
+    with pytest.raises(SystemExit):
+        p.parse_args(["--gpu-mem", "default"])
+
+
+def test_the_mock_engine_takes_a_tokenizers_format_and_an_engines_pace(monkeypatch):
+    """Test aids of --engine mock: --mock-tokenizer, the completion markers of those tokenizer files in place of the
+    mock tokenizer's (and compute's --model names them behind a remote engine); --mock-delay, seconds for each packet
+    of the answer as compute sends it, or for each answer without packets."""
+    from test_messages import _HfStub
+    from ilstack import tokenizers as T
+    monkeypatch.setattr(T, "_load", lambda name: (_HfStub("a template"), {2}))
+    slept = []
+
+    async def sleep(s):
+        slept.append(s)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    p = argparse.ArgumentParser()
+    cli._add_engine(p, ["mock", "vllm", "remote"])
+    mine = MockTokenizer().format(8, 4)
+    a = p.parse_args(["--engine", "mock", "--max-new-tokens", "8", "--packet-tokens", "4"])
+    assert cli._engine_format(a) == mine and cli._engine(a, mine).delay == 0.0      # the defaults: as before
+    hf = ["--max-new-tokens", "12", "--packet-tokens", "4"]
+    a = p.parse_args(["--engine", "mock", "--mock-tokenizer", "tok", "--mock-delay", "2.5", *hf])
+    fmt = cli._engine_format(a)
+    assert list(fmt.suffix) == [b + 3 for b in b"<assistant>"] and fmt.eos == {2} and fmt.packet_tokens == 4
+    assert cli._engine_format(p.parse_args(["--engine", "remote", "--model", "tok", *hf])) == fmt
+    eng = cli._engine(a, fmt)
+    body = [1, 5, 6, 7, 8, 9]
+    out = asyncio.run(eng.generate(body + list(fmt.suffix)))       # the body reversed and EOS: 7 tokens, 2 packets
+    assert fmt.cut(fmt.finish(out)) == body[::-1] + [2] and slept == [5.0]
+    asyncio.run(eng.generate([5] + list(fmt.suffix)))               # 2 tokens: one packet
+    asyncio.run(eng.generate(list(range(3, 30)) + list(fmt.suffix)))  # past max_new_tokens: its 3 packets
+    assert slept == [5.0, 2.5, 7.5]
+    plain = MockEngine(MockTokenizer().format(8), delay=1.5)        # no packets: per answer
+    asyncio.run(plain.generate(MockTokenizer().encode("abcdefghij<assistant>")))
+    assert slept[-1] == 1.5
+
+
+def test_the_mock_engines_spread_gives_answers_of_one_two_and_three_packets(monkeypatch):
+    """--mock-spread, a test aid: under a chat format whose prompt ends with an end-of-turn (the reversed body starts
+    with EOS), answers whose EOS comes in their first, second or third packet, about 65/28/7 in a hundred, by a hash
+    of the prompt: the same prompt, the same answer; nothing before the EOS ends the response; the pace per packet."""
+    slept = []
+
+    async def sleep(s):
+        slept.append(s)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    tok = MockTokenizer()
+    fmt = tok.format(12, 4)
+    p = argparse.ArgumentParser()
+    cli._add_engine(p, ["mock"])
+    a = p.parse_args(["--engine", "mock", "--max-new-tokens", "12", "--packet-tokens", "4", "--mock-delay", "2",
+                      "--mock-spread"])
+    eng = cli._engine(a, fmt)
+    assert eng.spread and not cli._engine(p.parse_args(["--engine", "mock"]), fmt).spread
+    eos = min(fmt.eos)
+    counts = {1: 0, 2: 0, 3: 0}
+    for i in range(2000):
+        prompt = [eos] + tok.encode(f"q{i}\nx") + list(fmt.suffix)    # the body ends... reversed, it starts with EOS
+        out = asyncio.run(eng.generate(prompt))
+        assert out == asyncio.run(eng.generate(prompt)) and len(out) == 12
+        resp = fmt.finish(out)
+        k = len(resp) // 4
+        counts[k] += 1
+        cut = fmt.cut(resp)
+        assert cut[-1] == eos and (k - 1) * 4 < len(cut) <= k * 4 and fmt.response_complete(resp)
+        assert all(t not in fmt.eos and t not in fmt.line_end for t in cut[:-1])
+        assert slept[-1] == 2 * k
+    assert 1200 < counts[1] < 1400 and 460 < counts[2] < 660 and 80 < counts[3] < 200, counts
+    two = MockEngine(tok.format(8, 4), spread=True)                  # two packets at most: the third's share in two
+    assert {len(two.fmt.finish(asyncio.run(two.generate([eos, 70, 71] + [i] + list(fmt.suffix))))) // 4
+            for i in range(3, 200)} == {1, 2}
+    with pytest.raises(ValueError):
+        MockEngine(tok.format(8), spread=True)
 
 
 class FakeLlamaServer:

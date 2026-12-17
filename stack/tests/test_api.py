@@ -36,6 +36,17 @@ def test_api_end_to_end():
                 r = await c.post("/v1/completions", headers=AUTH, json={"prompt": "hello<assistant>", "max_tokens": 10})
                 assert r.status_code == 200 and r.json()["choices"][0]["text"] == "olleh"
                 assert r.json()["choices"][0]["finish_reason"] == "stop" and r.json()["usage"]["completion_tokens"] == 6   # EOS counts
+                # a prompt of token ids goes to the engine as given: 0, which no text encodes to, is the answer's last
+                ids = [0] + MockTokenizer().encode("hi<assistant>")
+                r = await c.post("/v1/completions", headers=AUTH, json={"prompt": ids, "max_tokens": 10})
+                assert r.status_code == 200 and r.json()["choices"][0]["text"] == "ih"
+                assert r.json()["usage"] == {"prompt_tokens": len(ids), "completion_tokens": 4, "total_tokens": len(ids) + 4}
+                assert r.json()["choices"][0]["finish_reason"] == "stop"
+                # ids past the vocabulary, below 0, or without the generation prompt; ids that are no integers
+                for bad in ([MockTokenizer.EOS + 1] + ids, [-1] + ids, MockTokenizer().encode("hi"), []):
+                    assert (await c.post("/v1/completions", headers=AUTH, json={"prompt": bad})).status_code == 400, bad
+                for bad in ([True] + ids, [1.5] + ids, ["1"] + ids, ["hi<assistant>"], None):
+                    assert (await c.post("/v1/completions", headers=AUTH, json={"prompt": bad})).status_code == 422, bad
                 # a prompt without the generation prompt, and limits past the deployment's
                 assert (await c.post("/v1/completions", headers=AUTH, json={"prompt": "hello"})).status_code == 400
                 for bad in (0, s.fmt.max_new_tokens + 1):

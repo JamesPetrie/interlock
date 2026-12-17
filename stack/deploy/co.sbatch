@@ -2,7 +2,8 @@
 # Compute, on the node at the board's server side (tap.sh); start.sh submits it there with the frontend, through
 # submit.sh. CPU only.
 # ENGINE=mock (default), or remote: the engine of eng.sbatch at ENGINE_AT (the site's: the GPU node's address
-# and the engine's port), with MODEL the engine's model (MODEL=mock for its mock engine); compute refuses an
+# and the engine's port), with MODEL the engine's model (MODEL=mock for its mock engine, or the tokenizer files of
+# its --mock-tokenizer); compute refuses an
 # engine of another format. The key directory's engine.key must be the engine's. Sampling is set where the
 # engine runs (eng.sbatch).
 # MAX_NEW_TOKENS and PACKET_TOKENS must match the frontend's and the engine's. The board's settings are tap.sh's.

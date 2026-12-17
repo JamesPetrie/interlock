@@ -460,13 +460,15 @@ def test_listen_main_says_what_is_missing(monkeypatch, capsys):
 
 class Frontend(http.server.ThreadingHTTPServer):
     """A stand-in for the frontend's API with the mock engine: the mock's answer, /health's counters; a completion's
-    prompt reversed (`prompts`: those it got; `chats`: the chat requests' bodies). `wrong`: a prompt prefix it answers
-    with another text; `delay`: seconds before each chat answer."""
+    prompt reversed (`prompts`: those it got; `chats`: the chat requests' bodies), a prompt of token ids as their
+    numbers, reversed. `wrong`: a prompt prefix it answers with another text; `delay`: seconds before each chat answer
+    and each answer to token ids; `miscount`: a token id that, first in a prompt, makes its prompt_tokens one short."""
     daemon_threads = True
 
     def __init__(self, port: int = 0, key: str = "apikey"):
         super().__init__(("127.0.0.1", port), FrontendHandler)
         self.key, self.wrong, self.requests, self.prompts, self.chats, self.delay = key, None, 0, [], [], 0.0
+        self.miscount = None
         self.health = {"status": "ok", "frontend": {"completions": 3, "lost": 0, "certificates_mismatched": 0},
                        "clock": {"locked": True, "syncs": 1000}}
         threading.Thread(target=self.serve_forever, daemon=True).start()
@@ -502,6 +504,12 @@ class FrontendHandler(http.server.BaseHTTPRequestHandler):
         self.server.requests += 1
         if "prompt" in req:                                 # completions
             self.server.prompts.append(req["prompt"])
+            if isinstance(req["prompt"], list):             # token ids
+                time.sleep(self.server.delay)
+                ids = req["prompt"]
+                return self.reply(200, {"choices": [{"text": " ".join(map(str, ids[::-1])), "finish_reason": "stop"}],
+                                        "usage": {"prompt_tokens": len(ids) - (ids[0] == self.server.miscount),
+                                                  "completion_tokens": 400}})
             return self.reply(200, {"choices": [{"text": req["prompt"][::-1], "finish_reason": "length"}],
                                     "usage": {"completion_tokens": 400}})
         self.server.chats.append(req)
@@ -649,6 +657,118 @@ def test_load_py_mix_refuses_before_sending(tmp_path, frontend):
              f"no request of {lst} set level9 fits: 0 with 359 response tokens over the slot's 1000")):
         done = load(tmp_path, *common, *args, **extra)
         assert (done.returncode, done.stdout, done.stderr) == (1, "", f"load.py: mix: {why}\n"), args
+    assert frontend.requests == 0
+
+
+def session_list(path, sessions=((100, 200), (700, 100), (300, 650, 100), (50,)), base=((150,),)):
+    """A list as gen_wildchat.py writes it: baseline sessions, then set chat, each turn's ids j * 100 + k, request_len
+    of them."""
+    rows = [("baseline", j, lens) for j, lens in enumerate(base)] + [("chat", j, lens) for j, lens in enumerate(sessions)]
+    with open(path, "w") as f:
+        for st, j, lens in rows:
+            f.write(json.dumps({"set": st, "j": j, "sys_len": 3, "turns": [
+                {"k": k, "request_len": n, "response": 359, "packets": 1, "ids": [j * 100 + k] * n}
+                for k, n in enumerate(lens)]}) + "\n")
+
+
+def test_load_py_sessions_sends_each_sessions_turns_in_order_as_token_ids(tmp_path, frontend):
+    """sessions: each client takes the list's next session (in its order, shared) and sends its turns one after the
+    other, each turn's ids as a completions prompt; a turn whose request with the response tokens passes the total
+    ends its session unsent; the records name the session and turn, with the API's prompt_tokens and the packets."""
+    (tmp_path / "api.key").write_text("apikey\n")
+    lst, out = tmp_path / "list.jsonl", tmp_path / "load.jsonl"
+    session_list(lst)
+    common = ["--url", frontend.url.replace("/chat/", "/"), "--keys", str(tmp_path), "--out", str(out)]
+    done = load(tmp_path, *common, "sessions", "S", "2", "5", str(lst), "--set", "chat", "--response-tokens", "359",
+                "--total-tokens", "1000", "--packet-tokens", "359", "--report", "0.2")
+    assert done.returncode == 0, done.stderr
+    sent = [(0, 0, 100), (0, 1, 200), (2, 0, 300), (3, 0, 50)]          # j1's first turn and j2's second pass 641
+    assert sorted(frontend.prompts) == sorted([j * 100 + k] * n for j, k, n in sent)
+    recs = [json.loads(line) for line in out.read_text().splitlines()]
+    assert sorted((r["j"], r["k"], r["request_len"]) for r in recs) == sent
+    for c in (0, 1):                                    # a session's turns by one client, in order
+        mine = [(r["j"], r["k"]) for r in recs if r["client"] == c]
+        assert mine == sorted(mine)
+    assert len({r["client"] for r in recs if r["j"] == 0}) == 1
+    for r in recs:
+        assert (r["phase"], r["set"], r["pass"], r["status"], r["finish_reason"], r["tokens"], r["packets"],
+                r["prompt_tokens"]) == ("S", "chat", 1, 200, "stop", 400, 2, r["request_len"])
+        assert r["sha256"] == hashlib.sha256(" ".join([str(r["j"] * 100 + r["k"])] * r["request_len"]).encode()).hexdigest()
+    last = done.stderr.splitlines()[-1]
+    assert last.startswith('phase S: 4 requests, ok 4, status {"200": 4}, text mismatches 0, ')
+    assert (f"; sessions of {lst} set chat from --start 0: 4 taken, 2 with every turn answered, 2 ended at a turn over "
+            "1000 tokens with 359 response tokens (4 turns not sent), 0 at a turn not answered with 200, 0 left at the "
+            "end of the time; response packets 8 (mean 2.00); prompt length mismatches 0; list used up (pass 1 of 1); "
+            "client CPU ") in last
+    # from the second session, twice through the list (both sets: the baseline first), one client: the order
+    out.unlink()
+    done = load(tmp_path, *common, "sessions", "P", "1", "5", str(lst), "--start", "2", "--passes", "2",
+                "--response-tokens", "359", "--total-tokens", "1000", MAX_NEW_TOKENS="1", PACKET_TOKENS=None)
+    assert done.returncode == 0, done.stderr
+    recs = [json.loads(line) for line in out.read_text().splitlines()]
+    assert [(r["set"], r["j"], r["k"], r["pass"]) for r in recs] == [
+        ("chat", 2, 0, 1), ("chat", 3, 0, 1), ("baseline", 0, 0, 2), ("chat", 0, 0, 2), ("chat", 0, 1, 2),
+        ("chat", 2, 0, 2), ("chat", 3, 0, 2)]
+    assert all("packets" not in r for r in recs)
+    assert "; sessions of " + str(lst) + " from --start 2: 8 taken, 4 with every turn answered, 4 ended " in done.stderr
+    assert "list used up (pass 2 of 2)" in done.stderr
+    # out of time: no turn started after it, the session's next turn left; the next phase's --start
+    frontend.delay = 0.6
+    done = load(tmp_path, *common, "sessions", "T", "1", "0.9", str(lst), "--set", "chat", "--start", "2",
+                "--response-tokens", "359")
+    assert done.returncode == 0, done.stderr
+    assert [p[0] for p in frontend.prompts[-2:]] == [200, 201]
+    assert "2 requests, ok 2" in done.stderr and "0 with every turn answered" in done.stderr
+    assert "1 left at the end of the time; prompt length mismatches 0; list next --start 3 (pass 1 of 1)" in done.stderr
+    # a turn not answered with 200 ends its session; a prompt length the API counts otherwise: exit 1
+    frontend.delay, frontend.key = 0.0, "other"
+    done = load(tmp_path, *common, "sessions", "K", "1", "5", str(lst), "--response-tokens", "1")
+    assert done.returncode == 1 and done.stderr.splitlines()[-1].startswith('phase K: 5 requests, ok 0, status {"401": 5}')
+    assert "0 with every turn answered" in done.stderr and "5 at a turn not answered with 200" in done.stderr
+    frontend.key, frontend.miscount = "apikey", 300
+    done = load(tmp_path, *common, "sessions", "M", "1", "5", str(lst), "--set", "chat", "--response-tokens", "1")
+    assert done.returncode == 1 and "phase M: 8 requests, ok 8, " in done.stderr
+    assert "prompt length mismatches 1;" in done.stderr
+
+
+def test_load_py_sessions_refuses_before_sending(tmp_path, frontend):
+    """sessions: a chat URL, no sessions or time, a start or passes out of range, no response length, a list that is
+    not there or not gen_wildchat.py's, no session from the start: one line, nothing sent."""
+    (tmp_path / "api.key").write_text("apikey\n")
+    lst, bad, short = tmp_path / "list.jsonl", tmp_path / "bad.jsonl", tmp_path / "short.jsonl"
+    session_list(lst)
+    bad.write_text(lst.read_text().splitlines()[0] + "\n" + json.dumps({"set": "chat", "turns": [{"k": 0}]}) + "\n")
+    session_list(short, sessions=((3,),))
+    short.write_text(short.read_text().replace('"request_len": 3', '"request_len": 4'))
+    url = frontend.url.replace("/chat/", "/")
+    fit = ["--response-tokens", "359"]
+    for args, extra, why in (
+            (["--url", frontend.url, "sessions", "A", "1", "1", str(lst), *fit], {},
+             f"--url {frontend.url} is a chat API: the list's requests are token ids, for .../v1/completions"),
+            (["sessions", "A", "0", "1", str(lst), *fit], {}, "SESSIONS and SECONDS above zero, please"),
+            (["sessions", "A", "1", "0", str(lst), *fit], {}, "SESSIONS and SECONDS above zero, please"),
+            (["sessions", "A", "1", "1", str(lst), "--start", "-1", *fit], {},
+             "--start from 0 and --passes from 1, please"),
+            (["sessions", "A", "1", "1", str(lst), "--passes", "0", *fit], {},
+             "--start from 0 and --passes from 1, please"),
+            (["sessions", "A", "1", "1", str(lst)], {"MAX_NEW_TOKENS": None},
+             "no --response-tokens and no MAX_NEW_TOKENS: the deployment's response length"),
+            (["sessions", "A", "1", "1", str(lst), "--response-tokens", "1k"], {},
+             "--response-tokens 1k is not a whole number above zero"),
+            (["sessions", "A", "1", "1", str(lst), *fit, "--packet-tokens", "x"], {},
+             "--packet-tokens x is not a whole number"),
+            (["sessions", "A", "1", "1", str(tmp_path / "none"), *fit], {},
+             f"the list: No such file or directory: {tmp_path / 'none'}"),
+            (["sessions", "A", "1", "1", str(bad), "--set", "chat", *fit], {},
+             f"{bad}:2 is no session of gen_wildchat.py's list (turns, each with request_len and as many ids)"),
+            (["sessions", "A", "1", "1", str(short), "--set", "chat", *fit], {},
+             f"{short}:2 is no session of gen_wildchat.py's list (turns, each with request_len and as many ids)"),
+            (["sessions", "A", "1", "1", str(lst), "--set", "chat", "--start", "4", *fit], {},
+             f"no session of {lst} set chat from --start 4: 4 in all"),
+            (["sessions", "A", "1", "1", str(lst), "--set", "other", *fit], {},
+             f"no session of {lst} set other from --start 0: 0 in all")):
+        done = load(tmp_path, "--url", url, "--keys", str(tmp_path), *args, **extra)
+        assert (done.returncode, done.stdout, done.stderr) == (1, "", f"load.py: sessions: {why}\n"), args
     assert frontend.requests == 0
 
 
@@ -877,6 +997,180 @@ def test_rehearse_sh_cancels_the_job_of_a_step_out_of_time(tmp_path):
     assert len(srun) == 1 and "--time=1" in srun[0]
     name = [o for o in srun[0] if o.startswith("--job-name=")][0][len("--job-name="):]
     assert ["scancel", f"--name={name}"] in calls(tmp_path, "scancel")
+    assert fe.requests == 0
+
+
+SESSION_START = START.replace('"start.sh ENGINE=$ENGINE MAX_NEW_TOKENS=$MAX_NEW_TOKENS PACKET_TOKENS=$PACKET_TOKENS"',
+                              '"start.sh ENGINE=$ENGINE MODEL=$MODEL TOKENIZER=$TOKENIZER ENGINE_AT=$ENGINE_AT '
+                              'MAX_NEW_TOKENS=$MAX_NEW_TOKENS PACKET_TOKENS=$PACKET_TOKENS TL=$TL FE_EXTRA=$FE_EXTRA '
+                              'CO_EXTRA=$CO_EXTRA EXTRA=${EXTRA-unset}"')
+SESSION_ILSTACK = NOTE + textwrap.dedent("""\
+    # ilstack: keygen and anchor answer; verify opens one response packet and one empty slot
+    cmd = sys.argv[1]
+    if cmd == "keygen":
+        print("mac.key written")
+    if cmd == "anchor":
+        print("anchor: bucket 5000 at ...")
+    if cmd == "verify":
+        print("anchored period: ...")
+        print("range: buckets 5000..9000, 4 of them with a certificate of the stream")
+        print("challenge 1: bucket 5000 slot 3: packet Id(dir=65535, bucket=5000, slot=3) -> Id(dir=0, bucket=4990, "
+              "slot=1): VERIFIED; 6 bits")
+        print("challenge 2: bucket 5001 slot 0: empty: VERIFIED; 0.02 bits")
+        print("2/2 verified")
+    """)
+SESSION_SUBMIT = NOTE + textwrap.dedent("""\
+    # submit.sh: the engine's job, its node from IL_GPU_NODE
+    with open(os.environ["STANDIN_LOG"], "a") as f:
+        f.write(json.dumps({"submit.sh": os.environ.get("IL_GPU_NODE")}) + "\\n")
+    print("4343")
+    """)
+SESSION_EXPORT = NOTE + textwrap.dedent("""\
+    # export-challenged.py: one entry, listed
+    os.makedirs(sys.argv[3], exist_ok=True)
+    with open(os.path.join(sys.argv[3], "entries.txt"), "w") as f:
+        f.write(os.path.join(sys.argv[3], "c1-b5000-s3.json") + "\\n")
+    print("export-challenged: 1 of 1 challenged response packets exported, 1 entries, in 0.1 s")
+    """)
+SESSION_UCHECK = NOTE + textwrap.dedent("""\
+    # zkp-positions.py: the dry run's submit line, and the driver it was given
+    print("submit: submit.sh zkp-positions.sbatch ZKP_DRIVER=" + os.environ.get("ZKP_DRIVER", "none"))
+    """)
+
+
+def session(tmp_path, anchor_log="anchors.log", **extra):
+    """session.sh's run part (SESSION_STEM set), with stand-ins for submit.sh, start.sh, stop.sh, Slurm, ilstack,
+    export-challenged.py and zkp-positions.py, a stand-in frontend at 127.0.0.1:8000 and a port taking connections
+    for the engine's; the progress lines, the stand-ins' calls and the stand-in frontend."""
+    try:
+        fe = Frontend(8000)
+    except OSError:
+        pytest.skip("127.0.0.1:8000 is taken")
+    fe.delay = 0.3
+    port = socket.socket()
+    port.bind(("127.0.0.1", 0))
+    port.listen(8)
+    try:
+        env = standins(tmp_path, squeue=SQUEUE, ilstack=SESSION_ILSTACK, srun=CPU_SRUN, scancel=NOTE,
+                       python=f"import os, sys\nos.execv({sys.executable!r}, [{sys.executable!r}] + sys.argv[1:])\n")
+        stack = tmp_path / "stack"
+        (stack / "deploy" / "verinf").mkdir(parents=True)
+        for name in ("dirs.sh", "site.sh", "tap.sh", "load.py", "cpu-job.sh"):
+            (stack / "deploy" / name).symlink_to(os.path.join(DEPLOY, name))
+        (stack / "deploy" / "start.sh").write_text(SESSION_START)
+        (stack / "deploy" / "stop.sh").write_text(STOP)
+        for path, body in (("submit.sh", SESSION_SUBMIT), ("export-challenged.py", SESSION_EXPORT),
+                           ("verinf/zkp-positions.py", SESSION_UCHECK)):
+            (stack / "deploy" / path).write_text(f"#!{sys.executable}\n" + body)
+            (stack / "deploy" / path).chmod(0o755)
+        (tmp_path / "env" / "bin").mkdir(parents=True)
+        (tmp_path / "env" / "bin" / "activate").write_text("")
+        (tmp_path / "keys").mkdir()
+        (tmp_path / "keys" / "api.key").write_text("apikey\n")
+        session_list(tmp_path / "list.jsonl")
+        stem = tmp_path / "run" / "session-test"
+        env.update(IL_STACK=str(stack), IL_ENV=str(tmp_path / "env"), TAP_CLIENT_NODE="127.0.0.1",
+                   IL_CPU_PARTITION="cpu", ANCHOR_LOG=str(tmp_path / anchor_log), SESSION_STEM=str(stem),
+                   STANDIN_RUNNING=str(tmp_path / "running"), LIST=str(tmp_path / "list.jsonl"), MODEL="/m/model",
+                   ENG_NODE="127.0.0.1", ENGINE_PORT=str(port.getsockname()[1]), WARM_SESSIONS="1", WARM_SECONDS="1",
+                   SESSIONS="2", LOAD_SECONDS="1", VERIFY_N="2", EXTRA="--for-all", **extra)
+        if (stack / "deploy" / "submit.sh").exists():
+            env["PATH"] = f"{stack / 'deploy'}{os.pathsep}{env['PATH']}"
+        with open(f"{stem}.log", "w") as log:
+            done = subprocess.run(["bash", os.path.join(DEPLOY, "session.sh")], env=env, stdout=log,
+                                  stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=120)
+        progress = [line.split(" ", 1)[1] for line in open(f"{stem}.progress").read().splitlines()]
+        assert KEY.hex() not in open(f"{stem}.log").read() + "\n".join(progress)        # the MAC key: never said
+        return done.returncode, progress, fe
+    finally:
+        fe.close()
+        port.close()
+
+
+def test_session_sh_runs_the_steps_in_order(tmp_path):
+    """session.sh: the key, the engine (vllm's settings by default) up once its port takes a connection, the pair
+    with the engine remote and the timeouts raised, the first anchor before any request, the warm-up, the second
+    anchor, the load from where the warm-up stopped, the third anchor, the engine cancelled, verify into its file, the pair stopped, then the export from
+    the stopped frontend's log and the format check, each in a CPU job of its own."""
+    rc, progress, fe = session(tmp_path)
+    assert rc == 0, progress
+    port = [line for line in progress if line.startswith("engine up: ")][0].split()[3]
+    assert progress[1].startswith(f"settings: ENGINE vllm on 127.0.0.1 at 127.0.0.1:{port.split(':')[1]} (4 GPUs, "
+                                  "32 cores, 512G, ") and ", GPU_MEM vllm, ENGINE_ARGS max_model_len=8192 " in progress[1]
+    heads = [line.split(":")[0] for line in progress[2:]]
+    assert heads == ["keys", "mac key", "engine", "engine up", "pair", "pair up", "health start", "first anchor",
+                     "warm-up", "health after-warm-up", "second anchor", "load", "third anchor", "health after-load", "engine",
+                     "verify", "verify", "health after-verify", "pair stopped", "export", "format check", "done"]
+    by = dict(zip(heads, progress[2:]))
+    assert progress[4] == f"engine: job 4343 submitted (vllm), output {tmp_path}/run/eng-4343.out (not read while it runs)"
+    assert by["warm-up"].startswith("warm-up: phase warm: ") and by["load"].startswith("load: phase load: ")
+    start = re.search(r"; list next --start (\d+) ", by["warm-up"]).group(1)
+    assert f"from --start {start}: " in by["load"]
+    assert progress[-7:-5] == ["verify: verify: 2/2 verified", "verify: range: buckets 5000..9000, 4 of them with a "
+                               "certificate of the stream; 1 challenges opened a packet; " + progress[-6].split("; ")[-1]]
+    assert progress[-3:] == ["export: export-challenged: 1 of 1 challenged response packets exported, 1 entries, in 0.1 s",
+                             "format check: submit: submit.sh zkp-positions.sbatch ZKP_DRIVER=maverick",
+                             f"done: entries in {tmp_path}/run/session-test.entries"]
+    tl = re.search(r"pair TL (\d+) min", progress[1]).group(1)
+    assert (tmp_path / "calls.sh").read_text() == (
+        f"start.sh ENGINE=remote MODEL=/m/model TOKENIZER=/m/model ENGINE_AT=127.0.0.1:{port.split(':')[1]} "
+        f"MAX_NEW_TOKENS=1077 PACKET_TOKENS=359 TL={tl} "
+        "FE_EXTRA=--timeout 600 CO_EXTRA=--engine-timeout 600 EXTRA=unset\nstop.sh\n")
+    seen = calls(tmp_path)
+    sub = next(c for c in seen if isinstance(c, list) and c[0] == "submit.sh")
+    assert sub[1:3] == ["eng.sbatch", "--parsable"] and sub[5:] == [
+        "--gpus=4", "-c", "32", "--mem=512G", "--export=ALL,ENGINE=vllm,MODEL=/m/model,TP=4,GPU_MEM=vllm,ENGINE_ARGS="
+        "max_model_len=8192 language_model_only=true max_num_seqs=512 max_num_batched_tokens=8192,EXTRA="]
+    assert {"submit.sh": "127.0.0.1"} in seen
+    assert [c[1:4] for c in calls(tmp_path, "ilstack")] == [
+        ["keygen", "--only", "api.key"], ["keygen", "--mac-key", KEY.hex()]] + [
+        ["anchor", "--frontend", "http://127.0.0.1:8000"]] * 3 + [["verify", "--frontend", "http://127.0.0.1:8000"]]
+    mem = [c for c in calls(tmp_path, "srun") if "--overlap" in c]       # the frontend's memory, inside its job
+    assert len(mem) == len([p for p in progress if p.startswith("health ")]) and all(
+        c[1].startswith("--jobid=") and c[2:7] == ["--overlap", "-N", "1", "-n", "1"] for c in mem)
+    assert all("; frontend memory: " in p for p in progress if p.startswith("health "))
+    jobs = [[o for o in c if o.startswith("--job-name=")][0].split("=")[1].rsplit("-", 1)[0]
+            for c in calls(tmp_path, "srun") if "--overlap" not in c]
+    assert jobs == ["session-load", "session-load", "session-verify", "session-export", "session-ucheck"]
+    order = [c[0] if c[0] != "srun" else c[0] + " " + jobs.pop(0) for c in seen if isinstance(c, list)
+             and (c[0] in ("srun", "export-challenged.py") or c == ["scancel", "4343"]) and "--overlap" not in c]
+    assert order == ["srun session-load", "srun session-load", "scancel", "srun session-verify", "srun session-export",
+                     "export-challenged.py", "srun session-ucheck"]                  # the engine's job: after the load
+    assert (tmp_path / "calls.sh").read_text().endswith("stop.sh\n")
+    export = calls(tmp_path, "export-challenged.py")[0]
+    assert export[1:] == [f"{tmp_path}/run/session-test.verify.txt", f"{tmp_path}/run/prover-log-101",
+                          f"{tmp_path}/run/session-test.entries"]
+    assert calls(tmp_path, "zkp-positions.py")[0][1:] == ["--dry-run", f"{tmp_path}/run/session-test.ucheck",
+                                                          f"{tmp_path}/run/session-test.entries/c1-b5000-s3.json"]
+    assert "challenge 1: bucket 5000 slot 3: packet " in (tmp_path / "run" / "session-test.verify.txt").read_text()
+    recs = [json.loads(line) for line in (tmp_path / "run" / "session-test.jsonl").read_text().splitlines()]
+    assert {r["phase"] for r in recs} == {"warm", "load"} and len(recs) == fe.requests
+    assert all(isinstance(p, list) for p in fe.prompts)                    # token ids, to /v1/completions
+    health = [json.loads(line)["health"] for line in (tmp_path / "run" / "session-test.health.jsonl").read_text().splitlines()]
+    assert health == ["start", "after-warm-up", "after-load", "after-verify"]
+
+
+def test_session_sh_with_the_mock_engine_and_without_the_export(tmp_path):
+    """ENGINE=mock: the engine's job on CPU, with the mock's tokenizer and pace (and MOCK_SPREAD's answers of one to
+    three packets); EXPORT=0 leaves the pair running after verify, with no export and no check."""
+    rc, progress, fe = session(tmp_path, ENGINE="mock", MOCK_DELAY="7", MOCK_SPREAD="1", EXPORT="0")
+    assert rc == 0, progress
+    sub = next(c for c in calls(tmp_path) if isinstance(c, list) and c[0] == "submit.sh")
+    assert sub[5:] == ["--gpus=0", "-c", "4", "--mem=8G", "--export=ALL,ENGINE=mock,MODEL=/m/model,TP=1,GPU_MEM=vllm,"
+                       "ENGINE_ARGS=,EXTRA=--mock-tokenizer /m/model --mock-delay 7 --mock-spread"]
+    assert ", mock delay 7 s a packet, answers of 1-3 packets; " in progress[1]
+    assert progress[-1] == "done: the pair left running (EXPORT=0)"
+    assert (tmp_path / "calls.sh").read_text().count("stop.sh") == 0 and not calls(tmp_path, "export-challenged.py")
+
+
+def test_session_sh_refuses_a_load_past_the_boards_lifetime(tmp_path):
+    """An anchor log named after the image's PASS time: a load that would end past BOARD_MINUTES after it is
+    refused before anything is submitted."""
+    rc, progress, fe = session(tmp_path, anchor_log="board-20000101T0000Z.jsonl")
+    assert rc == 1
+    assert progress[-1].startswith("FAILED at settings: the third anchor would come ")
+    assert "min past the board's 230 min after its PASS time" in progress[-1]
+    assert not [c for c in calls(tmp_path) if isinstance(c, list) and c[0] in ("submit.sh", "ilstack")]
     assert fe.requests == 0
 
 
@@ -1253,8 +1547,8 @@ def test_each_node_job_takes_extra_and_then_flags_of_its_own(tmp_path, job, host
 
 
 def test_the_engine_job_takes_its_gpu_memory_share_and_engine_arguments(tmp_path):
-    """eng.sbatch: GPU_MEM is --gpu-mem (default 0.3), each word of ENGINE_ARGS an --engine-arg, as given (no
-    globbing); not set, no --engine-arg."""
+    """eng.sbatch: GPU_MEM is --gpu-mem (default 0.3; vllm, vLLM's own share, passes through as such), each word of
+    ENGINE_ARGS an --engine-arg, as given (no globbing); not set, no --engine-arg."""
     env = standins(tmp_path, ilstack=NOTE)
     (tmp_path / "env" / "bin").mkdir(parents=True)
     (tmp_path / "env" / "bin" / "activate").write_text("")
@@ -1262,16 +1556,18 @@ def test_the_engine_job_takes_its_gpu_memory_share_and_engine_arguments(tmp_path
     env.update(IL_ENV=str(tmp_path / "env"), IL_SUBMITTED="eng.sbatch", SLURM_JOB_ID="9",
                ENGINE_LISTEN="127.0.0.1:8100", ENGINE="vllm", MODEL="m")
     given = dict(env, TP="8", GPU_MEM="0.9", ENGINE_ARGS=" max_model_len=8192  language_model_only=true a=* ")
+    own = dict(env, GPU_MEM="vllm")
     runs = [subprocess.run(["bash", os.path.join(DEPLOY, "eng.sbatch")], env=e, capture_output=True, text=True,
-                           timeout=30) for e in (env, given)]
-    assert [r.returncode for r in runs] == [0, 0], [r.stderr for r in runs]
-    plain, flags = calls(tmp_path, "ilstack")
+                           timeout=30) for e in (env, given, own)]
+    assert [r.returncode for r in runs] == [0, 0, 0], [r.stderr for r in runs]
+    plain, flags, vllm_own = calls(tmp_path, "ilstack")
     head = ["ilstack", "engine", "--keys", str(tmp_path / "keys"), "--listen", "127.0.0.1:8100", "--engine", "vllm",
             "--model", "m", "--tensor-parallel"]
     tail = ["--max-new-tokens", "256", "--packet-tokens", "0"]
     assert plain == head + ["1", "--gpu-mem", "0.3"] + tail
     assert flags == head + ["8", "--gpu-mem", "0.9", "--engine-arg=max_model_len=8192",
                             "--engine-arg=language_model_only=true", "--engine-arg=a=*"] + tail
+    assert vllm_own == head + ["1", "--gpu-mem", "vllm"] + tail
 
 
 EXCHANGE_DRAWN = NOTE + textwrap.dedent("""\

@@ -146,6 +146,7 @@ def test_a_tokenizer_without_a_chat_template_gets_plain_prompts(monkeypatch):
     fmt = tok.format(32)
     assert fmt.eos == {2} and not fmt.line_end and not fmt.blank and list(fmt.suffix) == ids("<assistant>")
     assert tok.decode(ids("6\n")) == "6\n" and fmt.finish(ids("6\n7")) == ids("6\n7")
+    assert tok.vocab_size() == 259 and MockTokenizer().vocab_size() == MockTokenizer.EOS + 1    # ids 0 up to it, less one
 
 
 def test_packet_tokens_fills_the_packet_the_response_ends_in():

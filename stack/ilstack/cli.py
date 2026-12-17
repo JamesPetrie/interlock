@@ -119,6 +119,11 @@ def _add_params(p: argparse.ArgumentParser) -> None:
     p.add_argument("--keys", default="keys", help="directory with master.key, api.key, engine.key")
 
 
+def _gpu_mem(s: str) -> float | None:
+    """--gpu-mem: a share, or vllm (None: vLLM's own)."""
+    return None if s == "vllm" else float(s)
+
+
 def _add_engine(p: argparse.ArgumentParser, engines: list[str]) -> None:
     p.add_argument("--engine", choices=engines, default="mock")
     p.add_argument("--model", default="Qwen/Qwen2.5-0.5B-Instruct", help="a HuggingFace name" + (
@@ -126,8 +131,21 @@ def _add_engine(p: argparse.ArgumentParser, engines: list[str]) -> None:
     if "llamacpp" in engines:
         p.add_argument("--engine-url", default="http://127.0.0.1:8080", help="--engine llamacpp: where llama-server "
                        "serves the GGUF file; --model then names the tokenizer files the format comes from")
+    if "mock" in engines:
+        p.add_argument("--mock-tokenizer", default="mock", help="--engine mock, a test aid: the tokenizer files (a "
+                       "HuggingFace name) whose completion markers the mock answers in, so that the pair can carry a "
+                       "real model's token ids; mock (the default): the mock tokenizer's. The frontend's --tokenizer, "
+                       "and compute's --model when this engine is remote, name the same files")
+        p.add_argument("--mock-delay", type=float, default=0.0, help="--engine mock, a test aid: seconds the mock "
+                       "takes for each packet of its answer (for each answer when responses are not in packets), "
+                       "as an engine under load would; default 0")
+        p.add_argument("--mock-spread", action="store_true", help="--engine mock with packets, a test aid: answers "
+                       "whose EOS comes in their first, second or third packet, about 65, 28 and 7 in a hundred, by a "
+                       "hash of the prompt (the same prompt, the same answer); without it the answer is the prompt "
+                       "reversed, one token under a chat format whose prompt ends with an end-of-turn")
     p.add_argument("--tensor-parallel", type=int, default=1)
-    p.add_argument("--gpu-mem", type=float, default=0.5)
+    p.add_argument("--gpu-mem", type=_gpu_mem, default=0.5, help="--engine vllm: the share of each GPU's memory vLLM "
+                   "may take (default 0.5); vllm: none given, vLLM's own setting")
     p.add_argument("--engine-arg", type=_engine_arg, action="append", default=[], metavar="KEY=VALUE",
                    help="--engine vllm: one of vLLM's engine arguments (AsyncEngineArgs), the value read as JSON "
                    "and otherwise taken as a string (max_model_len=8192, language_model_only=true); repeatable. "
@@ -377,8 +395,11 @@ def _format(tokenizer, a):
 def _engine_format(a):
     """The completion markers, from the model's tokenizer as on the
     frontend; the mock engine's are the mock tokenizer's, here or behind a
-    remote engine (--model mock)."""
+    remote engine (--model mock), unless --mock-tokenizer names other
+    tokenizer files (then --model names those behind a remote engine)."""
     from .tokenizers import HfTokenizer, MockTokenizer
+    if a.engine == "mock" and a.mock_tokenizer != "mock":
+        return _format(HfTokenizer(a.mock_tokenizer), a)
     mock = a.engine == "mock" or (a.engine == "remote" and a.model == "mock")
     return _format(MockTokenizer() if mock else HfTokenizer(a.model), a)
 
@@ -386,13 +407,14 @@ def _engine_format(a):
 def _engine(a, fmt):
     from .engines import LlamaCppEngine, MockEngine, RemoteEngine, VllmEngine
     if a.engine == "mock":
-        return MockEngine(fmt)
+        return MockEngine(fmt, a.mock_delay, a.mock_spread)
     if a.engine == "llamacpp":
         return LlamaCppEngine(a.engine_url, fmt, temperature=a.temperature, top_p=a.top_p, seed=a.seed)
     if a.engine == "remote":
         return RemoteEngine(_hostport(a.engine_at), fmt, _key(a.keys, "engine.key"), timeout=a.engine_timeout)
+    mem = {} if a.gpu_mem is None else {"gpu_memory_utilization": a.gpu_mem}     # none: vLLM's own
     return VllmEngine(a.model, fmt, tensor_parallel_size=a.tensor_parallel, temperature=a.temperature,
-                      top_p=a.top_p, seed=a.seed, gpu_memory_utilization=a.gpu_mem, **_engine_args(a.engine_arg))
+                      top_p=a.top_p, seed=a.seed, **mem, **_engine_args(a.engine_arg))
 
 
 async def _loaded_engine(a, fmt):
@@ -537,7 +559,9 @@ async def engine(a) -> None:
     eng = await _loaded_engine(a, fmt)              # listen once the model is loaded
     server = await serve(eng, fmt, _key(a.keys, "engine.key"), *_hostport(a.listen))
     log.info("engine: %s%s on %s, %s, temperature %s top_p %s seed %s", a.engine,
-             "" if a.engine == "mock" else " " + a.model, a.listen, fmt, a.temperature, a.top_p, a.seed)
+             f" (tokenizer {a.mock_tokenizer}, {a.mock_delay:g} s a packet{', answers of 1-3 packets' if a.mock_spread else ''})"
+             if a.engine == "mock" else " " + a.model,
+             a.listen, fmt, a.temperature, a.top_p, a.seed)
     async with server:
         await server.serve_forever()
 

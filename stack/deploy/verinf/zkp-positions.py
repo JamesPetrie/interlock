@@ -41,6 +41,30 @@ Settings: ZKP_S_B (64); ZKP_TL, the job's time limit in minutes (default
 20); ZKP_WORK, where the job's directory and logs/ go (default ~/zkp-work,
 on the shared home). --dry-run writes the job's inputs to <out-dir> and
 prints the submit.sh command; nothing is submitted.
+
+ZKP_DRIVER=maverick (zkp-prove.py's; unset or llama7b: the above; any other
+value is refused): Llama 4 Maverick from its 4-bit GGUF (IL_MAVERICK_GGUF),
+with the driver of zkp-prove.sbatch's first step: demo/demo_maverick_full.py's
+model (build_model, the tape a proof is made of) and its witness pass
+(run_engine_pass, as --witness-only), nothing proved, no enrolment used. Each
+entry in a process of its own: the pass streams the weights from the GGUF for
+every entry (a pass takes one sequence), so the time per entry is about the
+witness pass of a proof of that length. From the pass's logits and its own
+terms (surprisal, gap_o and b of prove_unexplained_info, at the driver's s_b
+4096, fixed: ZKP_S_B is refused) each scored position's line: the served and
+the top token's ids (no texts), flip, gap_o, z_o, b, units, bits and rowgap;
+then the summary: positions, the driver's greedy agreement (served token =
+the top one), flips, the sum and U, the checks (the circuit's Sz against the
+sum, the pass's gap_o against the logits', <Sz> when given), and the largest
+gaps of any row, scored or not, against the range the proof takes (every gap
+of every row in [0, gap_max), gap_max 2^20: 256 logits at the driver's scale
+2^12). The job: 32 cores and 200G (zkp-prove.py's Maverick figures); ZKP_TL's
+default 10 minutes and 10 an entry. A later packet's two entries
+(export-challenged.py's c<I>-b<B>-s<S>.json and .before.json) given together
+take one pass: a row's terms depend on the tokens up to it only, so the
+.before entry's would be the first rows of the other's; it is left out of the
+job (a line says so; it gets no file) and the packet's file splits the sum:
+the challenged packet's U and the U before it.
 """
 import hashlib
 import json
@@ -55,6 +79,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 JOB = os.path.join(HERE, "zkp-positions.sbatch")
 SUBMIT = os.path.join(os.path.dirname(HERE), "submit.sh")
+MAVERICK_S_B = 1 << 12          # demo_maverick_full.py's UI s_b (its UI dict), fixed there
 
 
 class Refused(Exception):
@@ -70,8 +95,9 @@ def _tokens(entry, name):
     return toks
 
 
-def job_input(entry, sz):
-    """What the job gets for an entry: its token ids, s_b and the given Sz."""
+def job_input(entry, sz, s_b=None):
+    """What the job gets for an entry: its token ids, s_b (ZKP_S_B's, default
+    64, when not given) and the given Sz."""
     tin, tout = _tokens(entry, "tokens_in"), _tokens(entry, "tokens_out")
     for name, toks in (("in", tin), ("out", tout)):
         if "ct_" + name in entry:
@@ -84,7 +110,9 @@ def job_input(entry, sz):
             h1 = entry.get("H1_" + name)
             if h1 is not None and hashlib.sha256(ct).hexdigest() != h1:
                 raise Refused("its ct_%s does not hash to its H1_%s" % (name, name))
-    return {"tokens_in": tin, "tokens_out": tout, "s_b": int(os.environ.get("ZKP_S_B", "64")), "sz": sz}
+    if s_b is None:
+        s_b = int(os.environ.get("ZKP_S_B", "64"))
+    return {"tokens_in": tin, "tokens_out": tout, "s_b": s_b, "sz": sz}
 
 
 def _arg(a):
@@ -105,9 +133,20 @@ def main(argv):
     args = [a for a in argv if a != "--dry-run"]
     if len(args) == 3 and args[0] == "--in-job":
         return in_job(args[1], args[2])
+    if len(args) == 3 and args[0] == "--in-job-maverick":
+        return in_job_maverick(args[1], args[2])
     if len(args) < 2:
         print("usage: zkp-positions.py [--dry-run] <out-dir> <entry.json>[=<Sz>] ...", file=sys.stderr)
         return 2
+    driver = os.environ.get("ZKP_DRIVER") or "llama7b"
+    if driver not in ("llama7b", "maverick"):
+        print("zkp-positions: ZKP_DRIVER=%s is neither llama7b nor maverick" % driver, file=sys.stderr)
+        return 1
+    mav = driver == "maverick"
+    if mav and os.environ.get("ZKP_S_B"):
+        print("zkp-positions: ZKP_S_B is refused with ZKP_DRIVER=maverick: the Maverick driver's scale is its own (%d)"
+              % MAVERICK_S_B, file=sys.stderr)
+        return 1
     out_dir, inputs, names = os.path.abspath(args[0]), {}, set()
     for a in args[1:]:
         path, sz = _arg(a)
@@ -119,11 +158,22 @@ def main(argv):
         names.add(name)
         try:
             with open(path) as f:
-                inputs[name] = job_input(json.load(f), sz)
+                inputs[name] = job_input(json.load(f), sz, MAVERICK_S_B if mav else None)
         except (OSError, ValueError, Refused) as e:
             print("zkp-positions: %s: refused: %s" % (path, e), file=sys.stderr)
             return 1
-    limit = os.environ.get("ZKP_TL", "20")
+    if mav:
+        for name in [n for n in inputs if n.endswith(".before")]:
+            whole, before = inputs.get(name[:-len(".before")]), inputs[name]
+            if (whole is not None and whole["tokens_in"] == before["tokens_in"]
+                    and whole["tokens_out"][:len(before["tokens_out"])] == before["tokens_out"]
+                    and len(whole["tokens_out"]) > len(before["tokens_out"])):
+                whole["before"] = len(before["tokens_out"])
+                del inputs[name]
+                print("zkp-positions: %s: no pass of its own: its positions are the first %d of %s's, whose file "
+                      "gives the U before the packet" % (name, whole["before"], name[:-len(".before")]),
+                      file=sys.stderr)
+    limit = os.environ.get("ZKP_TL", str(10 + 10 * len(inputs)) if mav else "20")
     if not (limit.isascii() and limit.isdigit() and int(limit) > 0):
         print("zkp-positions: ZKP_TL=%s is not a whole number of minutes above zero" % limit, file=sys.stderr)
         return 1
@@ -140,8 +190,10 @@ def main(argv):
     work = tempfile.mkdtemp(prefix="positions-", dir=root)
     name_job = os.path.basename(work)
     log = os.path.join(logs, name_job + ".out")
-    submit = [SUBMIT, JOB, "--wait", "--parsable", "--job-name=" + name_job, "--output=" + log, "--time=" + limit,
-              "--export=ALL,ZKP_DIR=%s,ZKP_APP=%s" % (work, HERE)]
+    submit = [SUBMIT, JOB, "--wait", "--parsable", "--job-name=" + name_job, "--output=" + log, "--time=" + limit]
+    if mav:
+        submit += ["--cpus-per-task=32", "--mem=200G"]
+    submit += ["--export=ALL,ZKP_DIR=%s,ZKP_APP=%s" % (work, HERE) + (",ZKP_DRIVER=maverick" if mav else "")]
     job = None
 
     def stop(signum, _frame):
@@ -364,6 +416,132 @@ def in_job(src, dest):
     os.replace(dest + ".part", dest)
     print("\n".join(ln for ln in lines if ln.startswith("# ")), flush=True)
     bad = [c for c in checks if "MISMATCH" in c]
+    for c in bad:
+        print("zkp-positions: MISMATCH: " + c, file=sys.stderr)
+    return 3 if bad else 0
+
+
+# --- Maverick (ZKP_DRIVER=maverick): the job's part, one entry a process ----
+
+def maverick_report(req, rsp, positions, top, gap_served, gap_o, surp, b, rowgap, sz, given, *, ui, scale, times,
+                    before=None):
+    """One entry's positions file (its lines) and the checks that failed, from
+    the witness pass's numbers, all plain ints and lists indexed by the row t
+    of the sequence (0..T-1): top, the row's top token (the driver's argmax);
+    gap_served, the served token's gap to the top logit from the logits;
+    gap_o, surp and b, the pass's own terms; rowgap, the row's largest gap.
+    sz is the circuit's Sz, given the caller's or None; ui the driver's bound
+    settings (s_c, s_y, s_b, gap_max), scale the logits' (2^12); times
+    (build, pass, all) in seconds and the pass's peak GPU bytes. before: the
+    response tokens ahead of the challenged packet (its .before entry's), when
+    known: the packet's U and the U before it, split at that position (a row
+    depends on the tokens up to it only, so the .before entry's own pass would
+    give its rows' terms)."""
+    import math
+    ids = list(req) + list(rsp)
+    T = len(ids)
+    out_tokens = ids[1:] + [ids[-1]]
+    s_b, gap_max = ui["s_b"], ui["gap_max"]
+    per_bit = s_b * math.log(2.0)
+    lg2 = lambda v: v.bit_length() - 1
+    lines = ["# zkp-positions (maverick): request %d tokens, response %d, T %d; %d scored positions (t %d..%d)"
+             % (len(req), len(rsp), T, len(positions), positions[0], positions[-1]),
+             "# bound: the Maverick driver's s_b %d, s_c 2^%d, s_y 2^%d, gap_max 2^%d; logits at scale 2^%d"
+             % (s_b, lg2(ui["s_c"]), lg2(ui["s_y"]), lg2(gap_max), lg2(scale)),
+             "# columns: i t served top flip gap_o z_o b units bits rowgap"]
+    tot = flips = ties = agree = 0
+    for i, t in enumerate(positions):
+        served, s = out_tokens[t], surp[t]
+        flip = "yes" if gap_o[t] > 0 else ("tie" if served != top[t] else "no")
+        lines.append("\t".join(map(str, (i, t, served, top[t], flip, gap_o[t], s - b[t], b[t], s,
+                                         "%.4f" % (s / per_bit), rowgap[t]))))
+        tot += s
+        agree += served == top[t]
+        flips += flip == "yes"
+        ties += flip == "tie"
+    checks = ["circuit Sz %d: %s" % (sz, "MATCH" if sz == tot else "MISMATCH"),
+              "given Sz %s" % ("%d: %s" % (given, "MATCH" if given == tot else "MISMATCH")
+                               if given is not None else "none")]
+    off = [t for t in positions if gap_o[t] != gap_served[t]]
+    checks.append("gap_o: the pass's and the logits' the same at all %d" % len(positions) if not off else
+                  "gap_o MISMATCH at %d position(s), first t=%d (pass %d, logits %d)"
+                  % (len(off), off[0], gap_o[off[0]], gap_served[off[0]]))
+    dear = sorted(positions, key=lambda t: (-surp[t], t))[:5]
+    wide = sorted(range(T), key=lambda t: (-rowgap[t], t))[:3]
+    lim = gap_max - 1                     # every gap of every row in [0, gap_max): max_gap's range, the EXP table's
+    where = lambda t: "scored" if positions[0] <= t <= positions[-1] else "not scored"
+    g_o = max(positions, key=lambda t: (gap_served[t], -t))
+    build, run, total, peak = times
+    lines += ["# summary: %d positions, %d top-token matches (the driver's greedy agreement), %d flips (%d ties); "
+              "sum %d units = %.1f bits, %.4f bits a token" % (len(positions), agree, flips, ties, tot, tot / per_bit,
+                                                                tot / per_bit / len(positions)),
+              "# checks: " + "; ".join(checks),
+              "# dearest positions: " + ", ".join("t=%d %d units (%s)" % (t, surp[t], "flip" if gap_o[t] > 0 else
+                                                                           "top token") for t in dear),
+              "# largest gap %d at t=%d (%s) = %.2f logits; the range takes gaps up to %d = %.2f logits: %.1f%% of it%s;"
+              " next %s; largest served gap %d at t=%d (%.2f logits)"
+              % (rowgap[wide[0]], wide[0], where(wide[0]), rowgap[wide[0]] / scale, lim, lim / scale,
+                 100.0 * rowgap[wide[0]] / lim, ", OUT OF RANGE" if rowgap[wide[0]] > lim else "",
+                 ", ".join("%d at t=%d (%s)" % (rowgap[t], t, where(t)) for t in wide[1:]),
+                 gap_served[g_o], g_o, gap_served[g_o] / scale)]
+    if before:
+        pk, ahead = positions[before:], sum(surp[t] for t in positions[:before])
+        u = sum(surp[t] for t in pk)
+        lines.append("# the challenged packet: response tokens %d..%d (%d, t %d..%d): %d units = %.1f bits, %.4f bits a "
+                     "token; the %d before it (its .before entry's): %d units = %.1f bits, %.4f bits a token"
+                     % (before, len(rsp) - 1, len(pk), pk[0], pk[-1], u, u / per_bit, u / per_bit / len(pk), before,
+                        ahead, ahead / per_bit, ahead / per_bit / before))
+    lines.append("# time: build %.0f s, witness pass %.0f s (peak GPU %.1f GB), all %.0f s"
+                 % (build, run, peak / 1e9, total))
+    return lines, [c for c in checks if "MISMATCH" in c]
+
+
+def in_job_maverick(src, dest):
+    """One entry's positions into `dest` with the Maverick driver's model and
+    witness pass (zkp-prove.sbatch's step 1, keeping the terms it needs);
+    exit status 0 when every check holds, 3 when one does not."""
+    import time
+    t0 = time.time()
+    with open(src) as f:
+        inp = json.load(f)
+    req, rsp, given, before = inp["tokens_in"], inp["tokens_out"], inp.get("sz"), inp.get("before")
+    sys.path.insert(0, os.path.join(os.environ["IL_VERINF"], "demo"))
+    import torch
+    import demo_maverick_full as M                       # first: it puts prover/ on the path
+    import admission
+    from max_claim import to_signed
+    from tape import Tape
+
+    admission.check_config(M.CFG, allow_dev=True)       # as the driver with --witness-only
+    torch.manual_seed(7)                                 # the driver's
+    T, V = len(req) + len(rsp), 202048                   # V and the shapes below: the driver's defaults
+    tape = Tape(M.CFG, silu_config=M.SILU_CFG, lazy=True)
+    logits, Sz, h, positions = M.build_model(tape, os.environ["IL_MAVERICK_GGUF"], req, rsp, V=V, d=5120,
+                                             n_layers=48, E=128, d_ff=8192)
+    t_build = time.time() - t0
+    torch.cuda.reset_peak_memory_stats()
+    t1 = time.time()
+    terms = (h["surprisal"].var, h["gap_o"].var, h["b"].var)
+    live = tape.run_engine_pass(free_intermediates=True, keep={logits.var, Sz.var, *terms})
+    t_pass = time.time() - t1
+    peak = torch.cuda.max_memory_allocated()
+    lg = to_signed(live[logits.var].reshape(-1)).view(T, V)
+    ids = req + rsp
+    served = torch.tensor(ids[1:] + [ids[-1]], dtype=torch.int64, device=lg.device)
+    vmax = lg.max(dim=1).values
+    rows = torch.arange(T, device=lg.device)
+    top = lg.argmax(dim=1).cpu().tolist()
+    gap_served = (vmax - lg[rows, served]).cpu().tolist()
+    rowgap = (vmax - lg.min(dim=1).values).cpu().tolist()
+    del lg
+    surp, gap_o, b = (live[v].contiguous().view(torch.int64).view(-1).cpu().tolist() for v in terms)
+    sz = int(live[Sz.var].cpu()[0])
+    lines, bad = maverick_report(req, rsp, positions, top, gap_served, gap_o, surp, b, rowgap, sz, given, ui=M.UI,
+                                 scale=M.S, times=(t_build, t_pass, time.time() - t0, peak), before=before)
+    with open(dest + ".part", "w") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(dest + ".part", dest)
+    print("\n".join(ln for ln in lines if ln.startswith("# ")), flush=True)
     for c in bad:
         print("zkp-positions: MISMATCH: " + c, file=sys.stderr)
     return 3 if bad else 0

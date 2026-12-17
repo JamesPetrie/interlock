@@ -50,25 +50,52 @@ class Engine:
 
 class MockEngine(Engine):
     """Answers with the prompt's tokens before the generation prompt,
-    reversed, then EOS, capped at max_new_tokens; `delay` seconds per
-    request so concurrency is observable. With the format's
+    reversed, then EOS, capped at max_new_tokens. With the format's
     `packet_tokens` it goes on after the EOS with the same answer over
-    again, up to max_new_tokens."""
+    again, up to max_new_tokens. `delay`: seconds it takes for each packet
+    of the answer as compute sends it (`Format.finish`), or for each answer
+    without `packet_tokens`, so that concurrency is observable and a test
+    can have an engine's pace under load. `spread` (with `packet_tokens`):
+    the answer's EOS comes in its first, second or third packet (fewer when
+    max_new_tokens has fewer) in about `SPREAD`'s shares, chosen by a hash of
+    the prompt, so a prompt sent again gets the same answer; before the EOS
+    the reversed body without the tokens that end a response, over again
+    as needed. A prompt whose reversed body starts with an EOS (a chat
+    format's end-of-turn) would otherwise always get a one-token answer."""
 
-    def __init__(self, fmt: Format, delay: float = 0.0):
+    SPREAD = (65, 28, 7)                # in a hundred: answers of one, two and three packets
+
+    def __init__(self, fmt: Format, delay: float = 0.0, spread: bool = False):
+        if spread and not fmt.packet_tokens:
+            raise ValueError("spread needs the format's packet_tokens")
         self.fmt = fmt
         self.delay = delay
+        self.spread = spread
         self.calls = 0
+
+    def _spread(self, body: list[int]) -> list[int]:
+        """The answer before its EOS, as `spread` has it."""
+        P, fmt = self.fmt.packet_tokens, self.fmt
+        h = int.from_bytes(hashlib.sha256(" ".join(map(str, body)).encode()).digest()[:8], "big")
+        share, k = h % 100, 1
+        while k < len(self.SPREAD) and share >= sum(self.SPREAD[:k]):
+            k += 1
+        k = min(k, fmt.max_new_tokens // P)
+        text = [t for t in body[::-1] if t not in fmt.eos and t not in fmt.line_end] or [max(fmt.eos) + 1]
+        n = (k - 1) * P + (h >> 8) % P                       # the EOS at index n: in packet k
+        return list(itertools.islice(itertools.cycle(text), n))
 
     async def generate(self, tokens: list[int]) -> list[int]:
         self.calls += 1
-        if self.delay:
-            await asyncio.sleep(self.delay)
         body = tokens[:-len(self.fmt.suffix)] if self.fmt.request_complete(tokens) else tokens
-        out = body[::-1] + [min(self.fmt.eos)]
+        out = (self._spread(body) if self.spread else body[::-1]) + [min(self.fmt.eos)]
         if self.fmt.packet_tokens:
             out = list(itertools.islice(itertools.cycle(out), self.fmt.max_new_tokens))
-        return out[:self.fmt.max_new_tokens]
+        out = out[:self.fmt.max_new_tokens]
+        if self.delay:
+            packets = len(self.fmt.finish(out)) // self.fmt.packet_tokens if self.fmt.packet_tokens else 1
+            await asyncio.sleep(self.delay * packets)
+        return out
 
 
 class VllmEngine(Engine):

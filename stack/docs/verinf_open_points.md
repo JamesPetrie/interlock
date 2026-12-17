@@ -1971,9 +1971,11 @@ records' summaries read by me):
     clone described in 17.3, the stack's clone untouched; jobs 3407 to
     3409). 2,048 tokens: proof made, the job 2 h 03 min. 4,096 tokens:
     proof made, the job 4 h 05 min, the GPU nearly full. 6,144 tokens:
-    out of GPU memory six minutes into the first proving sweep. The two
-    proofs' checks were still running as CPU jobs when this was written
-    (3458 and 3472): until they accept, "made" is all that is shown.
+    out of GPU memory six minutes into the first proving sweep. The
+    2,048-token proof was accepted by its check, a CPU job of 5 h 31 min
+    on 30 threads (3458); the 4,096-token proof's check (3472) was still
+    running when this was written, so for that one "made" is all that is
+    shown.
   - So a B300 proves about 4,096 tokens of request and response
     together, and the load's requests are held to that (Peter: "we'll
     probably have 4K tokens at most").
@@ -2494,13 +2496,19 @@ report). Nothing here has run on a GPU or with the Maverick file's weights.
 - **The session through the board runs vLLM** (Peter, 2026-12-17: "Would
   be great to see a full session and challenges to estimate unexplained
   information"; "So we decided to use vLLM for realistic throughput").
-  vLLM's copy is not the proved file, so a short test comes first: a few
+  vLLM's copy is not the proved file, so a short test came first: a few
   of its responses scored against the proved file, and two of them
-  proved (Peter: "the experiment should cover both U and the proof";
-  started that evening on H100s, not finished when this was written). In
-  the session each challenged packet gets its U from the proof's first
-  pass, without a proof; that job did not exist for Maverick and is
-  being built.
+  proved (Peter: "the experiment should cover both U and the proof"; run
+  that evening on H100s, figures in `stack_measurements.md`, Proofs).
+  Eight responses cost 0.24 to 0.87 bits a token and stay inside the
+  proof's range, the widest at three quarters of it; both proofs were
+  made by VerInf as it is, their checks still running when this was
+  written. In the session each challenged packet gets its U from the
+  proof's first pass, without a proof: `zkp-positions.py` with
+  `ZKP_DRIVER=maverick`, built that day; its sums equal the two proofs'.
+  The session itself was rehearsed that evening on the board with a mock
+  engine at vLLM's pace (`deploy/session.sh`; `stack_measurements.md`,
+  Timing).
 - **llama.cpp for other cards** (2026-12-17): `deploy/llamacpp/build.sh`
   takes the cards to build for (`LLAMACPP_CUDA_ARCHITECTURES`). A build
   for the RTX PRO 6000 served Llama-2-7b in an exchange through the board

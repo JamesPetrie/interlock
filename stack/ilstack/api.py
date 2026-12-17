@@ -20,7 +20,9 @@ by cutting the response here; it may not exceed the deployment's
 `--max-new-tokens` (400 otherwise), and finish_reason is "length" when it cut. A
 prompt must end with the chat template's generation prompt, which
 `/v1/chat/completions` adds and a `/v1/completions` prompt has to carry
-(400 otherwise). No answer in time is a 504.
+(400 otherwise). A `/v1/completions` prompt is text, or token ids (OpenAI's
+array of tokens), each below the tokenizer's vocabulary size (400
+otherwise), which go to the engine as they are. No answer in time is a 504.
 """
 from __future__ import annotations
 
@@ -31,7 +33,7 @@ import uuid
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictInt
 
 from . import packet as P
 from .frontend import Frontend, NoAnswer
@@ -52,7 +54,7 @@ class ChatRequest(BaseModel):
 
 class CompletionRequest(BaseModel):
     model: str | None = None
-    prompt: str
+    prompt: str | list[StrictInt]   # text, or token ids
     max_tokens: int | None = None   # default and ceiling: the deployment's --max-new-tokens
     temperature: float = 1.0        # ignored: temperature, top_p, seed and stop are the deployment's
     top_p: float = 1.0
@@ -126,7 +128,13 @@ def create_app(frontend: Frontend, tokenizer: Tokenizer, model_name: str,
 
     @app.post("/v1/completions", dependencies=[Depends(auth)])
     async def completions(r: CompletionRequest):
-        prompt = await asyncio.to_thread(tokenizer.encode, r.prompt)
+        if isinstance(r.prompt, str):
+            prompt = await asyncio.to_thread(tokenizer.encode, r.prompt)
+        else:                                               # token ids, as given
+            n = tokenizer.vocab_size()
+            if not all(0 <= t < n for t in r.prompt):
+                raise HTTPException(400, f"prompt token ids must be 0..{n - 1}")
+            prompt = r.prompt
         resp, text = await run(prompt, r.max_tokens)
         return {"id": f"cmpl-{uuid.uuid4().hex[:12]}", "object": "text_completion", "created": int(time.time()),
                 "model": model_name, "choices": [{"index": 0, "text": text, "finish_reason": resp.finish_reason}],

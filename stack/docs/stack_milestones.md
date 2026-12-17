@@ -226,17 +226,19 @@ Llama-2-7b exchange through the board with llama.cpp on an RTX card,
 decide what to benchmark, we should know what we can proove"): VerInf as
 it is refuses every Maverick proof on a B300; with its caps lifted for
 the test a B300 made proofs of 2,048 and 4,096 tokens of request and
-response together (their checks still running) and ran out of memory at
-6,144, so the load stays within 4,096 (`verinf_open_points.md`, 17.4 and
+response together (the first accepted by its check, the second's check
+still running) and ran out of memory at 6,144, so the load stays within 4,096 (`verinf_open_points.md`, 17.4 and
 17.3). On throughput: llama.cpp on one B300 is far slower under load
 than on four H100, and the throughput figures now come from vLLM on a
 4-bit copy made for it (Peter); its first ladder ran on four A100
 (`stack/experiments/llama_400_vllm/`). Still ahead, in Peter's order of
 that evening: a short test of what vLLM's tokens cost against the proved
-file (U and two proofs, started), then the realistic chat load up to
-4,096 tokens, and a full session through the board with vLLM and drawn
-challenges, each challenged packet scored for its unexplained
-information without a proof.
+file (run that night: U for eight responses, all inside the proof's
+range, and two proofs made, their checks running), then the realistic
+chat load up to 4,096 tokens, and a full session through the board with
+vLLM and drawn challenges, each challenged packet scored for its
+unexplained information without a proof (rehearsed that night on the
+board with a mock engine, `deploy/session.sh`).
 
 ## Not built yet
 

@@ -521,3 +521,73 @@ def test_export_command(tmp_path, capsys, monkeypatch):
     said = ilstack("export", "--log-dir", log_dir, "--out", str(out), "--bucket", str(found["short"][0]),
                    "--slot", str(found["short"][1]))
     assert "keys.bin: not opened" in said and os.listdir(out.parent) == []
+
+
+def test_export_challenged_exports_every_response_packet_a_verify_run_opened(tmp_path, capsys):
+    """deploy/export-challenged.py: verify's output read for its challenges that opened a response packet (not empty
+    slots, tunnel packets or challenges without an opening; a position drawn again once), each exported as `ilstack
+    export` would, the log opened once; the entries' paths in entries.txt; nothing of their content printed."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "export_challenged", os.path.join(os.path.dirname(__file__), "..", "deploy", "export-challenged.py"))
+    xc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(xc)
+    log_dir, out = str(tmp_path / "log"), tmp_path / "out"
+    found = {}
+
+    async def main():
+        store = FileLog(log_dir)
+        async with Stack(PARAMS, fe_log=store, engine=Fixed(list(range(1000, 1500)) + [EOS])) as s:
+            await s.fe.complete(prompt([7, 8, 9]))
+            s.co.engine = Fixed([5, 6, EOS])
+            await s.fe.complete(prompt([7, 8, 9]))
+            await certify(s)
+            *_, found["first"], found["later"], found["short"] = packets(store, P.OUTBOUND)
+            found["request"] = packets(store, P.INBOUND)[-1]
+    run(main())
+
+    def line(i, pkt, said="VERIFIED; charge 6 bits"):
+        return f"challenge {i}: bucket {pkt.id.bucket} slot {pkt.id.slot}: packet {pkt.id} -> {pkt.reference}: {said}\n"
+    later, short = found["later"], found["short"]
+    empty = (later.id.bucket, later.id.slot + 1)
+    verify_out = tmp_path / "verify.out"
+    verify_out.write_text(
+        "anchored period: anchors 1 and 2 of the anchor log, stream 1\n"
+        + line(1, later)
+        + f"challenge 2: bucket {empty[0]} slot {empty[1]}: empty: VERIFIED; slot 0.02 bits\n"
+        + line(3, short)
+        + line(4, later)                                                        # drawn again
+        + line(5, short, "VERIFIED; a tunnel packet, which no proof covers; 9 bits").replace(f"slot {short.id.slot}:",
+                                                                                            f"slot {short.id.slot + 1}:")
+        + "challenge 6: bucket 7 slot 1: NO CERTIFICATE (none of the stream for buckets 0..9); 9 bits\n"
+        + "6/6 verified, 1 no certificate\n")
+    assert xc.main([str(verify_out), log_dir, str(out)]) == 0
+    said = capsys.readouterr().out
+    names = [f"c1-b{later.id.bucket}-s{later.id.slot}.json", f"c1-b{later.id.bucket}-s{later.id.slot}.before.json",
+             f"c3-b{short.id.bucket}-s{short.id.slot}.json"]
+    assert (out / "entries.txt").read_text() == "".join(f"{out / n}\n" for n in names)
+    assert sorted(os.listdir(out)) == sorted(names + ["entries.txt"])
+    for n in names:
+        assert stat.S_IMODE((out / n).stat().st_mode) == 0o600
+    whole, part, one = (json.loads((out / n).read_text()) for n in names)
+    assert (whole["proof"], part["proof"], one["proof"]) == ("challenged", "before", "challenged")
+    assert whole["tokens_out"] == list(range(1000, 1500)) + [EOS] and one["tokens_out"] == [5, 6, EOS]
+    assert [e["tokens_in"] for e in (whole, part, one)] == [prompt([7, 8, 9])] * 3
+    assert export_entries(FileLog(log_dir), later.id.bucket, later.id.slot) == [whole, part]       # as `export` makes them
+    assert said.count("challenge ") == 2 and "challenge 1: " in said and "challenge 3: " in said
+    assert "export-challenged: 2 of 2 challenged response packets exported, 3 entries, in " in said
+    for e in (whole, one):
+        assert e["key_material"] not in said and e["key"] not in said
+    # a challenged packet the log does not hold: the others exported, exit 1; none at all: 3; the input direction: 1
+    verify_out.write_text(line(1, short) + line(2, short).replace(f"bucket {short.id.bucket} ", "bucket 99999 "))
+    assert xc.main([str(verify_out), log_dir, str(tmp_path / "out2")]) == 1
+    said = capsys.readouterr().out
+    assert "challenge 2: bucket 99999 " in said and ("not exported" in said or "nothing exported" in said)
+    assert "1 of 2 challenged response packets exported, 1 entries" in said
+    verify_out.write_text(f"challenge 1: bucket {empty[0]} slot {empty[1]}: empty: VERIFIED; slot 0.02 bits\n")
+    assert xc.main([str(verify_out), log_dir, str(tmp_path / "out3")]) == 3
+    assert not (tmp_path / "out3").exists()
+    verify_out.write_text("slot charges: none, an inbound slot carries none (only slots in the output direction do)\n"
+                          + line(1, found["request"]))
+    assert xc.main([str(verify_out), log_dir, str(tmp_path / "out4")]) == 1
+    assert "challenges in the input direction" in capsys.readouterr().err

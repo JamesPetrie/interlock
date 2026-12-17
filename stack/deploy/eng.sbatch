@@ -10,11 +10,12 @@
 # with tunnel.sh -L (the box must allow ~/.ssh/iltunnel permitlisten="127.0.0.1:$ENGINE_PORT"); ENGINE_PORT
 # (default 8100) is the port then.
 # ENGINE=mock|vllm|llamacpp, MODEL, TP (pass --gpus=$TP to sbatch as well; --gpus=0 for the mock engine), GPU_MEM (the
-# share of each GPU's memory vLLM may take, default 0.3), ENGINE_ARGS (vLLM's further engine arguments: KEY=VALUE words,
-# each passed as --engine-arg) and EXTRA
+# share of each GPU's memory vLLM may take, default 0.3; vllm: none given, vLLM's own setting), ENGINE_ARGS (vLLM's
+# further engine arguments: KEY=VALUE words, each passed as --engine-arg) and EXTRA
 # (further flags, last, so it overrides; sampling is set here, deployment-wide, and is greedy by default, the
 # setting a proof explains; EXTRA="--temperature 0.7 --top-p 0.9 --seed 1" would sample). MAX_NEW_TOKENS and
-# PACKET_TOKENS must match compute's and the frontend's, and compute's MODEL this one's (mock for the mock engine);
+# PACKET_TOKENS must match compute's and the frontend's, and compute's MODEL this one's (mock for the mock engine;
+# the tokenizer files when EXTRA gives the mock engine --mock-tokenizer, a test aid, as --mock-delay is);
 # compute refuses an engine whose completion rules differ from its own.
 # ENGINE=llamacpp: llama.cpp's llama-server on the site's GGUF file (IL_LLAMACPP_*, site.sh; llama-server.sh starts it
 # on loopback in this job, its output in $IL_RUN/llama-server-<job id>.log), then, once it answers, the engine against
