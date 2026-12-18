@@ -1982,9 +1982,10 @@ records' summaries read by me):
     proof made, the job 4 h 05 min, the GPU nearly full. 6,144 tokens:
     out of GPU memory six minutes into the first proving sweep. The
     2,048-token proof was accepted by its check, a CPU job of 5 h 31 min
-    on 30 threads (3458); the 4,096-token proof's check (3472) was still
-    running when this was written, so for that one "made" is all that is
-    shown.
+    on 30 threads (3458); the 4,096-token proof's check (3472) ran out
+    of its 13 hours at 85% of its longest stage (about 15 hours' work at
+    that pace) and runs again with a longer limit, so for that one
+    "made" is all that is shown so far.
   - So a B300 proves about 4,096 tokens of request and response
     together, and the load's requests are held to that (Peter: "we'll
     probably have 4K tokens at most").

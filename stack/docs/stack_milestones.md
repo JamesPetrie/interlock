@@ -227,7 +227,7 @@ decide what to benchmark, we should know what we can proove"): VerInf as
 it is refuses every Maverick proof on a B300; with its caps lifted for
 the test a B300 made proofs of 2,048 and 4,096 tokens of request and
 response together (the first accepted by its check, the second's check
-still running) and ran out of memory at 6,144, so the load stays within 4,096 (`verinf_open_points.md`, 17.4 and
+not finished: it needs about 15 hours) and ran out of memory at 6,144, so the load stays within 4,096 (`verinf_open_points.md`, 17.4 and
 17.3). On throughput: llama.cpp on one B300 is far slower under load
 than on four H100, and the throughput figures now come from vLLM on a
 4-bit copy made for it (Peter); its first ladder ran on four A100
@@ -243,8 +243,9 @@ as one command each, dry-run on CPUs, none started without a go: the
 session with vLLM on four A100 (`deploy/session.sh`), the engine-alone
 chat replay on four A100 (run record `2026-12-17/mav-vllm-w4a16-shared`),
 U for every challenged packet on B300s, and a proof with our claims of
-one short challenged packet on an H100 and of the longest on a B300, the
-latter with the caps lifted (run record `2026-12-17/mav-claims-prep`).
+one short challenged packet and of the longest, both on a B300 with the
+caps lifted, since the H100 nodes are reserved by others that day (run
+record `2026-12-17/mav-claims-prep`).
 
 ## Not built yet
 
