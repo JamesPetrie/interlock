@@ -1705,7 +1705,16 @@ for the two drivers: nothing of it has run against the real driver.
   proof is lost with it. When the copy-back fails the proof is still
   handed over, with a line that says so, and the count is then short by
   that proof's columns (the agent's choice; the count guards the prover's
-  own weights, so it is the prover's to weigh).
+  own weights, so it is the prover's to weigh). **The count after
+  2026-12-17** (the hook agent's figures from the files' column lists):
+  the site's file says 107. The four proofs of that day (the two length
+  tests, the two of vLLM's responses) were made by the plain driver from
+  copies of their own, 53 or 54 new columns each and none shared, so the
+  true count is 322 of 4,096. The copies are kept. My decision: no merge
+  before the last test proof (the site's file is the one every proof so
+  far was made from); then a union of all copies on CPUs, the original
+  kept beside it. Nothing refuses meanwhile: a proof's columns come from
+  its own challenge, not from the count.
 - **One at a time.** The Maverick jobs, proofs and enrolment, share one
   job name and Slurm's `--dependency=singleton`, so a second one waits for
   the first. The driver's lock on the enrolment file would not do that
@@ -2502,10 +2511,10 @@ report). Nothing here has run on a GPU or with the Maverick file's weights.
   that evening on H100s, figures in `stack_measurements.md`, Proofs).
   Eight responses cost 0.24 to 0.87 bits a token and stay inside the
   proof's range, the widest at three quarters of it; both proofs were
-  made by VerInf as it is, their checks still running when this was
-  written. In the session each challenged packet gets its U from the
-  proof's first pass, without a proof: `zkp-positions.py` with
-  `ZKP_DRIVER=maverick`, built that day; its sums equal the two proofs'.
+  made by VerInf as it is and accepted by their checks. In the session
+  each challenged packet gets its U from the proof's first pass, without
+  a proof: `zkp-positions.py` with `ZKP_DRIVER=maverick`, built that
+  day; its sums equal the two proofs'.
   The session itself was rehearsed that evening on the board with a mock
   engine at vLLM's pace (`deploy/session.sh`; `stack_measurements.md`,
   Timing).

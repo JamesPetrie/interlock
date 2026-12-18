@@ -234,11 +234,17 @@ than on four H100, and the throughput figures now come from vLLM on a
 (`stack/experiments/llama_400_vllm/`). Still ahead, in Peter's order of
 that evening: a short test of what vLLM's tokens cost against the proved
 file (run that night: U for eight responses, all inside the proof's
-range, and two proofs made, their checks running), then the realistic
+range, and two proofs made and accepted by their checks), then the realistic
 chat load up to 4,096 tokens, and a full session through the board with
 vLLM and drawn challenges, each challenged packet scored for its
 unexplained information without a proof (rehearsed that night on the
-board with a mock engine, `deploy/session.sh`).
+board with a mock engine, `deploy/session.sh`). Prepared for 2026-12-18
+as one command each, dry-run on CPUs, none started without a go: the
+session with vLLM on four A100 (`deploy/session.sh`), the engine-alone
+chat replay on four A100 (run record `2026-12-17/mav-vllm-w4a16-shared`),
+U for every challenged packet on B300s, and a proof with our claims of
+one short challenged packet on an H100 and of the longest on a B300, the
+latter with the caps lifted (run record `2026-12-17/mav-claims-prep`).
 
 ## Not built yet
 
